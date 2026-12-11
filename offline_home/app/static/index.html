@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#0f172a">
+  <meta name="theme-color" content="#111318" id="meta-theme-color">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Offline Home">
@@ -13,6 +13,20 @@
   <link rel="icon" type="image/svg+xml" href="./static/favicon.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="./static/icons/icon-192.png">
   <link rel="apple-touch-icon" sizes="192x192" href="./static/icons/icon-192.png">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("ohc_theme");
+        var theme = t === "light" || t === "dark" ? t : "dark";
+        document.documentElement.setAttribute("data-theme", theme);
+        var meta = document.getElementById("meta-theme-color");
+        if (meta) meta.setAttribute("content", theme === "light" ? "#f2f4f8" : "#111318");
+        var fs = localStorage.getItem("ohc_font_size");
+        var fontSize = fs === "small" || fs === "medium" || fs === "large" ? fs : "medium";
+        document.documentElement.setAttribute("data-font-size", fontSize);
+      } catch (_e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="./static/styles.css">
 </head>
 <body>
@@ -20,19 +34,42 @@
     <!-- Sticky Header -->
     <header class="top-bar">
       <div class="brand">
-        <div class="brand-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9.5Z"/>
-            <path d="M13 8.5 9.5 14h3l-1 4.5 4-6h-3l.5-4Z" fill="currentColor" stroke="none"/>
+        <button
+          type="button"
+          id="menu-btn"
+          class="menu-btn"
+          aria-label="Menü, Räume & Darstellung öffnen"
+          aria-expanded="false"
+          aria-controls="nav-drawer"
+          title="Menü & Räume öffnen"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="4" y1="7" x2="20" y2="7"/>
+            <line x1="4" y1="12" x2="20" y2="12"/>
+            <line x1="4" y1="17" x2="20" y2="17"/>
           </svg>
-        </div>
-        <div class="brand-text">
-          <h1>Offline Home</h1>
-          <div class="connection-pill" id="connection-status" aria-live="polite">
-            <span class="status-dot" id="connection-dot"></span>
-            <span id="connection-label">Verbinde…</span>
+          <span class="menu-new-dot hidden" id="menu-new-dot" aria-hidden="true"></span>
+        </button>
+
+        <button
+          type="button"
+          id="header-view-btn"
+          class="brand-view-btn"
+          title="Raum oder Ansicht wechseln"
+        >
+          <div class="brand-text">
+            <div class="brand-title-row">
+              <h1 id="header-view-title">Offline Home</h1>
+              <svg class="brand-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"/>
+              </svg>
+            </div>
+            <div class="connection-pill" id="connection-status" aria-live="polite">
+              <span class="status-dot" id="connection-dot"></span>
+              <span id="connection-label">Verbinde…</span>
+            </div>
           </div>
-        </div>
+        </button>
       </div>
 
       <div class="top-actions">
@@ -83,10 +120,71 @@
       </div>
     </header>
 
-    <!-- Horizontally Scrollable Room Filter Pills -->
-    <nav class="filter-bar" aria-label="Raum- und Statusfilter">
-      <div class="filter-pills" id="filter-pills" role="tablist"></div>
-    </nav>
+    <!-- Slide-in Hamburger Navigation Drawer -->
+    <div class="nav-drawer-backdrop hidden" id="nav-drawer-backdrop" aria-hidden="true">
+      <aside class="nav-drawer" id="nav-drawer" role="dialog" aria-modal="true" aria-label="Navigation & Darstellung">
+        <div class="nav-drawer-header">
+          <div class="nav-drawer-brand">
+            <div class="brand-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9.5Z"/>
+                <path d="M13 8.5 9.5 14h3l-1 4.5 4-6h-3l.5-4Z" fill="currentColor" stroke="none"/>
+              </svg>
+            </div>
+            <div>
+              <div class="nav-drawer-title">Offline Home</div>
+              <div class="nav-drawer-subtitle">Räume &amp; Ansicht</div>
+            </div>
+          </div>
+          <button type="button" class="icon-close-btn" id="drawer-close-btn" aria-label="Menü schließen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+
+        <nav class="nav-drawer-scroll" aria-label="Ansichten und Räume">
+          <div class="drawer-section">
+            <div class="drawer-section-label">Ansichten</div>
+            <div class="drawer-nav-list" id="drawer-views" role="tablist"></div>
+          </div>
+
+          <div class="drawer-section" id="drawer-rooms-section">
+            <div class="drawer-section-label">Räume</div>
+            <div class="drawer-nav-list" id="drawer-rooms" role="tablist"></div>
+          </div>
+        </nav>
+
+        <div class="drawer-settings">
+          <div class="drawer-setting-block">
+            <span class="drawer-setting-label">Design</span>
+            <div class="segmented-control" id="theme-segmented" role="group" aria-label="Hell- oder Dunkel-Modus">
+              <button type="button" class="seg-btn" data-theme-choice="dark" aria-pressed="true">
+                <span aria-hidden="true">🌙</span> Dunkel
+              </button>
+              <button type="button" class="seg-btn" data-theme-choice="light" aria-pressed="false">
+                <span aria-hidden="true">☀️</span> Hell
+              </button>
+            </div>
+          </div>
+
+          <div class="drawer-setting-block">
+            <span class="drawer-setting-label">Schriftgröße</span>
+            <div class="segmented-control segmented-3" id="font-size-segmented" role="group" aria-label="Schriftgröße">
+              <button type="button" class="seg-btn seg-font-small" data-font-choice="small" aria-pressed="false">
+                Klein
+              </button>
+              <button type="button" class="seg-btn seg-font-medium" data-font-choice="medium" aria-pressed="true">
+                Mittel
+              </button>
+              <button type="button" class="seg-btn seg-font-large" data-font-choice="large" aria-pressed="false">
+                Groß
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
 
     <!-- Main Content -->
     <main class="main-content">

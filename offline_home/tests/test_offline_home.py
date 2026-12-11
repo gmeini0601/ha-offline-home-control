@@ -2222,6 +2222,40 @@ async def test_voice_audio_gemini_transcription_and_execution(
         assert toggled == [("60:74:f4:b1:7f:d2", True)]
 
 
+def test_hamburger_drawer_theme_and_font_size_assets(tmp_path: Path) -> None:
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        html = client.get("/").text
+        assert 'id="menu-btn"' in html
+        assert 'id="nav-drawer"' in html
+        assert 'id="drawer-views"' in html
+        assert 'id="drawer-rooms"' in html
+        assert 'data-theme-choice="dark"' in html
+        assert 'data-theme-choice="light"' in html
+        assert 'data-font-choice="small"' in html
+        assert 'data-font-choice="medium"' in html
+        assert 'data-font-choice="large"' in html
+        assert 'class="filter-bar"' not in html
+
+        css = client.get("/static/styles.css").text
+        assert 'html[data-theme="light"]' in css
+        assert 'html[data-font-size="small"]' in css
+        assert 'html[data-font-size="medium"]' in css
+        assert 'html[data-font-size="large"]' in css
+
+
+
 
 
 

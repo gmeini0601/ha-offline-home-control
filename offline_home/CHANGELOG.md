@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.0
+
+- **Hamburger-Menü (Slide-in Navigation Drawer) für Räume & Ansichten:**
+  - Die lange horizontale Filterleiste oben wurde durch ein übersichtliches **Hamburger-Menü (`☰`)** ersetzt – deutlich mehr Platz für die Gerätekacheln und kein lästiges Quer-Scrollen mehr.
+  - Die aktuelle Ansicht bzw. der gewählte Raum steht direkt im Header (ein Tipp darauf öffnet ebenfalls das Menü); im Menü werden **Favoriten**, **Alle Geräte**, alle **Räume** (inkl. Gerätezähler & gelbem Aktiv-Punkt, wenn etwas eingeschaltet ist) sowie im Bearbeitungsmodus **Neu gefunden** und **Ausgeblendet** übersichtlich untereinander angezeigt.
+- **Hell- & Dunkel-Modus (`☀️ Hell` / `🌙 Dunkel`):**
+  - Direkt unten im Hamburger-Menü für jedes Gerät einzeln umschaltbar (ohne PIN, dauerhaft gespeichert) – mit hohem Kontrast im Tageslicht-Look.
+- **Schriftgröße in 3 Stufen (`Klein` / `Mittel` / `Groß`):**
+  - Barrierefreie Schriftgrößen-Auswahl direkt im Hamburger-Menü (`Klein`, `Mittel`, `Groß`), die Kacheln, Menüs und Texte sauber mitskaliert und auf schmalen Displays bei „Groß“ automatisch mehr Raum lässt.
+
 ## 1.4.1
 
 - **Fix für KI-Spracheingabe über Mikrofon (Home Assistant App / Android WebView & Browser):**

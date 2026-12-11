@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.0
+
+- Neues **Hamburger-Menü (`☰`)** für Favoriten, Alle Geräte & alle Räume (inkl. Aktiv-Indikator & mehr Platz auf dem Bildschirm), umschaltbarer **Hell- & Dunkel-Modus** sowie **3-stufige Schriftgröße (Klein / Mittel / Groß)** für bessere Lesbarkeit.
+
 ## 1.4.1
 
 - Fix für KI-Spracheingabe über Mikrofon in Home Assistant App (Android WebView) & Browsern: automatischer `MediaRecorder` + Gemini-Audio-Fallback (`POST /api/voice/audio`) mit Pausen-Erkennung, Android-Chrome-Transkript-Fix und klaren deutschen Mikrofon-/Berechtigungs-Hinweisen.

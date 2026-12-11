@@ -7,6 +7,8 @@
   const FAMILY_LOCK_STORAGE_KEY = "ohc_family_locked";
   const PIN_FAVORITES_STORAGE_KEY = "ohc_pin_favorites";
   const VOICE_TTS_STORAGE_KEY = "ohc_voice_tts";
+  const THEME_STORAGE_KEY = "ohc_theme";
+  const FONT_SIZE_STORAGE_KEY = "ohc_font_size";
 
   const state = {
     devices: [],
@@ -22,6 +24,8 @@
     familyLocked: false,
     pinFavorites: true,
     voiceTts: false,
+    theme: "dark",
+    fontSize: "medium",
     userPickedFilter: false,
     wsConnected: false,
     busyIds: new Set(),
@@ -61,6 +65,19 @@
   let cameraStreamSeq = 0;
 
   // DOM References
+  const elMetaThemeColor = document.getElementById("meta-theme-color");
+  const elMenuBtn = document.getElementById("menu-btn");
+  const elMenuNewDot = document.getElementById("menu-new-dot");
+  const elHeaderViewBtn = document.getElementById("header-view-btn");
+  const elHeaderViewTitle = document.getElementById("header-view-title");
+  const elNavDrawerBackdrop = document.getElementById("nav-drawer-backdrop");
+  const elNavDrawer = document.getElementById("nav-drawer");
+  const elDrawerCloseBtn = document.getElementById("drawer-close-btn");
+  const elDrawerViews = document.getElementById("drawer-views");
+  const elDrawerRoomsSection = document.getElementById("drawer-rooms-section");
+  const elDrawerRooms = document.getElementById("drawer-rooms");
+  const elThemeSegmented = document.getElementById("theme-segmented");
+  const elFontSizeSegmented = document.getElementById("font-size-segmented");
   const elConnectionDot = document.getElementById("connection-dot");
   const elConnectionLabel = document.getElementById("connection-label");
   const elRecordingsBtn = document.getElementById("recordings-btn");
@@ -71,7 +88,6 @@
   const elScanBtn = document.getElementById("scan-btn");
   const elScanBtnLabel = document.getElementById("scan-btn-label");
   const elScanNewBadge = document.getElementById("scan-new-badge");
-  const elFilterPills = document.getElementById("filter-pills");
   const elEnergyBar = document.getElementById("energy-bar");
   const elContextBar = document.getElementById("context-bar");
   const elContextSummary = document.getElementById("context-summary");
@@ -740,6 +756,111 @@
     elEnergyBar.classList.remove("hidden");
   }
 
+  function applyTheme(theme, persist = true) {
+    const clean = theme === "light" ? "light" : "dark";
+    state.theme = clean;
+    document.documentElement.setAttribute("data-theme", clean);
+    if (elMetaThemeColor) {
+      elMetaThemeColor.setAttribute(
+        "content",
+        clean === "light" ? "#f2f4f8" : "#111318"
+      );
+    }
+    if (elThemeSegmented) {
+      elThemeSegmented.querySelectorAll("[data-theme-choice]").forEach((btn) => {
+        const isActive = btn.dataset.themeChoice === clean;
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-pressed", String(isActive));
+      });
+    }
+    if (persist) {
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, clean);
+      } catch (_err) {
+        // Ignore storage errors
+      }
+    }
+  }
+
+  function applyFontSize(size, persist = true) {
+    const clean = size === "small" || size === "large" ? size : "medium";
+    state.fontSize = clean;
+    document.documentElement.setAttribute("data-font-size", clean);
+    if (elFontSizeSegmented) {
+      elFontSizeSegmented.querySelectorAll("[data-font-choice]").forEach((btn) => {
+        const isActive = btn.dataset.fontChoice === clean;
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-pressed", String(isActive));
+      });
+    }
+    if (persist) {
+      try {
+        window.localStorage.setItem(FONT_SIZE_STORAGE_KEY, clean);
+      } catch (_err) {
+        // Ignore storage errors
+      }
+    }
+  }
+
+  function initDisplayPreferences() {
+    let savedTheme = "dark";
+    let savedFont = "medium";
+    try {
+      const t = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (t === "light" || t === "dark") savedTheme = t;
+      const fs = window.localStorage.getItem(FONT_SIZE_STORAGE_KEY);
+      if (fs === "small" || fs === "medium" || fs === "large") savedFont = fs;
+    } catch (_err) {
+      // Ignore
+    }
+    applyTheme(savedTheme, false);
+    applyFontSize(savedFont, false);
+  }
+
+  function openNavDrawer() {
+    if (!elNavDrawerBackdrop) return;
+    renderFilterPills();
+    elNavDrawerBackdrop.classList.remove("hidden");
+    elNavDrawerBackdrop.setAttribute("aria-hidden", "false");
+    if (elMenuBtn) elMenuBtn.setAttribute("aria-expanded", "true");
+    document.body.style.overflow = "hidden";
+  }
+
+  function closeNavDrawer() {
+    if (!elNavDrawerBackdrop) return;
+    elNavDrawerBackdrop.classList.add("hidden");
+    elNavDrawerBackdrop.setAttribute("aria-hidden", "true");
+    if (elMenuBtn) elMenuBtn.setAttribute("aria-expanded", "false");
+    document.body.style.overflow = "";
+  }
+
+  function getActiveViewTitle() {
+    if (state.activeFilter === "favorites") return "★ Favoriten";
+    if (state.activeFilter === "all") return "Alle Geräte";
+    if (state.activeFilter === "new") return "Neu gefunden";
+    if (state.activeFilter === "hidden") return "Ausgeblendet";
+    if (state.activeFilter.startsWith("room:")) {
+      return state.activeFilter.slice(5) || "Offline Home";
+    }
+    return "Offline Home";
+  }
+
+  function getDrawerViewIconSvg(id) {
+    if (id === "favorites") {
+      return `<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+    }
+    if (id === "all") {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>`;
+    }
+    if (id === "new") {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2Z"/></svg>`;
+    }
+    if (id === "hidden") {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+    }
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9.5Z"/></svg>`;
+  }
+
   function renderFilterPills() {
     const visibleCount = state.devices.filter((d) => d.visible).length;
     const favCount = state.devices.filter((d) => d.visible && Boolean(d.favorite)).length;
@@ -758,48 +879,105 @@
       }
     }
 
-    const pills = [
+    if (elHeaderViewTitle) {
+      elHeaderViewTitle.textContent = getActiveViewTitle();
+    }
+    if (elMenuNewDot) {
+      elMenuNewDot.classList.toggle("hidden", state.familyMode || newCount === 0);
+    }
+
+    const viewItems = [
       {
         id: "favorites",
-        label: "★ Favoriten",
+        label: "Favoriten",
         count: favCount,
         highlight: false,
-        extraClass: "favorites-pill",
+        extraClass: "favorites-item",
       },
-      { id: "all", label: "Alle", count: visibleCount, highlight: false, extraClass: "" },
-    ];
-    if (!state.familyMode) {
-      pills.push(
-        { id: "new", label: "Neu gefunden", count: newCount, highlight: newCount > 0, extraClass: "" },
-        { id: "hidden", label: "Ausgeblendet", count: hiddenCount, highlight: false, extraClass: "" }
-      );
-    }
-    pills.push(
-      ...rooms.map((room) => ({
-        id: `room:${room}`,
-        label: room,
-        count: state.devices.filter((d) => d.visible && (d.room || "").trim() === room).length,
+      {
+        id: "all",
+        label: "Alle Geräte",
+        count: visibleCount,
         highlight: false,
         extraClass: "",
-      }))
-    );
+      },
+    ];
+    if (!state.familyMode) {
+      viewItems.push(
+        {
+          id: "new",
+          label: "Neu gefunden",
+          count: newCount,
+          highlight: newCount > 0,
+          extraClass: "",
+        },
+        {
+          id: "hidden",
+          label: "Ausgeblendet",
+          count: hiddenCount,
+          highlight: false,
+          extraClass: "",
+        }
+      );
+    }
 
-    elFilterPills.innerHTML = pills
-      .map((pill) => {
-        const isActive = state.activeFilter === pill.id;
-        const badgeHtml =
-          pill.count > 0 || pill.id === "all" || pill.id === "favorites"
-            ? `<span class="pill-count ${pill.highlight ? "highlight" : ""}">${pill.count}</span>`
+    if (elDrawerViews) {
+      elDrawerViews.innerHTML = viewItems
+        .map((item) => {
+          const isActive = state.activeFilter === item.id;
+          return `<button
+            type="button"
+            role="tab"
+            aria-selected="${isActive}"
+            class="drawer-nav-item ${item.extraClass} ${isActive ? "active" : ""}"
+            data-filter="${escapeHtml(item.id)}"
+          >
+            <span class="drawer-item-left">
+              <span class="drawer-item-icon" aria-hidden="true">${getDrawerViewIconSvg(item.id)}</span>
+              <span class="drawer-item-label">${escapeHtml(item.label)}</span>
+            </span>
+            <span class="drawer-item-right">
+              <span class="drawer-count ${item.highlight ? "highlight" : ""}">${item.count}</span>
+            </span>
+          </button>`;
+        })
+        .join("");
+    }
+
+    if (elDrawerRoomsSection && elDrawerRooms) {
+      elDrawerRoomsSection.classList.toggle("hidden", rooms.length === 0);
+      elDrawerRooms.innerHTML = rooms
+        .map((room) => {
+          const filterId = `room:${room}`;
+          const isActive = state.activeFilter === filterId;
+          const roomDevices = state.devices.filter(
+            (d) => d.visible && (d.room || "").trim() === room
+          );
+          const hasActiveSwitch = roomDevices.some(
+            (d) => isSwitchable(d) && d.online !== false && d.is_on === true
+          );
+          const activeDotHtml = hasActiveSwitch
+            ? `<span class="drawer-room-active-dot" title="Mindestens ein Gerät eingeschaltet"></span>`
             : "";
-        return `<button
-          type="button"
-          role="tab"
-          aria-selected="${isActive}"
-          class="filter-pill ${pill.extraClass} ${isActive ? "active" : ""}"
-          data-filter="${escapeHtml(pill.id)}"
-        >${escapeHtml(pill.label)}${badgeHtml}</button>`;
-      })
-      .join("");
+          return `<button
+            type="button"
+            role="tab"
+            aria-selected="${isActive}"
+            class="drawer-nav-item ${isActive ? "active" : ""}"
+            data-filter="${escapeHtml(filterId)}"
+          >
+            <span class="drawer-item-left">
+              <span class="drawer-item-icon" aria-hidden="true">${getDrawerViewIconSvg("room")}</span>
+              <span class="drawer-item-label">${escapeHtml(room)}</span>
+            </span>
+            <span class="drawer-item-right">
+              ${activeDotHtml}
+              <span class="drawer-count">${roomDevices.length}</span>
+            </span>
+          </button>`;
+        })
+        .join("");
+    }
   }
 
   function updateResyncUi() {
@@ -3087,13 +3265,50 @@
   }
   elMarkSeenBtn.addEventListener("click", markAllSeen);
 
-  elFilterPills.addEventListener("click", (event) => {
-    const pill = event.target.closest(".filter-pill");
-    if (!pill) return;
-    state.userPickedFilter = true;
-    state.activeFilter = pill.dataset.filter || "all";
-    renderDevices();
-  });
+  if (elMenuBtn) {
+    elMenuBtn.addEventListener("click", openNavDrawer);
+  }
+  if (elHeaderViewBtn) {
+    elHeaderViewBtn.addEventListener("click", openNavDrawer);
+  }
+  if (elDrawerCloseBtn) {
+    elDrawerCloseBtn.addEventListener("click", closeNavDrawer);
+  }
+  if (elNavDrawerBackdrop) {
+    elNavDrawerBackdrop.addEventListener("click", (event) => {
+      if (event.target === elNavDrawerBackdrop) {
+        closeNavDrawer();
+      }
+    });
+  }
+  if (elNavDrawer) {
+    elNavDrawer.addEventListener("click", (event) => {
+      const item = event.target.closest(".drawer-nav-item");
+      if (!item) return;
+      state.userPickedFilter = true;
+      state.onlyActive = false;
+      state.activeFilter = item.dataset.filter || "all";
+      renderDevices();
+      closeNavDrawer();
+      hapticTap();
+    });
+  }
+  if (elThemeSegmented) {
+    elThemeSegmented.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-theme-choice]");
+      if (!btn) return;
+      applyTheme(btn.dataset.themeChoice, true);
+      hapticTap();
+    });
+  }
+  if (elFontSizeSegmented) {
+    elFontSizeSegmented.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-font-choice]");
+      if (!btn) return;
+      applyFontSize(btn.dataset.fontChoice, true);
+      hapticTap();
+    });
+  }
 
   function handleTileInteraction(target) {
     const favBtn = target.closest(".fav-btn");
@@ -3361,6 +3576,8 @@
     if (event.key !== "Escape") return;
     if (!elConfirmBackdrop.classList.contains("hidden")) {
       closeConfirmModal();
+    } else if (elNavDrawerBackdrop && !elNavDrawerBackdrop.classList.contains("hidden")) {
+      closeNavDrawer();
     } else if (elRecordingsBackdrop && !elRecordingsBackdrop.classList.contains("hidden")) {
       closeRecordingsModal();
     } else if (elCameraBackdrop && !elCameraBackdrop.classList.contains("hidden")) {
@@ -3384,6 +3601,7 @@
   }
 
   // Bootstrap
+  initDisplayPreferences();
   initFamilyMode();
   loadDevices();
   connectWebSocket();
