@@ -998,6 +998,8 @@ async def test_shelly_cloud_401_fallbacks_and_error_logging() -> None:
         index = await fetch_shelly_cloud_rooms(
             f"http://127.0.0.1:{port}",
             "  my-secret-key  ",
+            request_delay=0.0,
+            rate_limit_wait=0.0,
         )
         entry = index.match(mac="c8:2e:18:bb:22:33")
         assert entry is not None
@@ -1031,11 +1033,91 @@ async def test_shelly_cloud_401_fallbacks_and_error_logging() -> None:
 
     try:
         with pytest.raises(RuntimeError) as exc_info:
-            await fetch_shelly_cloud_rooms(f"http://127.0.0.1:{err_port}", "bad-key")
+            await fetch_shelly_cloud_rooms(
+                f"http://127.0.0.1:{err_port}",
+                "bad-key",
+                request_delay=0.0,
+                rate_limit_wait=0.0,
+            )
         assert "HTTP 401" in str(exc_info.value)
         assert "Wrong cloud server" in str(exc_info.value)
     finally:
         await err_runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_shelly_cloud_rate_limit_pacing_and_max_req_retry() -> None:
+    from app.shelly_cloud import (
+        DEFAULT_RATE_LIMIT_WAIT_S,
+        DEFAULT_REQUEST_DELAY_S,
+        fetch_shelly_cloud_rooms,
+    )
+
+    assert DEFAULT_REQUEST_DELAY_S == 1.5
+    assert DEFAULT_RATE_LIMIT_WAIT_S == 2.0
+
+    room_attempts = {"count": 0}
+
+    async def handle_device_list(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "isok": True,
+                "data": {
+                    "devices": {
+                        "c82e18cc4455": {
+                            "id": "c82e18cc4455",
+                            "name": "Kellerbar Licht",
+                            "room_id": 5,
+                        }
+                    }
+                },
+            }
+        )
+
+    async def handle_room_list(_request: web.Request) -> web.Response:
+        room_attempts["count"] += 1
+        if room_attempts["count"] == 1:
+            return web.json_response(
+                {"isok": False, "errors": {"max_req": "Request limit reached!"}},
+                status=401,
+            )
+        return web.json_response(
+            {
+                "isok": True,
+                "data": {"rooms": {"5": {"id": 5, "name": "Kellerbar"}}},
+            }
+        )
+
+    mock_cloud = web.Application()
+    mock_cloud.router.add_post("/interface/device/list", handle_device_list)
+    mock_cloud.router.add_post("/interface/room/list", handle_room_list)
+
+    runner = web.AppRunner(mock_cloud)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+
+    try:
+        with patch("app.shelly_cloud.asyncio.sleep", side_effect=fake_sleep):
+            index = await fetch_shelly_cloud_rooms(
+                f"http://127.0.0.1:{port}",
+                "valid-key",
+            )
+        entry = index.match(mac="c8:2e:18:cc:44:55")
+        assert entry is not None
+        assert entry.room == "Kellerbar"
+        assert room_attempts["count"] == 2
+        # 1.5s between device/list & room/list, then 2.0s after HTTP 401 max_req!
+        assert sleep_calls == [1.5, 2.0]
+    finally:
+        await runner.cleanup()
+
 
 
 

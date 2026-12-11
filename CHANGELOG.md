@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.5
+
+- Shelly Cloud Rate-Limit-Pacing (`1,5s` zwischen allen API-Aufrufen) und automatischer 2-Sekunden-Retry bei `"max_req": "Request limit reached!"`.
+
 ## 1.0.4
 
 - Fix für Shelly Cloud HTTP 401: striktes `application/x-www-form-urlencoded` mit `User-Agent`, automatischer Fallback auf `POST /interface/device/get_all_lists` & `Authorization: Bearer` sowie ausführlicheres Server-Fehler-Logging.

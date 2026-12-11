@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.5
+
+- **Shelly Cloud Rate-Limit-Schutz (1 Request/Sekunde):**
+  - Feste Pause von `1,5 Sekunden` (`asyncio.sleep(1.5)`) zwischen allen Shelly-Cloud-API-Aufrufen (`/interface/device/list`, `/interface/room/list` sowie sämtlichen Fallback-Requests)
+  - Automatische Erkennung von HTTP 401/429 mit `"max_req": "Request limit reached!"` inkl. `2,0 Sekunden` Wartezeit und automatischem 1×-Retry
+
 ## 1.0.4
 
 - **Shelly Cloud HTTP 401 behoben:**

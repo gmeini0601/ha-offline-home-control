@@ -21,6 +21,8 @@ SHELLY_USER_AGENT = (
     f"OfflineHomeControl/{__version__} "
     "(+https://github.com/gmeini0601/ha-offline-home-control)"
 )
+DEFAULT_REQUEST_DELAY_S = 1.5
+DEFAULT_RATE_LIMIT_WAIT_S = 2.0
 
 
 class _ShellyCloudHTTPError(RuntimeError):
@@ -72,7 +74,6 @@ def normalize_cloud_server(raw_server: str) -> str:
         return ""
     if not server.startswith(("http://", "https://")):
         server = f"https://{server}"
-    # Strip accidentally pasted /interface/... path
     if "/interface/" in server:
         server = server.split("/interface/", 1)[0].rstrip("/")
     return server
@@ -84,6 +85,14 @@ def _short_snippet(text: str, max_len: int = 220) -> str:
     if len(compact) > max_len:
         return compact[: max_len - 1] + "…"
     return compact
+
+
+def _is_rate_limit_response(status: int, text: str) -> bool:
+    """Detect Shelly Cloud 1 req/s rate limits (HTTP 429 or HTTP 401 with max_req/Request limit reached)."""
+    if status == 429:
+        return True
+    lower = text.lower()
+    return "request limit reached" in lower or '"max_req"' in lower or "'max_req'" in lower
 
 
 def _parse_rooms_payload(payload: dict[str, Any]) -> dict[str, str]:
@@ -140,8 +149,9 @@ async def _post_form(
     auth_key: str,
     *,
     use_bearer: bool = False,
+    rate_limit_wait: float = DEFAULT_RATE_LIMIT_WAIT_S,
 ) -> dict[str, Any]:
-    """Send a strictly x-www-form-urlencoded POST with User-Agent (and optional Bearer header)."""
+    """Send a strictly x-www-form-urlencoded POST with User-Agent, retrying once on rate limit."""
     url = f"{base_url}/{endpoint.lstrip('/')}"
     body = urlencode({"auth_key": auth_key})
     headers: dict[str, str] = {
@@ -152,42 +162,32 @@ async def _post_form(
     if use_bearer:
         headers["Authorization"] = f"Bearer {auth_key}"
 
-    async with session.post(url, data=body, headers=headers) as resp:
-        text = await resp.text()
-        snippet = _short_snippet(text)
+    for attempt in range(2):
+        async with session.post(url, data=body, headers=headers) as resp:
+            text = await resp.text()
+            snippet = _short_snippet(text)
+            status = resp.status
 
-        # Handle Shelly Cloud's 1 req/sec rate limit once transparently
-        if resp.status == 429:
+        if attempt == 0 and _is_rate_limit_response(status, text):
             logger.info(
-                "Shelly Cloud Rate-Limit (HTTP 429) bei %s — warte 1.2s und versuche erneut.",
+                "Shelly Cloud Request-Limit erreicht (HTTP %d bei %s: %s) — warte %.1fs und wiederhole einmal.",
+                status,
                 endpoint,
+                snippet or "Request limit reached!",
+                rate_limit_wait,
             )
-            await asyncio.sleep(1.2)
-            async with session.post(url, data=body, headers=headers) as retry_resp:
-                text = await retry_resp.text()
-                snippet = _short_snippet(text)
-                if retry_resp.status >= 400:
-                    logger.warning(
-                        "Shelly Cloud Fehler HTTP %d bei %s (Bearer=%s): %s",
-                        retry_resp.status,
-                        endpoint,
-                        use_bearer,
-                        snippet or "(leere Antwort)",
-                    )
-                    raise _ShellyCloudHTTPError(retry_resp.status, endpoint, snippet)
-                resp_status = retry_resp.status
-        else:
-            resp_status = resp.status
+            await asyncio.sleep(rate_limit_wait)
+            continue
 
-        if resp_status >= 400:
+        if status >= 400:
             logger.warning(
                 "Shelly Cloud Fehler HTTP %d bei %s (Bearer=%s): %s",
-                resp_status,
+                status,
                 endpoint,
                 use_bearer,
                 snippet or "(leere Antwort)",
             )
-            raise _ShellyCloudHTTPError(resp_status, endpoint, snippet)
+            raise _ShellyCloudHTTPError(status, endpoint, snippet)
 
         try:
             parsed = json.loads(text)
@@ -207,6 +207,15 @@ async def _post_form(
         if parsed.get("isok") is False:
             errors = parsed.get("errors")
             err_msg = str(errors) if errors else (snippet or "Authentifizierung fehlgeschlagen")
+            if attempt == 0 and _is_rate_limit_response(status, err_msg):
+                logger.info(
+                    "Shelly Cloud Request-Limit (isok=false bei %s: %s) — warte %.1fs und wiederhole einmal.",
+                    endpoint,
+                    _short_snippet(err_msg),
+                    rate_limit_wait,
+                )
+                await asyncio.sleep(rate_limit_wait)
+                continue
             logger.warning(
                 "Shelly Cloud meldet isok=false bei %s (Bearer=%s): %s",
                 endpoint,
@@ -217,22 +226,18 @@ async def _post_form(
 
         return parsed
 
+    raise RuntimeError(f"Shelly Cloud Anfrage fehlgeschlagen bei {endpoint}.")
+
 
 async def fetch_shelly_cloud_rooms(
     server: str,
     auth_key: str,
     *,
-    timeout: float = 12.0,
+    timeout: float = 30.0,
+    request_delay: float = DEFAULT_REQUEST_DELAY_S,
+    rate_limit_wait: float = DEFAULT_RATE_LIMIT_WAIT_S,
 ) -> ShellyCloudIndex:
-    """Fetch Shelly Cloud devices & rooms via form-urlencoded POST with automatic 401 fallbacks.
-
-    Strategy:
-    1. POST <server>/interface/device/list + POST <server>/interface/room/list
-       (application/x-www-form-urlencoded with auth_key + User-Agent).
-    2. On HTTP 401: fallback to POST <server>/interface/device/get_all_lists
-       (form-urlencoded), then with Authorization: Bearer <key>, and finally
-       /interface/device/list + /interface/room/list with Authorization: Bearer <key>.
-    """
+    """Fetch Shelly Cloud devices & rooms respecting the 1 req/s rate limit (1.5s pacing + 2s retry)."""
     base_url = normalize_cloud_server(server)
     clean_key = auth_key.strip()
     if not base_url or not clean_key:
@@ -243,27 +248,36 @@ async def fetch_shelly_cloud_rooms(
     devices_payload: dict[str, Any] | None = None
     rooms_payload: dict[str, Any] | None = None
     last_error: Exception | None = None
+    has_sent_request = False
 
     async with aiohttp.ClientSession(
-        timeout=aiohttp.ClientTimeout(total=timeout)
+        timeout=aiohttp.ClientTimeout(total=timeout, sock_read=10.0)
     ) as session:
-        # 1) Primary: /interface/device/list + /interface/room/list (form-urlencoded, no Bearer)
-        try:
-            devices_payload = await _post_form(
-                session, base_url, "interface/device/list", clean_key, use_bearer=False
+        async def _paced_post(endpoint: str, *, use_bearer: bool = False) -> dict[str, Any]:
+            nonlocal has_sent_request
+            if has_sent_request and request_delay > 0:
+                await asyncio.sleep(request_delay)
+            has_sent_request = True
+            return await _post_form(
+                session,
+                base_url,
+                endpoint,
+                clean_key,
+                use_bearer=use_bearer,
+                rate_limit_wait=rate_limit_wait,
             )
+
+        # 1) Primary: /interface/device/list -> sleep(1.5) -> /interface/room/list
+        try:
+            devices_payload = await _paced_post("interface/device/list", use_bearer=False)
             try:
-                rooms_payload = await _post_form(
-                    session, base_url, "interface/room/list", clean_key, use_bearer=False
-                )
+                rooms_payload = await _paced_post("interface/room/list", use_bearer=False)
             except _ShellyCloudHTTPError as room_exc:
                 if room_exc.status == 401:
                     logger.info(
                         "room/list lieferte HTTP 401 — versuche room/list mit Bearer-Header."
                     )
-                    rooms_payload = await _post_form(
-                        session, base_url, "interface/room/list", clean_key, use_bearer=True
-                    )
+                    rooms_payload = await _paced_post("interface/room/list", use_bearer=True)
                 else:
                     raise
         except _ShellyCloudHTTPError as exc:
@@ -277,13 +291,7 @@ async def fetch_shelly_cloud_rooms(
         # 2) Fallback A: /interface/device/get_all_lists (form-urlencoded)
         if devices_payload is None or rooms_payload is None:
             try:
-                all_lists = await _post_form(
-                    session,
-                    base_url,
-                    "interface/device/get_all_lists",
-                    clean_key,
-                    use_bearer=False,
-                )
+                all_lists = await _paced_post("interface/device/get_all_lists", use_bearer=False)
                 devices_payload = all_lists
                 rooms_payload = all_lists
             except _ShellyCloudHTTPError as exc:
@@ -294,13 +302,7 @@ async def fetch_shelly_cloud_rooms(
         # 3) Fallback B: /interface/device/get_all_lists (form-urlencoded + Authorization: Bearer)
         if devices_payload is None or rooms_payload is None:
             try:
-                all_lists = await _post_form(
-                    session,
-                    base_url,
-                    "interface/device/get_all_lists",
-                    clean_key,
-                    use_bearer=True,
-                )
+                all_lists = await _paced_post("interface/device/get_all_lists", use_bearer=True)
                 devices_payload = all_lists
                 rooms_payload = all_lists
             except _ShellyCloudHTTPError as exc:
@@ -311,12 +313,8 @@ async def fetch_shelly_cloud_rooms(
         # 4) Fallback C: /interface/device/list + /interface/room/list with Authorization: Bearer
         if devices_payload is None or rooms_payload is None:
             try:
-                devices_payload = await _post_form(
-                    session, base_url, "interface/device/list", clean_key, use_bearer=True
-                )
-                rooms_payload = await _post_form(
-                    session, base_url, "interface/room/list", clean_key, use_bearer=True
-                )
+                devices_payload = await _paced_post("interface/device/list", use_bearer=True)
+                rooms_payload = await _paced_post("interface/room/list", use_bearer=True)
             except _ShellyCloudHTTPError as exc:
                 last_error = exc
 
