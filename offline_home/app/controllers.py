@@ -67,6 +67,79 @@ def extract_fronius_energy(
     }
 
 
+GEN2_COMPONENT_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("switch", "Switch"),
+    ("light", "Light"),
+    ("rgbw", "RGBW"),
+    ("rgb", "RGB"),
+    ("cct", "CCT"),
+)
+
+
+def detect_shelly_gen2_component(
+    payload: dict[str, Any], switch_id: int = 0
+) -> str | None:
+    """Detect the controllable RPC component prefix (Switch/Light/RGBW/RGB/CCT) from Gen2 status."""
+    for key_prefix, rpc_name in GEN2_COMPONENT_PREFIXES:
+        if isinstance(payload.get(f"{key_prefix}:{switch_id}"), dict):
+            return rpc_name
+    return None
+
+
+def detect_shelly_gen1_endpoints(
+    *,
+    status_payload: dict[str, Any] | None = None,
+    model: str | None = None,
+    cached: str | None = None,
+) -> list[str]:
+    """Build ordered Shelly Gen1 HTTP control endpoints (relay, light, color, white)."""
+    ordered: list[str] = []
+
+    def _add(ep: str) -> None:
+        if ep not in ordered:
+            ordered.append(ep)
+
+    if cached:
+        _add(cached)
+
+    model_l = (model or "").lower()
+    if isinstance(status_payload, dict):
+        relays = status_payload.get("relays")
+        lights = status_payload.get("lights")
+        mode = str(status_payload.get("mode") or "").lower()
+
+        if isinstance(relays, list) and relays:
+            _add("relay")
+        elif isinstance(lights, list) and lights:
+            if mode == "white":
+                _add("white")
+                _add("light")
+                _add("color")
+            elif mode == "color" and ("rgbw2" in model_l or "shrgbw2" in model_l):
+                _add("color")
+                _add("light")
+                _add("white")
+            else:
+                # Shelly Color Bulb (SHCB-1), Dimmer, Duo, Vintage use /light/0;
+                # RGBW2 in color mode without model string falls back cleanly to /color/0.
+                _add("light")
+                _add("color")
+                _add("white")
+
+    if "rgbw2" in model_l or "shrgbw2" in model_l:
+        _add("color")
+        _add("white")
+        _add("light")
+    elif any(k in model_l for k in ("bulb", "shcb", "shblb", "dimmer", "shdm", "duo", "vintage")):
+        _add("light")
+        _add("color")
+        _add("white")
+
+    for fallback in ("relay", "light", "color", "white"):
+        _add(fallback)
+    return ordered
+
+
 def extract_shelly_gen2_telemetry(
     payload: dict[str, Any], switch_id: int = 0
 ) -> tuple[bool | None, float | None]:
@@ -74,11 +147,8 @@ def extract_shelly_gen2_telemetry(
     is_on: bool | None = None
     power_w: float | None = None
 
-    switch_key = f"switch:{switch_id}"
-    light_key = f"light:{switch_id}"
-
-    for key in (switch_key, light_key):
-        block = payload.get(key)
+    for key_prefix, _ in GEN2_COMPONENT_PREFIXES:
+        block = payload.get(f"{key_prefix}:{switch_id}")
         if isinstance(block, dict):
             if "output" in block and isinstance(block["output"], bool):
                 is_on = block["output"]
@@ -87,6 +157,8 @@ def extract_shelly_gen2_telemetry(
                     power_w = round(float(block["apower"]), 1)
                 except (TypeError, ValueError):
                     pass
+            if is_on is not None or power_w is not None:
+                break
 
     # Energy meter devices (Shelly Plus PM Mini, Pro EM, Pro 3EM)
     if power_w is None:
@@ -121,12 +193,11 @@ def extract_shelly_gen1_telemetry(
         if isinstance(relay, dict) and isinstance(relay.get("ison"), bool):
             is_on = relay["ison"]
 
-    if is_on is None:
-        lights = payload.get("lights")
-        if isinstance(lights, list) and len(lights) > switch_id:
-            light = lights[switch_id]
-            if isinstance(light, dict) and isinstance(light.get("ison"), bool):
-                is_on = light["ison"]
+    lights = payload.get("lights")
+    if is_on is None and isinstance(lights, list) and len(lights) > switch_id:
+        light = lights[switch_id]
+        if isinstance(light, dict) and isinstance(light.get("ison"), bool):
+            is_on = light["ison"]
 
     for key in ("meters", "emeters"):
         meters = payload.get(key)
@@ -138,6 +209,14 @@ def extract_shelly_gen1_telemetry(
                     break
                 except (TypeError, ValueError):
                     pass
+
+    if power_w is None and isinstance(lights, list) and len(lights) > switch_id:
+        light = lights[switch_id]
+        if isinstance(light, dict) and light.get("power") is not None:
+            try:
+                power_w = round(float(light["power"]), 1)
+            except (TypeError, ValueError):
+                pass
 
     return is_on, power_w
 
@@ -194,6 +273,7 @@ class _ShellyGen2Connection:
         self.switch_id = switch_id
         self.store = store
         self.ws_bridge = ws_bridge
+        self.component = "Switch"
         self._ws: Any = None
         self._req_id = 1
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
@@ -257,9 +337,26 @@ class _ShellyGen2Connection:
             self._pending.pop(req_id, None)
 
     async def toggle_or_set(self, on: bool | None = None) -> dict[str, Any]:
-        if on is None:
-            return await self._send_rpc("Switch.Toggle", {"id": self.switch_id})
-        return await self._send_rpc("Switch.Set", {"id": self.switch_id, "on": on})
+        candidates = [self.component]
+        for _, rpc_name in GEN2_COMPONENT_PREFIXES:
+            if rpc_name not in candidates:
+                candidates.append(rpc_name)
+
+        last_resp: dict[str, Any] = {}
+        for comp in candidates:
+            method = f"{comp}.Toggle" if on is None else f"{comp}.Set"
+            params: dict[str, Any] = {"id": self.switch_id}
+            if on is not None:
+                params["on"] = on
+            resp = await self._send_rpc(method, params)
+            last_resp = resp
+            err = resp.get("error")
+            if not isinstance(err, dict):
+                self.component = comp
+                return resp
+            if err.get("code") not in (404, -114):
+                return resp
+        return last_resp
 
     async def _run_loop(self) -> None:
         backoff = 1.5
@@ -355,6 +452,9 @@ class _ShellyGen2Connection:
             telemetry_block = msg["params"]
 
         if telemetry_block:
+            detected_comp = detect_shelly_gen2_component(telemetry_block, self.switch_id)
+            if detected_comp:
+                self.component = detected_comp
             is_on, power_w = extract_shelly_gen2_telemetry(
                 telemetry_block, self.switch_id
             )
@@ -391,6 +491,9 @@ class DeviceControllerManager:
         self.fronius_poll_interval = fronius_poll_interval
 
         self._gen2_conns: dict[str, _ShellyGen2Connection] = {}
+        self._gen1_endpoints: dict[str, str] = {}
+        self._gen1_last_status: dict[str, dict[str, Any]] = {}
+        self._gen2_components: dict[str, str] = {}
         self._http_session: aiohttp.ClientSession | None = None
         self._gen1_task: asyncio.Task[None] | None = None
         self._fronius_task: asyncio.Task[None] | None = None
@@ -497,6 +600,7 @@ class DeviceControllerManager:
                 data = await resp.json(content_type=None)
                 if not isinstance(data, dict):
                     return
+                self._gen1_last_status[device.id] = data
                 is_on, power_w = extract_shelly_gen1_telemetry(data, device.switch_id)
                 updated, changed = await self.store.update_runtime_state(
                     device.id,
@@ -615,6 +719,7 @@ class DeviceControllerManager:
                 res = resp.get("result")
                 if isinstance(res, dict) and isinstance(res.get("was_on"), bool):
                     new_state = (not res["was_on"]) if on is None else on
+                    self._gen2_components[device.id] = conn.component
             except Exception as exc:  # noqa: BLE001
                 logger.debug(
                     "Shelly Gen2 WS-Toggle fehlgeschlagen (%s), nutze HTTP-RPC-Fallback: %s",
@@ -622,7 +727,7 @@ class DeviceControllerManager:
                     exc,
                 )
 
-        # Seamless local HTTP RPC fallback if WS was reconnecting
+        # Seamless local HTTP RPC fallback if WS was reconnecting (supports Switch/Light/RGBW/RGB/CCT)
         if new_state is None:
             session = self._http_session
             owns_session = False
@@ -630,23 +735,49 @@ class DeviceControllerManager:
                 session = aiohttp.ClientSession()
                 owns_session = True
             try:
-                if on is None:
-                    url = f"http://{device.ip}/rpc/Switch.Toggle?id={device.switch_id}"
-                else:
-                    flag = "true" if on else "false"
-                    url = f"http://{device.ip}/rpc/Switch.Set?id={device.switch_id}&on={flag}"
-                async with session.get(
-                    url, timeout=aiohttp.ClientTimeout(total=3.0)
-                ) as resp:
-                    if resp.status != 200:
-                        raise RuntimeError(f"Shelly Gen2 antwortete mit HTTP {resp.status}")
-                    data = await resp.json(content_type=None)
-                    if isinstance(data, dict) and isinstance(data.get("was_on"), bool):
-                        new_state = (not data["was_on"]) if on is None else on
-                    elif on is not None:
-                        new_state = on
+                preferred = (conn.component if conn else None) or self._gen2_components.get(
+                    device.id
+                )
+                components: list[str] = []
+                if preferred:
+                    components.append(preferred)
+                for _, rpc_name in GEN2_COMPONENT_PREFIXES:
+                    if rpc_name not in components:
+                        components.append(rpc_name)
+
+                last_status = 0
+                for comp in components:
+                    if on is None:
+                        url = f"http://{device.ip}/rpc/{comp}.Toggle?id={device.switch_id}"
                     else:
-                        new_state = not bool(device.is_on)
+                        flag = "true" if on else "false"
+                        url = f"http://{device.ip}/rpc/{comp}.Set?id={device.switch_id}&on={flag}"
+                    async with session.get(
+                        url, timeout=aiohttp.ClientTimeout(total=3.0)
+                    ) as resp:
+                        last_status = resp.status
+                        if resp.status == 404:
+                            continue
+                        if resp.status != 200:
+                            raise RuntimeError(
+                                f"Shelly Gen2 antwortete mit HTTP {resp.status}"
+                            )
+                        data = await resp.json(content_type=None)
+                        self._gen2_components[device.id] = comp
+                        if conn is not None:
+                            conn.component = comp
+                        if isinstance(data, dict) and isinstance(data.get("was_on"), bool):
+                            new_state = (not data["was_on"]) if on is None else on
+                        elif on is not None:
+                            new_state = on
+                        else:
+                            new_state = not bool(device.is_on)
+                        break
+
+                if new_state is None:
+                    raise RuntimeError(
+                        f"Shelly Gen2 antwortete mit HTTP {last_status or 404} (kein schaltbarer Ausgang)"
+                    )
             finally:
                 if owns_session:
                     await session.close()
@@ -664,7 +795,11 @@ class DeviceControllerManager:
         self, device: Device, *, on: bool | None = None
     ) -> Device:
         turn = "toggle" if on is None else ("on" if on else "off")
-        url = f"http://{device.ip}/relay/{device.switch_id}?turn={turn}"
+        endpoints = detect_shelly_gen1_endpoints(
+            status_payload=self._gen1_last_status.get(device.id),
+            model=device.model,
+            cached=self._gen1_endpoints.get(device.id),
+        )
 
         session = self._http_session
         owns_session = False
@@ -672,16 +807,39 @@ class DeviceControllerManager:
             session = aiohttp.ClientSession()
             owns_session = True
         try:
-            async with session.get(
-                url, timeout=aiohttp.ClientTimeout(total=3.0)
-            ) as resp:
-                if resp.status != 200:
-                    raise RuntimeError(f"Shelly Gen1 antwortete mit HTTP {resp.status}")
-                data = await resp.json(content_type=None)
-                is_on = (
-                    bool(data["ison"])
-                    if isinstance(data, dict) and "ison" in data
-                    else (on if on is not None else not bool(device.is_on))
+            is_on: bool | None = None
+            last_status = 0
+            for endpoint in endpoints:
+                url = f"http://{device.ip}/{endpoint}/{device.switch_id}?turn={turn}"
+                async with session.get(
+                    url, timeout=aiohttp.ClientTimeout(total=3.0)
+                ) as resp:
+                    last_status = resp.status
+                    if resp.status == 404:
+                        logger.debug(
+                            "Shelly Gen1 %s (%s) lieferte 404 auf /%s/%d — teste Fallback.",
+                            device.name,
+                            device.ip,
+                            endpoint,
+                            device.switch_id,
+                        )
+                        continue
+                    if resp.status != 200:
+                        raise RuntimeError(
+                            f"Shelly Gen1 antwortete mit HTTP {resp.status}"
+                        )
+                    self._gen1_endpoints[device.id] = endpoint
+                    data = await resp.json(content_type=None)
+                    is_on = (
+                        bool(data["ison"])
+                        if isinstance(data, dict) and "ison" in data
+                        else (on if on is not None else not bool(device.is_on))
+                    )
+                    break
+
+            if is_on is None:
+                raise RuntimeError(
+                    f"Shelly Gen1 antwortete mit HTTP {last_status or 404} (Endpunkte {', '.join(endpoints)} nicht unterstützt)"
                 )
         finally:
             if owns_session:

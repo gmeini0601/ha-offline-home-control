@@ -1881,6 +1881,108 @@ def test_recordings_retention_cleanup_and_api_endpoints(tmp_path: Path) -> None:
         assert client.get("/api/recordings").json()["count"] == 0
 
 
+@pytest.mark.asyncio
+async def test_shelly_gen1_rgbw2_and_bulb_http_404_fallback(tmp_path: Path) -> None:
+    from app.controllers import ClientWSManager, DeviceControllerManager
+    from app.ha_client import HomeAssistantClient
+
+    state_rgbw = {"ison": True}
+    state_bulb = {"ison": False}
+    seen_paths: list[str] = []
+
+    async def handle_rgbw_status(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "mode": "color",
+                "lights": [{"ison": state_rgbw["ison"], "power": 23.6}],
+                "meters": [{"power": 23.6}],
+            }
+        )
+
+    async def handle_rgbw_color(request: web.Request) -> web.Response:
+        seen_paths.append(request.path)
+        turn = request.query.get("turn", "toggle")
+        state_rgbw["ison"] = (not state_rgbw["ison"]) if turn == "toggle" else (turn == "on")
+        return web.json_response({"ison": state_rgbw["ison"]})
+
+    async def handle_bulb_light(request: web.Request) -> web.Response:
+        seen_paths.append(request.path)
+        turn = request.query.get("turn", "toggle")
+        state_bulb["ison"] = (not state_bulb["ison"]) if turn == "toggle" else (turn == "on")
+        return web.json_response({"ison": state_bulb["ison"]})
+
+    async def handle_404(request: web.Request) -> web.Response:
+        seen_paths.append(f"404:{request.path}")
+        return web.Response(status=404, text="Not Found")
+
+    # Mock server 1: Shelly RGBW2 (only /color/0 works; /relay/0 and /light/0 return 404)
+    rgbw_app = web.Application()
+    rgbw_app.router.add_get("/status", handle_rgbw_status)
+    rgbw_app.router.add_get("/color/0", handle_rgbw_color)
+    rgbw_app.router.add_get("/relay/0", handle_404)
+    rgbw_app.router.add_get("/light/0", handle_404)
+
+    # Mock server 2: Shelly Bulb RGBW (only /light/0 works; /relay/0 returns 404)
+    bulb_app = web.Application()
+    bulb_app.router.add_get("/light/0", handle_bulb_light)
+    bulb_app.router.add_get("/relay/0", handle_404)
+
+    r1 = web.AppRunner(rgbw_app)
+    r2 = web.AppRunner(bulb_app)
+    await r1.setup()
+    await r2.setup()
+    s1 = web.TCPSite(r1, "127.0.0.1", 0)
+    s2 = web.TCPSite(r2, "127.0.0.1", 0)
+    await s1.start()
+    await s2.start()
+    p1 = s1._server.sockets[0].getsockname()[1]
+    p2 = s2._server.sockets[0].getsockname()[1]
+
+    try:
+        store = DeviceStore(tmp_path / "devices.json")
+        store.load_sync()
+        rgbw_dev = Device(
+            id="aa:bb:cc:11:22:33",
+            ip=f"127.0.0.1:{p1}",
+            mac="aa:bb:cc:11:22:33",
+            type="shelly_gen1",
+            name="Bar LED RGBW",
+            model="SHRGBW2",
+            is_on=True,
+        )
+        bulb_dev = Device(
+            id="aa:bb:cc:44:55:66",
+            ip=f"127.0.0.1:{p2}",
+            mac="aa:bb:cc:44:55:66",
+            type="shelly_gen1",
+            name="Licht 2 Partykeller",
+            model="SHCB-1",
+            is_on=False,
+        )
+        await store.merge_scan_results([rgbw_dev, bulb_dev])
+
+        ctrl = DeviceControllerManager(
+            store=store,
+            ws_bridge=ClientWSManager(),
+            ha_client=HomeAssistantClient(token=None),
+        )
+        updated1 = await ctrl.toggle_device(rgbw_dev)
+        assert updated1.is_on is False
+        assert ctrl._gen1_endpoints[rgbw_dev.id] == "color"
+
+        # Second toggle hits /color/0 directly from cache (no 404)
+        updated1b = await ctrl.toggle_device(updated1)
+        assert updated1b.is_on is True
+
+        updated2 = await ctrl.toggle_device(bulb_dev)
+        assert updated2.is_on is True
+        assert ctrl._gen1_endpoints[bulb_dev.id] == "light"
+    finally:
+        await r1.cleanup()
+        await r2.cleanup()
+
+
+
 
 
 

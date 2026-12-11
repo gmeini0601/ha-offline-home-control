@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1
+
+- HTTP-404-Fix für Shelly Gen1 RGBW2 (`/color/0`, `/white/0`), Shelly Bulb RGBW & Dimmer (`/light/0`) sowie Gen2/3/4 Light/RGBW/RGB/CCT-Komponenten (inkl. automatischem Fallback & Caching).
+
 ## 1.3.0
 
 - Lokaler WebRTC-zu-MP4 Kamera-Event-Recorder (Bewegung, Person & Klingeln, inkl. Ton, Standard 25s, 30 Tage automatische Aufbewahrung in `/media/offline_home_recordings/`) plus **🎬 Aufnahmen**-Galerie mit Video-Player und **⏺ Aufnehmen**-Button im Live-Modal.

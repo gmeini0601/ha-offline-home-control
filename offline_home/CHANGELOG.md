@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1
+
+- **HTTP-404-Fix beim Schalten von Shelly RGBW2, Shelly Bulb RGBW & Dimmern:**
+  - Automatische Endpunkt-Erkennung, 404-Fallback und Caching für alle **Shelly Gen1**-Geräte (`/relay/0`, `/light/0`, `/color/0`, `/white/0`) – u. a. für **Shelly RGBW2** (z. B. *Bar LED RGBW*) und **Shelly Bulb RGBW** (*Licht 2 Partykeller* etc.).
+  - Automatische Komponenten-Erkennung & Fallback auch für **Shelly Gen2/3/4** (`Switch`, `Light`, `RGBW`, `RGB`, `CCT`) per WebSocket- und HTTP-RPC.
+
 ## 1.3.0
 
 - **Lokaler Kamera-Event-Recorder (WebRTC → MP4 inkl. Ton) mit 30 Tagen Speicher:**
