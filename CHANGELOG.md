@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+
+- Nativer 100 % lokaler Govee-LAN-Support (`govee_lan`, UDP 4001/4002/4003): automatische Erkennung im Netzwerk-Scan, direktes Schalten, Live-Status-Polling sowie Einbindung in Raum-Aus und Sprachsteuerung.
+
 ## 1.3.1
 
 - HTTP-404-Fix für Shelly Gen1 RGBW2 (`/color/0`, `/white/0`), Shelly Bulb RGBW & Dimmer (`/light/0`) sowie Gen2/3/4 Light/RGBW/RGB/CCT-Komponenten (inkl. automatischem Fallback & Caching).

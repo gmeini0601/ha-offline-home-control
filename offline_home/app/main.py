@@ -472,7 +472,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             for d in devices
             if d.visible
             and d.room.strip() == target_room
-            and d.type in ("shelly_gen1", "shelly_gen2", "ha_entity")
+            and d.type in ("shelly_gen1", "shelly_gen2", "govee_lan", "ha_entity")
             and d.is_on is True
         ]
 

@@ -1982,6 +1982,133 @@ async def test_shelly_gen1_rgbw2_and_bulb_http_404_fallback(tmp_path: Path) -> N
         await r2.cleanup()
 
 
+@pytest.mark.asyncio
+async def test_govee_lan_udp_discovery_polling_and_turn(tmp_path: Path) -> None:
+    import socket
+
+    from app.govee_lan import (
+        poll_govee_statuses,
+        scan_govee_lan,
+        send_govee_turn,
+    )
+    from app.voice import parse_voice_command_offline
+
+    # Pick three free local UDP ports to simulate 4001 (scan), 4002 (listen), 4003 (control)
+    def _free_udp_port() -> int:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("127.0.0.1", 0))
+        p = s.getsockname()[1]
+        s.close()
+        return p
+
+    scan_port = _free_udp_port()
+    listen_port = _free_udp_port()
+    control_port = _free_udp_port()
+
+    strip_state = {"onOff": 0}
+    received_turns: list[int] = []
+
+    loop = asyncio.get_running_loop()
+
+    class _MockGoveeScan(asyncio.DatagramProtocol):
+        def connection_made(self, transport):
+            self.transport = transport
+
+        def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+            msg = json.loads(data.decode())
+            if msg.get("msg", {}).get("cmd") == "scan":
+                reply = json.dumps(
+                    {
+                        "msg": {
+                            "cmd": "scan",
+                            "data": {
+                                "ip": "127.0.0.1",
+                                "device": "1F:80:C5:32:32:36:72:4E",
+                                "sku": "H619A",
+                                "wifiVersionSoft": "1.02.03",
+                            },
+                        }
+                    }
+                ).encode()
+                self.transport.sendto(reply, ("127.0.0.1", listen_port))
+
+    class _MockGoveeControl(asyncio.DatagramProtocol):
+        def connection_made(self, transport):
+            self.transport = transport
+
+        def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+            msg = json.loads(data.decode()).get("msg", {})
+            cmd = msg.get("cmd")
+            if cmd == "turn":
+                val = int(msg["data"]["value"])
+                received_turns.append(val)
+                strip_state["onOff"] = val
+            elif cmd == "devStatus":
+                reply = json.dumps(
+                    {
+                        "msg": {
+                            "cmd": "devStatus",
+                            "data": {"onOff": strip_state["onOff"], "brightness": 100},
+                        }
+                    }
+                ).encode()
+                self.transport.sendto(reply, ("127.0.0.1", listen_port))
+
+    t_scan, _ = await loop.create_datagram_endpoint(
+        _MockGoveeScan, local_addr=("127.0.0.1", scan_port)
+    )
+    t_ctrl, _ = await loop.create_datagram_endpoint(
+        _MockGoveeControl, local_addr=("127.0.0.1", control_port)
+    )
+
+    try:
+        found = await scan_govee_lan(
+            subnet="127.0.0.1/32",
+            timeout=0.7,
+            multicast_addr="127.0.0.1",
+            scan_port=scan_port,
+            listen_port=listen_port,
+            control_port=control_port,
+        )
+        assert len(found) == 1
+        assert found[0].sku == "H619A"
+        assert found[0].ip == "127.0.0.1"
+        assert found[0].is_on is False
+
+        await send_govee_turn("127.0.0.1", True, control_port=control_port)
+        await asyncio.sleep(0.05)
+        assert received_turns == [1]
+
+        statuses = await poll_govee_statuses(
+            ["127.0.0.1"],
+            timeout=0.5,
+            listen_port=listen_port,
+            control_port=control_port,
+        )
+        assert statuses == {"127.0.0.1": True}
+
+        # Voice command recognizes govee_lan as a light in Partykeller
+        govee_dev = Device(
+            id="govee:1f:80:c5:32:32:36:72:4e",
+            ip="127.0.0.1",
+            vendor="Govee",
+            type="govee_lan",
+            name="Wandbeleuchtung",
+            room="Partykeller",
+            visible=True,
+            is_on=True,
+        )
+        plan = parse_voice_command_offline("Schalte die Lichter im Partykeller aus", [govee_dev])
+        assert plan.intent == "switch"
+        assert len(plan.actions) == 1
+        assert plan.actions[0].device_id == govee_dev.id
+        assert plan.actions[0].on is False
+    finally:
+        t_scan.close()
+        t_ctrl.close()
+
+
+
 
 
 

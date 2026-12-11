@@ -19,12 +19,19 @@ from .vendors import normalize_mac
 logger = logging.getLogger(__name__)
 
 DeviceType = Literal[
-    "shelly_gen1", "shelly_gen2", "fronius", "http_web", "ha_entity", "ha_camera"
+    "shelly_gen1",
+    "shelly_gen2",
+    "govee_lan",
+    "fronius",
+    "http_web",
+    "ha_entity",
+    "ha_camera",
 ]
 SafetyMode = Literal["normal", "confirm", "readonly"]
 
 _DEFAULT_NAME_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^shelly\b", re.IGNORECASE),
+    re.compile(r"^govee\b", re.IGNORECASE),
     re.compile(r"^netzwerkger[aä]t\b", re.IGNORECASE),
     re.compile(r"^web[- ]?ui\b", re.IGNORECASE),
     re.compile(r"^fronius wechselrichter$", re.IGNORECASE),
@@ -411,7 +418,7 @@ class DeviceStore:
 
                 if existing.type == "http_web" and candidate.type != "http_web":
                     existing.type = candidate.type
-                elif candidate.type in ("shelly_gen1", "shelly_gen2", "fronius"):
+                elif candidate.type in ("shelly_gen1", "shelly_gen2", "govee_lan", "fronius"):
                     existing.type = candidate.type
 
                 existing.ws_supported = (

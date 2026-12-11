@@ -12,6 +12,7 @@ from pathlib import Path
 import aiohttp
 
 from .dns_lookup import reverse_dns_lookup
+from .govee_lan import scan_govee_lan
 from .ha_client import HAMatch, HAMetadataIndex, HomeAssistantClient
 from .room_inference import infer_room_from_name
 from .storage import Device, DeviceType, is_default_device_name
@@ -463,12 +464,14 @@ async def scan_network(
             if ha_client and ha_client.enabled
             else asyncio.sleep(0, result=[])
         )
-        probes_raw, ha_index, ha_cameras = await asyncio.gather(
-            probe_task, ha_task, cameras_task
+        govee_task = scan_govee_lan(subnet=subnet, timeout=max(timeout, 1.8))
+        probes_raw, ha_index, ha_cameras, govee_found = await asyncio.gather(
+            probe_task, ha_task, cameras_task, govee_task
         )
 
     arp_map = read_arp_table(arp_path)
     discovered: list[Device] = []
+    discovered_by_ip: dict[str, int] = {}
 
     for probe in probes_raw:
         if probe is None:
@@ -494,6 +497,7 @@ async def scan_network(
             or infer_room_from_name(name, vendor=vendor, device_type=probe.device_type)
         )
 
+        discovered_by_ip[probe.ip] = len(discovered)
         discovered.append(
             Device(
                 id=device_id,
@@ -518,12 +522,49 @@ async def scan_network(
             )
         )
 
+    for gdev in govee_found:
+        mac = normalize_mac(arp_map.get(gdev.ip))
+        ha_match = ha_index.match(mac=mac, ip=gdev.ip)
+        name = (
+            (ha_match.name if ha_match and ha_match.name else "")
+            or f"Govee {gdev.sku}"
+        )
+        room = (
+            (ha_match.room if ha_match and ha_match.room else "")
+            or infer_room_from_name(name, vendor="Govee", device_type="govee_lan")
+        )
+        dev_id = mac if mac else f"govee:{gdev.device_id.lower()}"
+        govee_device = Device(
+            id=dev_id,
+            ip=gdev.ip,
+            mac=mac,
+            vendor="Govee",
+            type="govee_lan",
+            name=name,
+            room=room,
+            visible=True,
+            web_url=None,
+            ws_supported=False,
+            is_new=True,
+            is_on=gdev.is_on,
+            model=gdev.sku,
+            firmware=gdev.firmware,
+            ports=[4003],
+            ha_entity_id=ha_match.entity_id if ha_match else None,
+            online=True,
+        )
+        if gdev.ip in discovered_by_ip:
+            discovered[discovered_by_ip[gdev.ip]] = govee_device
+        else:
+            discovered.append(govee_device)
+
     if ha_cameras:
         discovered.extend(ha_cameras)
 
     logger.info(
-        "Netzwerk-Scan abgeschlossen: %d aktive Geräte erkannt (inkl. %d HA-Kameras).",
+        "Netzwerk-Scan abgeschlossen: %d aktive Geräte erkannt (inkl. %d Govee LAN, %d HA-Kameras).",
         len(discovered),
+        len(govee_found),
         len(ha_cameras),
     )
     return discovered

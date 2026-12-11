@@ -33,7 +33,7 @@ _LIGHT_QUERY_RE = re.compile(
     re.IGNORECASE,
 )
 _DEVICE_LIGHT_HINT_RE = re.compile(
-    r"(licht|lampe|spot|decke|stehlampe|leuchte|led|streifen|beleuchtung|flur|bar|theke|außenlicht|aussenlicht|wandlampe|nachttisch)",
+    r"(licht|lampe|spot|decke|stehlampe|leuchte|led|streifen|beleuchtung|govee|flur|bar|theke|außenlicht|aussenlicht|wandlampe|nachttisch)",
     re.IGNORECASE,
 )
 _ENERGY_QUERY_RE = re.compile(
@@ -121,7 +121,7 @@ def _normalize(text: str) -> str:
 
 
 def _is_switchable(dev: Device) -> bool:
-    return dev.type in ("shelly_gen1", "shelly_gen2", "ha_entity")
+    return dev.type in ("shelly_gen1", "shelly_gen2", "govee_lan", "ha_entity")
 
 
 def _format_watts_de(watts: float | None) -> str:

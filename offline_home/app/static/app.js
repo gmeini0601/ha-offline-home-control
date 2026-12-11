@@ -175,6 +175,7 @@
   const TYPE_LABELS = {
     shelly_gen2: "Shelly (Gen2/3/4 · WebSocket)",
     shelly_gen1: "Shelly (Gen1 · Lokal HTTP)",
+    govee_lan: "Govee LED (Lokal LAN · UDP)",
     fronius: "Fronius Wechselrichter",
     http_web: "Lokale Weboberfläche",
     ha_entity: "Home Assistant Entität",
@@ -185,6 +186,7 @@
     return (
       device.type === "shelly_gen1" ||
       device.type === "shelly_gen2" ||
+      device.type === "govee_lan" ||
       device.type === "ha_entity"
     );
   }
@@ -289,7 +291,15 @@
     }
 
     if (isSwitchable(device)) {
-      if (name.includes("licht") || name.includes("lampe") || name.includes("spot")) {
+      if (
+        device.type === "govee_lan" ||
+        name.includes("licht") ||
+        name.includes("lampe") ||
+        name.includes("spot") ||
+        name.includes("led") ||
+        name.includes("beleuchtung") ||
+        name.includes("rgb")
+      ) {
         return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.74V16a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1.26A7 7 0 0 0 12 2Z"/>
         </svg>`;

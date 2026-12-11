@@ -11,6 +11,7 @@ import aiohttp
 import websockets
 from fastapi import WebSocket
 
+from .govee_lan import poll_govee_statuses, send_govee_turn
 from .ha_client import HomeAssistantClient
 from .storage import Device, DeviceStore, utc_now_iso
 
@@ -497,6 +498,7 @@ class DeviceControllerManager:
         self._http_session: aiohttp.ClientSession | None = None
         self._gen1_task: asyncio.Task[None] | None = None
         self._fronius_task: asyncio.Task[None] | None = None
+        self._govee_task: asyncio.Task[None] | None = None
         self._running = False
         self.latest_energy: dict[str, Any] | None = None
 
@@ -512,10 +514,13 @@ class DeviceControllerManager:
         self._fronius_task = asyncio.create_task(
             self._fronius_poll_loop(), name="fronius-poller"
         )
+        self._govee_task = asyncio.create_task(
+            self._govee_poll_loop(), name="govee-lan-poller"
+        )
 
     async def stop(self) -> None:
         self._running = False
-        for task in (self._gen1_task, self._fronius_task):
+        for task in (self._gen1_task, self._fronius_task, self._govee_task):
             if task is not None:
                 task.cancel()
                 try:
@@ -524,6 +529,7 @@ class DeviceControllerManager:
                     pass
         self._gen1_task = None
         self._fronius_task = None
+        self._govee_task = None
 
         await asyncio.gather(
             *(conn.stop() for conn in self._gen2_conns.values()),
@@ -690,10 +696,44 @@ class DeviceControllerManager:
         except Exception:  # noqa: BLE001
             pass
 
+    async def _govee_poll_loop(self) -> None:
+        """Poll local Govee LAN devices every 6s via UDP 4003/4002 for live ON/OFF status."""
+        while self._running:
+            try:
+                devices = await self.store.list_devices()
+                govee_devices = [
+                    dev for dev in devices if dev.type == "govee_lan" and dev.ip
+                ]
+                if govee_devices:
+                    statuses = await poll_govee_statuses(
+                        [d.ip for d in govee_devices], timeout=1.0
+                    )
+                    for dev in govee_devices:
+                        if dev.ip in statuses:
+                            updated, changed = await self.store.update_runtime_state(
+                                dev.id,
+                                is_on=statuses[dev.ip],
+                                online=True,
+                                persist=True,
+                            )
+                            if updated and changed:
+                                await self.ws_bridge.broadcast(
+                                    {
+                                        "type": "device_update",
+                                        "device": updated.model_dump(mode="json"),
+                                    }
+                                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Fehler im Govee-LAN-Polling: %s", exc)
+
+            await asyncio.sleep(6)
+
     async def toggle_device(
         self, device: Device, *, on: bool | None = None
     ) -> Device:
-        """Switch a Shelly Gen2/3/4, Shelly Gen1, or ha_entity device locally."""
+        """Switch a Shelly Gen2/3/4, Shelly Gen1, Govee LAN, or ha_entity device locally."""
         if device.safety_mode == "readonly":
             raise PermissionError(
                 f"Gerät '{device.name}' ist im Nur-Messen-Modus (Schaltschutz)."
@@ -702,9 +742,28 @@ class DeviceControllerManager:
             return await self._toggle_shelly_gen2(device, on=on)
         if device.type == "shelly_gen1":
             return await self._toggle_shelly_gen1(device, on=on)
+        if device.type == "govee_lan":
+            return await self._toggle_govee_lan(device, on=on)
         if device.type == "ha_entity" and device.ha_entity_id:
             return await self._toggle_ha_entity(device, on=on)
         raise ValueError(f"Gerätetyp '{device.type}' unterstützt kein direktes Schalten.")
+
+    async def _toggle_govee_lan(
+        self, device: Device, *, on: bool | None = None
+    ) -> Device:
+        if not device.ip:
+            raise RuntimeError(f"Govee-Gerät '{device.name}' hat keine IP-Adresse.")
+        target_on = (not bool(device.is_on)) if on is None else on
+        await send_govee_turn(device.ip, target_on)
+
+        updated, _ = await self.store.update_runtime_state(
+            device.id, is_on=target_on, online=True, persist=True
+        )
+        assert updated is not None
+        await self.ws_bridge.broadcast(
+            {"type": "device_update", "device": updated.model_dump(mode="json")}
+        )
+        return updated
 
     async def _toggle_shelly_gen2(
         self, device: Device, *, on: bool | None = None

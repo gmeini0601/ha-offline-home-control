@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+
+- **Nativer Govee-LAN-Support (`govee_lan`, 100 % lokal ohne Cloud):**
+  - Automatische Erkennung aller Govee-LED-Leisten/Lampen mit aktivierter „LAN-Steuerung“ direkt über **„Netzwerk scannen“** per UDP-Multicast & Subnetz-Broadcast (Port 4001/4002, inkl. `SO_REUSEPORT`).
+  - Sofortiges lokales Ein-/Ausschalten über UDP Port 4003 (`turn`), Live-Status-Abgleich alle 6 Sekunden (`devStatus`), vollständige Unterstützung für Favoriten, Schaltschutz, „Raum ausschalten“ sowie Sprachbefehle (z. B. *„Schalte die Lichter im Partykeller aus“*).
+
 ## 1.3.1
 
 - **HTTP-404-Fix beim Schalten von Shelly RGBW2, Shelly Bulb RGBW & Dimmern:**
