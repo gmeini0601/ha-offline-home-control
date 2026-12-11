@@ -11,6 +11,21 @@ configuration:
   admin_pin:
     name: "Admin-PIN für Bearbeitungsansicht"
     description: "PIN zum Umschalten aus der Familien-Ansicht in die Bearbeitungsansicht (Standard: 0601)."
+  recording_enabled:
+    name: "Automatische Kamera-Aufnahmen aktiv"
+    description: "Zeichnet bei Bewegung, Person oder Klingeln automatisch längere MP4-Clips (inkl. Ton) lokal nach /media/offline_home_recordings auf."
+  recording_duration_seconds:
+    name: "Aufnahmedauer pro Ereignis (Sekunden)"
+    description: "Länge jeder automatischen Kamera-Aufnahme in Sekunden (10–120, Standard: 25 Sekunden)."
+  recording_retention_days:
+    name: "Speicherdauer der Aufnahmen (Tage)"
+    description: "Ältere Aufnahmen werden automatisch gelöscht (1–365 Tage, Standard: 30 Tage)."
+  recording_cooldown_seconds:
+    name: "Pause zwischen Aufnahmen pro Kamera (Sekunden)"
+    description: "Mindestabstand zwischen zwei automatischen Aufnahmen derselben Kamera (5–300, Standard: 30 Sekunden)."
+  recording_triggers:
+    name: "Aufnahme-Auslöser"
+    description: "all = Bewegung, Person & Klingeln; person_doorbell = nur Person & Klingeln; doorbell_only = nur Klingeln."
   shelly_cloud_server:
     name: "Shelly Cloud Server (optional)"
     description: "Server-URL aus der Shelly Smart Control App (z. B. https://shelly-42-eu.shelly.cloud) für den einmaligen Raum-Import."

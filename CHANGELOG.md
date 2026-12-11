@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0
+
+- Lokaler WebRTC-zu-MP4 Kamera-Event-Recorder (Bewegung, Person & Klingeln, inkl. Ton, Standard 25s, 30 Tage automatische Aufbewahrung in `/media/offline_home_recordings/`) plus **🎬 Aufnahmen**-Galerie mit Video-Player und **⏺ Aufnehmen**-Button im Live-Modal.
+
 ## 1.2.2
 
 - Fix für fehlenden Live-Ton bei Google-Nest-WebRTC-Kameras (gemeinsamer Audio+Video-`MediaStream`, Ton direkt beim manuellen Öffnen, Klingel-Pop-up weiterhin lautlos) plus **„🎙️ Sprechen“**-Schnelllink zu Google Home für Gegensprechen.

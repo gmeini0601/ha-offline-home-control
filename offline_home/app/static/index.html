@@ -38,6 +38,17 @@
       <div class="top-actions">
         <button
           type="button"
+          id="recordings-btn"
+          class="recordings-header-btn hidden"
+          title="Gespeicherte Kamera-Aufnahmen ansehen"
+        >
+          <span class="rec-live-dot hidden" id="recordings-active-dot" aria-hidden="true"></span>
+          <span aria-hidden="true">🎬</span>
+          <span class="recordings-btn-label">Aufnahmen</span>
+        </button>
+
+        <button
+          type="button"
           id="family-mode-btn"
           class="family-toggle-btn"
           aria-pressed="false"
@@ -480,6 +491,9 @@
         <button type="button" id="camera-reload-btn" class="secondary-btn camera-ctrl-btn">
           ↻ Neu verbinden
         </button>
+        <button type="button" id="camera-record-btn" class="secondary-btn camera-ctrl-btn" title="Jetzt einen Clip als MP4 lokal speichern">
+          ⏺ Aufnehmen
+        </button>
         <a
           id="camera-google-home-btn"
           class="secondary-btn camera-ctrl-btn camera-talk-link hidden"
@@ -497,6 +511,43 @@
       <p class="camera-audio-note hidden" id="camera-audio-note">
         Live-Ton hören direkt hier · Gegensprechen erlaubt Google Nest nur in der Google Home App.
       </p>
+    </div>
+  </div>
+
+  <!-- Camera Recordings Gallery Modal -->
+  <div class="modal-backdrop hidden" id="recordings-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="recordings-modal-title">
+    <div class="modal-sheet recordings-sheet">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <div>
+          <h2 id="recordings-modal-title">Kamera-Aufnahmen</h2>
+          <p class="modal-subtitle" id="recordings-summary">Lade Aufnahmen…</p>
+        </div>
+        <button type="button" class="icon-close-btn" id="recordings-close-btn" aria-label="Schließen">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="recordings-filter-row" id="recordings-filter-row"></div>
+
+      <div class="recordings-player-wrap hidden" id="recordings-player-wrap">
+        <video id="recordings-player" controls playsinline preload="metadata"></video>
+        <div class="recordings-player-bar">
+          <span class="recordings-player-meta" id="recordings-player-meta"></span>
+          <div class="recordings-player-actions">
+            <a id="recordings-download-link" class="secondary-btn camera-ctrl-btn camera-talk-link" download>
+              ⬇ Laden
+            </a>
+            <button type="button" id="recordings-delete-btn" class="danger-ghost-btn admin-only">
+              Löschen
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="recordings-list" id="recordings-list"></div>
     </div>
   </div>
 

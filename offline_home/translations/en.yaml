@@ -11,6 +11,21 @@ configuration:
   admin_pin:
     name: "Admin PIN for Edit Mode"
     description: "PIN required to switch from Family Mode to Edit/Admin Mode (default: 0601)."
+  recording_enabled:
+    name: "Automatic Camera Recording"
+    description: "Automatically records MP4 clips (video + audio) locally to /media/offline_home_recordings on motion, person, or doorbell events."
+  recording_duration_seconds:
+    name: "Recording Duration per Event (seconds)"
+    description: "Length of each automatic camera recording in seconds (10–120, default: 25 seconds)."
+  recording_retention_days:
+    name: "Recording Retention (days)"
+    description: "Older recordings are automatically deleted (1–365 days, default: 30 days)."
+  recording_cooldown_seconds:
+    name: "Cooldown Between Recordings per Camera (seconds)"
+    description: "Minimum pause between two automatic recordings of the same camera (5–300, default: 30 seconds)."
+  recording_triggers:
+    name: "Recording Triggers"
+    description: "all = motion, person & doorbell; person_doorbell = person & doorbell only; doorbell_only = doorbell only."
   shelly_cloud_server:
     name: "Shelly Cloud Server (optional)"
     description: "Server URI from the Shelly Smart Control app (e.g. https://shelly-42-eu.shelly.cloud) for importing rooms."

@@ -1725,6 +1725,163 @@ async def test_doorbell_event_detection_debounce_and_ws_broadcast(tmp_path: Path
             assert init2["recent_doorbell"]["camera_id"] == "camera.haustur_hausture"
 
 
+def test_nest_sdp_sanitizer_and_event_classification() -> None:
+    from app.recorder import classify_camera_event, sanitize_nest_sdp
+
+    raw_sdp = (
+        "v=0\r\n"
+        "m=audio 19305 UDP/TLS/RTP/SAVPF 96\r\n"
+        "a=candidate: 1 udp 2113932031 74.125.247.225 19305 typ host generation 0\r\n"
+        "a=candidate: 1 ssltcp 2113932029 74.125.247.134 443 typ host generation 0\r\n"
+        "a=sendonly\r\n"
+    )
+    sanitized = sanitize_nest_sdp(raw_sdp)
+    assert "a=candidate:nest1 1 udp 2113932031" in sanitized
+    assert "ssltcp" not in sanitized
+
+    cams = [
+        Device(
+            id="camera.haustur_hausture",
+            type="ha_camera",
+            name="Haustüre",
+            room="Haustür",
+            ha_entity_id="camera.haustur_hausture",
+        ),
+        Device(
+            id="camera.garage_garage_camera",
+            type="ha_camera",
+            name="Garage Camera",
+            room="Garage",
+            ha_entity_id="camera.garage_garage_camera",
+        ),
+    ]
+
+    # Motion event on Garage camera
+    cam_id, trig = classify_camera_event(
+        "state_changed",
+        {
+            "entity_id": "event.garage_garage_camera_bewegung",
+            "old_state": {"state": "2026-12-10T10:00:00+00:00"},
+            "new_state": {
+                "state": "2026-12-11T18:30:00+00:00",
+                "attributes": {
+                    "device_class": "motion",
+                    "event_type": "camera_motion",
+                    "friendly_name": "Garage Camera Bewegung",
+                },
+            },
+        },
+        cams,
+        trigger_mode="all",
+    )
+    assert cam_id == "camera.garage_garage_camera"
+    assert trig == "motion"
+
+    # Filtered out when trigger_mode == person_doorbell
+    cam_id_filtered, _ = classify_camera_event(
+        "state_changed",
+        {
+            "entity_id": "event.garage_garage_camera_bewegung",
+            "old_state": {"state": "2026-12-10T10:00:00+00:00"},
+            "new_state": {
+                "state": "2026-12-11T18:30:00+00:00",
+                "attributes": {"device_class": "motion", "event_type": "camera_motion"},
+            },
+        },
+        cams,
+        trigger_mode="person_doorbell",
+    )
+    assert cam_id_filtered is None
+
+    # Person event on Haustüre passes person_doorbell
+    cam_id_p, trig_p = classify_camera_event(
+        "state_changed",
+        {
+            "entity_id": "event.haustur_hausture_bewegung",
+            "old_state": {"state": "2026-12-10T10:00:00+00:00"},
+            "new_state": {
+                "state": "2026-12-11T18:31:00+00:00",
+                "attributes": {"device_class": "motion", "event_type": "camera_person"},
+            },
+        },
+        cams,
+        trigger_mode="person_doorbell",
+    )
+    assert cam_id_p == "camera.haustur_hausture"
+    assert trig_p == "person"
+
+
+def test_recordings_retention_cleanup_and_api_endpoints(tmp_path: Path) -> None:
+    import os
+    import time
+
+    rec_dir = tmp_path / "recordings"
+    rec_dir.mkdir(parents=True, exist_ok=True)
+
+    # Seed one fresh clip and one 35-day-old clip plus a stale .part.mp4
+    fresh = rec_dir / "20261211_183000__camera_haustur_hausture__person.mp4"
+    fresh.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"A" * 5000)
+
+    old = rec_dir / "20261101_120000__camera_garage_garage_camera__motion.mp4"
+    old.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"B" * 5000)
+    old_mtime = time.time() - (35 * 86400)
+    os.utime(old, (old_mtime, old_mtime))
+
+    stale_part = rec_dir / ".20261211_120000__camera_haustur_hausture__motion.part.mp4"
+    stale_part.write_bytes(b"partial")
+    part_mtime = time.time() - 1200
+    os.utime(stale_part, (part_mtime, part_mtime))
+
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+        recording_retention_days=30,
+        recordings_dir=rec_dir,
+    )
+    app = create_app(settings)
+
+    with TestClient(app) as client:
+        # Startup retention cleanup should have deleted the 35-day-old file & stale .part.mp4
+        assert fresh.is_file()
+        assert not old.exists()
+        assert not stale_part.exists()
+
+        # List recordings API
+        res = client.get("/api/recordings")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["count"] == 1
+        assert body["retention_days"] == 30
+        item = body["recordings"][0]
+        assert item["filename"] == fresh.name
+        assert item["trigger"] == "person"
+        assert item["trigger_label"] == "Person"
+
+        # Stream MP4 file
+        vid = client.get(f"/api/recordings/{fresh.name}/video")
+        assert vid.status_code == 200
+        assert "video/mp4" in vid.headers.get("content-type", "")
+        assert vid.content.startswith(b"\x00\x00\x00\x18ftypmp42")
+
+        # Path traversal blocked
+        bad = client.get("/api/recordings/..%2Fdevices.json/video")
+        assert bad.status_code == 404
+
+        # Delete recording
+        del_res = client.delete(f"/api/recordings/{fresh.name}")
+        assert del_res.status_code == 200
+        assert not fresh.exists()
+        assert client.get("/api/recordings").json()["count"] == 0
+
+
+
 
 
 

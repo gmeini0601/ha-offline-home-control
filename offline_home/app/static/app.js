@@ -36,6 +36,11 @@
     activeCameraId: null,
     activeCameraDoorOpenerId: null,
     activeCameraDoorOpenerName: null,
+    recordings: [],
+    recordingsMeta: null,
+    recordingsFilterCameraId: "",
+    selectedRecordingFile: null,
+    activeRecordingCameras: [],
   };
 
   let ws = null;
@@ -52,6 +57,8 @@
   // DOM References
   const elConnectionDot = document.getElementById("connection-dot");
   const elConnectionLabel = document.getElementById("connection-label");
+  const elRecordingsBtn = document.getElementById("recordings-btn");
+  const elRecordingsActiveDot = document.getElementById("recordings-active-dot");
   const elFamilyModeBtn = document.getElementById("family-mode-btn");
   const elFamilyToggleIcon = document.getElementById("family-toggle-icon");
   const elFamilyToggleLabel = document.getElementById("family-toggle-label");
@@ -127,9 +134,22 @@
   const elCameraStatusPill = document.getElementById("camera-status-pill");
   const elCameraMuteBtn = document.getElementById("camera-mute-btn");
   const elCameraReloadBtn = document.getElementById("camera-reload-btn");
+  const elCameraRecordBtn = document.getElementById("camera-record-btn");
   const elCameraGoogleHomeBtn = document.getElementById("camera-google-home-btn");
   const elCameraOpenDoorBtn = document.getElementById("camera-open-door-btn");
   const elCameraAudioNote = document.getElementById("camera-audio-note");
+
+  // Recordings Gallery Modal Refs
+  const elRecordingsBackdrop = document.getElementById("recordings-modal-backdrop");
+  const elRecordingsCloseBtn = document.getElementById("recordings-close-btn");
+  const elRecordingsSummary = document.getElementById("recordings-summary");
+  const elRecordingsFilterRow = document.getElementById("recordings-filter-row");
+  const elRecordingsPlayerWrap = document.getElementById("recordings-player-wrap");
+  const elRecordingsPlayer = document.getElementById("recordings-player");
+  const elRecordingsPlayerMeta = document.getElementById("recordings-player-meta");
+  const elRecordingsDownloadLink = document.getElementById("recordings-download-link");
+  const elRecordingsDeleteBtn = document.getElementById("recordings-delete-btn");
+  const elRecordingsList = document.getElementById("recordings-list");
 
   // Voice Assistant Refs
   const elVoiceFab = document.getElementById("voice-fab");
@@ -863,8 +883,21 @@
     elContextBar.classList.remove("hidden");
   }
 
+  function updateRecordingsHeaderUi() {
+    if (!elRecordingsBtn) return;
+    const hasCameras = state.devices.some(isCamera);
+    elRecordingsBtn.classList.toggle("hidden", !hasCameras);
+    if (elRecordingsActiveDot) {
+      elRecordingsActiveDot.classList.toggle(
+        "hidden",
+        state.activeRecordingCameras.length === 0
+      );
+    }
+  }
+
   function renderDevices() {
     updateScanUi();
+    updateRecordingsHeaderUi();
     renderEnergyBar();
     renderFilterPills();
 
@@ -2352,6 +2385,20 @@
         updateScanUi();
       } else if (msg.type === "doorbell_ring") {
         handleDoorbellRing(msg);
+      } else if (msg.type === "recording_status") {
+        state.activeRecordingCameras = Array.isArray(msg.active_cameras)
+          ? msg.active_cameras
+          : [];
+        updateRecordingsHeaderUi();
+        if (msg.completed && msg.completed.filename) {
+          showToast(
+            `Aufnahme gespeichert: ${msg.completed.camera_name || "Kamera"} (${msg.completed.trigger_label || "Clip"})`,
+            "success"
+          );
+          if (elRecordingsBackdrop && !elRecordingsBackdrop.classList.contains("hidden")) {
+            loadRecordings();
+          }
+        }
       } else if (msg.type === "error" && msg.message) {
         showToast(msg.message, "error");
       }
@@ -2383,7 +2430,231 @@
     }, 2500);
   }
 
+  // Recordings Gallery & Manual Recording Logic
+  function formatFileSize(bytes) {
+    const n = Number(bytes || 0);
+    if (n >= 1024 * 1024) {
+      return `${(n / (1024 * 1024)).toLocaleString("de-DE", {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+      })} MB`;
+    }
+    return `${Math.max(1, Math.round(n / 1024))} KB`;
+  }
+
+  function formatGermanDateTime(isoStr) {
+    if (!isoStr) return "";
+    const dt = new Date(isoStr);
+    if (Number.isNaN(dt.getTime())) return isoStr;
+    return `${dt.toLocaleDateString("de-DE", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    })} · ${dt.toLocaleTimeString("de-DE", {
+      hour: "2-digit",
+      minute: "2-digit",
+    })} Uhr`;
+  }
+
+  function triggerIconFor(trigger) {
+    if (trigger === "doorbell") return "🔔";
+    if (trigger === "person") return "🚶";
+    if (trigger === "manual") return "⏺";
+    return "⚡";
+  }
+
+  function renderRecordingsFilterPills() {
+    if (!elRecordingsFilterRow) return;
+    const cams = state.devices.filter(isCamera);
+    const pills = [
+      { id: "", label: "Alle Kameras" },
+      ...cams.map((c) => ({ id: c.id, label: c.name || c.id })),
+    ];
+    elRecordingsFilterRow.innerHTML = pills
+      .map(
+        (p) =>
+          `<button type="button" class="filter-pill ${
+            state.recordingsFilterCameraId === p.id ? "active" : ""
+          }" data-rec-cam="${escapeHtml(p.id)}">${escapeHtml(p.label)}</button>`
+      )
+      .join("");
+  }
+
+  function selectRecording(item) {
+    if (!item || !elRecordingsPlayerWrap || !elRecordingsPlayer) return;
+    state.selectedRecordingFile = item.filename;
+    elRecordingsPlayer.src = item.video_url;
+    elRecordingsPlayer.load();
+    elRecordingsPlayer.play().catch(() => {});
+    elRecordingsPlayerMeta.textContent = `${item.camera_name} · ${formatGermanDateTime(
+      item.created_at
+    )} · ${item.trigger_label}`;
+    if (elRecordingsDownloadLink) {
+      elRecordingsDownloadLink.href = item.video_url;
+      elRecordingsDownloadLink.setAttribute("download", item.filename);
+    }
+    elRecordingsPlayerWrap.classList.remove("hidden");
+    renderRecordingsList();
+  }
+
+  function renderRecordingsList() {
+    if (!elRecordingsList) return;
+    if (!state.recordings.length) {
+      elRecordingsList.innerHTML = `<div class="recordings-empty">
+        Noch keine Aufnahmen gespeichert.<br>
+        Bei Bewegung, Person oder Klingeln werden Clips automatisch für ${escapeHtml(
+          String(state.recordingsMeta?.retention_days ?? 30)
+        )} Tage lokal gespeichert.
+      </div>`;
+      return;
+    }
+
+    elRecordingsList.innerHTML = state.recordings
+      .map((item) => {
+        const active = item.filename === state.selectedRecordingFile;
+        const trigClass =
+          item.trigger === "doorbell"
+            ? "doorbell"
+            : item.trigger === "person"
+              ? "person"
+              : "";
+        return `<button type="button" class="recording-item ${active ? "active" : ""}" data-rec-file="${escapeHtml(
+          item.filename
+        )}">
+          <span class="recording-item-main">
+            <span class="recording-item-title">${escapeHtml(item.camera_name)}</span>
+            <span class="recording-item-sub">${escapeHtml(
+              formatGermanDateTime(item.created_at)
+            )}</span>
+          </span>
+          <span class="recording-item-right">
+            <span class="recording-trigger-pill ${trigClass}">${triggerIconFor(
+              item.trigger
+            )} ${escapeHtml(item.trigger_label)}</span>
+            <span class="recording-size">${escapeHtml(formatFileSize(item.size_bytes))}</span>
+          </span>
+        </button>`;
+      })
+      .join("");
+  }
+
+  async function loadRecordings() {
+    if (!elRecordingsSummary) return;
+    renderRecordingsFilterPills();
+    try {
+      const qs = state.recordingsFilterCameraId
+        ? `?camera_id=${encodeURIComponent(state.recordingsFilterCameraId)}`
+        : "";
+      const resp = await fetch(`./api/recordings${qs}`, { cache: "no-store" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      state.recordings = Array.isArray(data.recordings) ? data.recordings : [];
+      state.recordingsMeta = data;
+      state.activeRecordingCameras = Array.isArray(data.active_cameras)
+        ? data.active_cameras
+        : [];
+      updateRecordingsHeaderUi();
+
+      const sizeText = `${Number(data.total_size_mb || 0).toLocaleString("de-DE", {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+      })} MB`;
+      const activeSuffix =
+        state.activeRecordingCameras.length > 0 ? " · ⏺ Aufnahme läuft…" : "";
+      elRecordingsSummary.textContent = `${data.count ?? 0} Clips · ${sizeText} · ${
+        data.retention_days ?? 30
+      } Tage Speicher${activeSuffix}`;
+
+      if (
+        state.selectedRecordingFile &&
+        !state.recordings.some((r) => r.filename === state.selectedRecordingFile)
+      ) {
+        state.selectedRecordingFile = null;
+        elRecordingsPlayerWrap.classList.add("hidden");
+        elRecordingsPlayer.pause();
+        elRecordingsPlayer.removeAttribute("src");
+      }
+
+      renderRecordingsList();
+    } catch (err) {
+      elRecordingsSummary.textContent = `Fehler beim Laden: ${err.message}`;
+    }
+  }
+
+  function openRecordingsModal() {
+    if (!elRecordingsBackdrop) return;
+    elRecordingsBackdrop.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    loadRecordings();
+  }
+
+  function closeRecordingsModal() {
+    if (!elRecordingsBackdrop) return;
+    if (elRecordingsPlayer) {
+      try {
+        elRecordingsPlayer.pause();
+      } catch (_err) {
+        // Ignore
+      }
+    }
+    elRecordingsBackdrop.classList.add("hidden");
+    if (!elCameraBackdrop || elCameraBackdrop.classList.contains("hidden")) {
+      document.body.style.overflow = "";
+    }
+  }
+
+  async function deleteSelectedRecording() {
+    const filename = state.selectedRecordingFile;
+    if (!filename || state.familyMode) return;
+    try {
+      const resp = await fetch(
+        `./api/recordings/${encodeURIComponent(filename)}`,
+        { method: "DELETE" }
+      );
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      state.selectedRecordingFile = null;
+      if (elRecordingsPlayer) {
+        elRecordingsPlayer.pause();
+        elRecordingsPlayer.removeAttribute("src");
+      }
+      if (elRecordingsPlayerWrap) {
+        elRecordingsPlayerWrap.classList.add("hidden");
+      }
+      showToast("Aufnahme gelöscht", "success");
+      loadRecordings();
+    } catch (err) {
+      showToast(`Löschen fehlgeschlagen: ${err.message}`, "error");
+    }
+  }
+
+  async function triggerManualRecording(cameraId) {
+    if (!cameraId) return;
+    try {
+      const resp = await fetch("./api/recordings/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ camera_id: cameraId }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      showToast(
+        `Aufnahme gestartet (${data.duration_seconds ?? 25} Sek. inkl. Ton)…`,
+        "success"
+      );
+    } catch (err) {
+      showToast(`Aufnahme fehlgeschlagen: ${err.message}`, "error");
+    }
+  }
+
   // Event Listeners
+  if (elRecordingsBtn) {
+    elRecordingsBtn.addEventListener("click", openRecordingsModal);
+  }
   if (elFamilyModeBtn) {
     elFamilyModeBtn.addEventListener("click", toggleFamilyMode);
   }
@@ -2542,6 +2813,13 @@
       }
     });
   }
+  if (elCameraRecordBtn) {
+    elCameraRecordBtn.addEventListener("click", () => {
+      if (state.activeCameraId) {
+        triggerManualRecording(state.activeCameraId);
+      }
+    });
+  }
   if (elCameraOpenDoorBtn) {
     elCameraOpenDoorBtn.addEventListener("click", () => {
       if (!state.activeCameraDoorOpenerId) return;
@@ -2554,6 +2832,35 @@
         onConfirm: executeOpenDoor,
       });
     });
+  }
+
+  // Recordings Gallery Listeners
+  if (elRecordingsCloseBtn) {
+    elRecordingsCloseBtn.addEventListener("click", closeRecordingsModal);
+  }
+  if (elRecordingsBackdrop) {
+    elRecordingsBackdrop.addEventListener("click", (event) => {
+      if (event.target === elRecordingsBackdrop) closeRecordingsModal();
+    });
+  }
+  if (elRecordingsFilterRow) {
+    elRecordingsFilterRow.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-rec-cam]");
+      if (!btn) return;
+      state.recordingsFilterCameraId = btn.dataset.recCam || "";
+      loadRecordings();
+    });
+  }
+  if (elRecordingsList) {
+    elRecordingsList.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-rec-file]");
+      if (!btn) return;
+      const item = state.recordings.find((r) => r.filename === btn.dataset.recFile);
+      if (item) selectRecording(item);
+    });
+  }
+  if (elRecordingsDeleteBtn) {
+    elRecordingsDeleteBtn.addEventListener("click", deleteSelectedRecording);
   }
 
   // Confirm Modal Listeners
@@ -2634,6 +2941,8 @@
     if (event.key !== "Escape") return;
     if (!elConfirmBackdrop.classList.contains("hidden")) {
       closeConfirmModal();
+    } else if (elRecordingsBackdrop && !elRecordingsBackdrop.classList.contains("hidden")) {
+      closeRecordingsModal();
     } else if (elCameraBackdrop && !elCameraBackdrop.classList.contains("hidden")) {
       closeCameraModal();
     } else if (!elVoiceBackdrop.classList.contains("hidden")) {

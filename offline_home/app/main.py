@@ -21,6 +21,7 @@ from .config import AppSettings, load_settings
 from .controllers import ClientWSManager, DeviceControllerManager
 from .ha_client import HomeAssistantClient
 from .ha_ws import HAEventMonitor, build_doorbell_payload, proxy_camera_webrtc
+from .recorder import CameraRecorderManager
 from .scanner import collect_resync_enrichments, scan_network
 from .shelly_cloud import fetch_shelly_cloud_rooms
 from .storage import DeviceStore, DeviceUpdate, ToggleRequest
@@ -66,6 +67,11 @@ class DoorOpenRequest(BaseModel):
     device_id: str | None = None
 
 
+class RecordingTriggerRequest(BaseModel):
+    camera_id: str
+    duration_seconds: int | None = None
+
+
 class AppRuntime:
     """Container holding runtime services so tests can cleanly instantiate isolated apps."""
 
@@ -84,11 +90,25 @@ class AppRuntime:
             gen1_poll_interval=settings.gen1_poll_interval,
             fronius_poll_interval=settings.fronius_poll_interval,
         )
+        recordings_dir = settings.recordings_dir or (settings.data_dir / "recordings")
+        self.recorder = CameraRecorderManager(
+            recordings_dir=recordings_dir,
+            token=settings.supervisor_token,
+            api_base=settings.supervisor_api_base,
+            store=self.store,
+            ws_bridge=self.ws_bridge,
+            enabled=settings.recording_enabled,
+            duration_seconds=settings.recording_duration_seconds,
+            retention_days=settings.recording_retention_days,
+            cooldown_seconds=settings.recording_cooldown_seconds,
+            trigger_mode=settings.recording_triggers,
+        )
         self.ha_events = HAEventMonitor(
             token=settings.supervisor_token,
             api_base=settings.supervisor_api_base,
             store=self.store,
             ws_bridge=self.ws_bridge,
+            recorder=self.recorder,
         )
         self.scan_lock = asyncio.Lock()
         self.scanning = False
@@ -138,16 +158,18 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI):
         runtime.store.load_sync()
         await runtime.controllers.start()
+        await runtime.recorder.start()
         await runtime.ha_events.start()
         if runtime.ha_client.enabled:
             runtime._startup_camera_task = asyncio.create_task(
                 _sync_ha_cameras_background(), name="startup-ha-camera-sync"
             )
         logger.info(
-            "Offline Home Control v%s bereit (Subnetz: %s, Daten: %s)",
+            "Offline Home Control v%s bereit (Subnetz: %s, Daten: %s, Aufnahmen: %s)",
             __version__,
             runtime.settings.subnet,
             runtime.settings.devices_file,
+            runtime.recorder.recordings_dir,
         )
         try:
             yield
@@ -159,6 +181,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 except asyncio.CancelledError:
                     pass
             await runtime.ha_events.stop()
+            await runtime.recorder.stop()
             await runtime.controllers.stop()
 
     application = FastAPI(
@@ -865,6 +888,61 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             }
 
         raise HTTPException(status_code=404, detail="Türöffner nicht gefunden.")
+
+    @application.get("/api/recordings")
+    async def list_recordings(camera_id: str | None = None) -> dict[str, Any]:
+        return await runtime.recorder.list_recordings(camera_id=camera_id)
+
+    @application.get("/api/recordings/{filename}/video")
+    async def get_recording_video(filename: str) -> FileResponse:
+        path = runtime.recorder.get_recording_path(filename)
+        if path is None:
+            raise HTTPException(status_code=404, detail="Aufnahme nicht gefunden.")
+        return FileResponse(
+            path,
+            media_type="video/mp4",
+            filename=path.name,
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
+
+    @application.post("/api/recordings/trigger")
+    async def trigger_recording(body: RecordingTriggerRequest) -> dict[str, Any]:
+        dev = await runtime.store.get_device(body.camera_id)
+        if dev is not None and dev.type == "ha_camera":
+            entity_id = dev.ha_entity_id or dev.id
+        elif body.camera_id.startswith("camera."):
+            entity_id = body.camera_id
+        else:
+            raise HTTPException(status_code=404, detail="Kamera nicht gefunden.")
+
+        if not runtime.ha_client.enabled:
+            raise HTTPException(
+                status_code=503,
+                detail="Home Assistant API nicht verbunden.",
+            )
+
+        started = runtime.recorder.start_manual_recording(
+            entity_id, duration_seconds=body.duration_seconds
+        )
+        if not started:
+            raise HTTPException(
+                status_code=409,
+                detail="Für diese Kamera läuft bereits eine Aufnahme.",
+            )
+        return {
+            "status": "ok",
+            "recording": True,
+            "camera_id": entity_id,
+            "duration_seconds": body.duration_seconds
+            or runtime.recorder.duration_seconds,
+        }
+
+    @application.delete("/api/recordings/{filename}")
+    async def delete_recording(filename: str) -> dict[str, Any]:
+        deleted = runtime.recorder.delete_recording(filename)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Aufnahme nicht gefunden.")
+        return {"deleted": True, "filename": filename}
 
     return application
 

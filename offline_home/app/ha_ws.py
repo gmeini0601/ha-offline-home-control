@@ -197,12 +197,14 @@ class HAEventMonitor:
         store: DeviceStore,
         ws_bridge: ClientWSManager,
         debounce_seconds: float = 4.0,
+        recorder: Any = None,
     ) -> None:
         self.token = token
         self.api_base = api_base
         self.store = store
         self.ws_bridge = ws_bridge
         self.debounce_seconds = debounce_seconds
+        self.recorder = recorder
         self.ha_fallback_opener: str | None = None
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
@@ -249,7 +251,13 @@ class HAEventMonitor:
     async def handle_event(
         self, event_type: str, event_data: dict[str, Any]
     ) -> bool:
-        """Process a single HA WebSocket event; returns True if a doorbell_ring was broadcast."""
+        """Process a single HA WebSocket event; triggers recorder and broadcasts doorbell_ring."""
+        if self.recorder is not None:
+            try:
+                await self.recorder.on_ha_event(event_type, event_data)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Recorder-Event-Handler Fehler: %s", exc)
+
         matched, label = is_doorbell_event(event_type, event_data)
         if not matched:
             return False

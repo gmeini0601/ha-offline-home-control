@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0
+
+- **Lokaler Kamera-Event-Recorder (WebRTC → MP4 inkl. Ton) mit 30 Tagen Speicher:**
+  - Zeichnet bei **Bewegung**, **Person** oder **Klingeln** automatisch vollständige MP4-Clips (Video + AAC-Ton, Standard **25 Sekunden**) direkt per WebRTC (`aiortc` + `PyAV`) lokal nach `/media/offline_home_recordings/` auf – ideal für dauerstrombetriebene Nest-Kameras.
+  - Durch den neuen `media:rw`-Mount erscheinen alle Aufnahmen **sowohl direkt in Home Assistant unter „Medien“ als auch in der neuen 🎬 Aufnahmen-Galerie in Offline Home Control** (mit Kamera-Filter, integriertem Video-Player, Download & PIN-geschütztem Löschen).
+  - Automatische stündliche Bereinigung löscht Aufnahmen älter als **30 Tage** (frei konfigurierbar in den Add-on-Einstellungen: `recording_enabled`, `recording_duration_seconds`, `recording_retention_days`, `recording_cooldown_seconds`, `recording_triggers`).
+  - Neuer Button **„⏺ Aufnehmen“** direkt im Live-Kamera-Modal für manuelle Sofort-Aufnahmen.
+
 ## 1.2.2
 
 - **Fix für fehlenden Live-Ton bei Google-Nest-Kameras:**

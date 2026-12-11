@@ -28,6 +28,22 @@ class AppSettings:
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
     admin_pin: str = "0601"
+    recording_enabled: bool = True
+    recording_duration_seconds: int = 25
+    recording_retention_days: int = 30
+    recording_cooldown_seconds: int = 30
+    recording_triggers: str = "all"
+    recordings_dir: Path | None = None
+
+
+def _resolve_recordings_dir(data_dir: Path) -> Path:
+    env_dir = os.environ.get("RECORDINGS_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    media_root = Path("/media")
+    if media_root.is_dir() and os.access(media_root, os.W_OK):
+        return media_root / "offline_home_recordings"
+    return data_dir / "recordings"
 
 
 def load_settings() -> AppSettings:
@@ -121,6 +137,52 @@ def load_settings() -> AppSettings:
         or "0601"
     ).strip() or "0601"
 
+    raw_rec_enabled = os.environ.get("RECORDING_ENABLED")
+    if raw_rec_enabled is not None:
+        recording_enabled = raw_rec_enabled.strip().lower() not in ("0", "false", "no")
+    elif "recording_enabled" in options:
+        recording_enabled = bool(options["recording_enabled"])
+    else:
+        recording_enabled = True
+
+    try:
+        recording_duration_seconds = int(
+            os.environ.get("RECORDING_DURATION_SECONDS")
+            or options.get("recording_duration_seconds")
+            or 25
+        )
+    except (TypeError, ValueError):
+        recording_duration_seconds = 25
+    recording_duration_seconds = max(10, min(recording_duration_seconds, 120))
+
+    try:
+        recording_retention_days = int(
+            os.environ.get("RECORDING_RETENTION_DAYS")
+            or options.get("recording_retention_days")
+            or 30
+        )
+    except (TypeError, ValueError):
+        recording_retention_days = 30
+    recording_retention_days = max(1, min(recording_retention_days, 365))
+
+    try:
+        recording_cooldown_seconds = int(
+            os.environ.get("RECORDING_COOLDOWN_SECONDS")
+            or options.get("recording_cooldown_seconds")
+            or 30
+        )
+    except (TypeError, ValueError):
+        recording_cooldown_seconds = 30
+    recording_cooldown_seconds = max(5, min(recording_cooldown_seconds, 300))
+
+    recording_triggers = str(
+        os.environ.get("RECORDING_TRIGGERS")
+        or options.get("recording_triggers")
+        or "all"
+    ).strip().lower()
+    if recording_triggers not in ("all", "person_doorbell", "doorbell_only"):
+        recording_triggers = "all"
+
     return AppSettings(
         data_dir=data_dir,
         devices_file=data_dir / "devices.json",
@@ -138,4 +200,10 @@ def load_settings() -> AppSettings:
         gemini_api_key=gemini_api_key,
         gemini_model=gemini_model,
         admin_pin=admin_pin,
+        recording_enabled=recording_enabled,
+        recording_duration_seconds=recording_duration_seconds,
+        recording_retention_days=recording_retention_days,
+        recording_cooldown_seconds=recording_cooldown_seconds,
+        recording_triggers=recording_triggers,
+        recordings_dir=_resolve_recordings_dir(data_dir),
     )
