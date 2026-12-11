@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
 import json
 import logging
@@ -25,7 +26,11 @@ from .recorder import CameraRecorderManager
 from .scanner import collect_resync_enrichments, scan_network
 from .shelly_cloud import fetch_shelly_cloud_rooms
 from .storage import DeviceStore, DeviceUpdate, ToggleRequest
-from .voice import parse_voice_command_gemini, parse_voice_command_offline
+from .voice import (
+    parse_voice_command_gemini,
+    parse_voice_command_offline,
+    transcribe_audio_with_gemini,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -43,6 +48,12 @@ class RoomTurnOffRequest(BaseModel):
 
 class VoiceCommandRequest(BaseModel):
     text: str
+    confirmed: bool = False
+
+
+class VoiceAudioRequest(BaseModel):
+    audio_base64: str
+    mime_type: str = "audio/webm"
     confirmed: bool = False
 
 
@@ -517,12 +528,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "undo_actions": undo_actions,
         }
 
-    @application.post("/api/voice/command")
-    async def voice_command(body: VoiceCommandRequest) -> dict[str, Any]:
-        text = body.text.strip()
-        if not text:
-            raise HTTPException(status_code=400, detail="Bitte einen Befehl eingeben.")
-
+    async def _execute_voice_text(text: str, *, confirmed: bool = False) -> dict[str, Any]:
         devices = await runtime.store.list_devices()
         energy = runtime.controllers.latest_energy
 
@@ -561,7 +567,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             }
 
         # Require explicit confirmation when safety_mode=='confirm' or large mass switch
-        if plan.require_confirm and not body.confirmed:
+        if plan.require_confirm and not confirmed:
             pending = [
                 {
                     "id": a.device_id,
@@ -643,6 +649,62 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "skipped_readonly": plan.skipped_readonly,
             "undo_actions": undo_actions,
         }
+
+    @application.post("/api/voice/command")
+    async def voice_command(body: VoiceCommandRequest) -> dict[str, Any]:
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="Bitte einen Befehl eingeben.")
+        return await _execute_voice_text(text, confirmed=body.confirmed)
+
+    @application.post("/api/voice/audio")
+    async def voice_audio(body: VoiceAudioRequest) -> dict[str, Any]:
+        if not runtime.settings.gemini_api_key:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Für die direkte Audio-Spracheingabe muss ein Gemini API-Key in den "
+                    "Add-on-Einstellungen hinterlegt sein."
+                ),
+            )
+        raw_b64 = (body.audio_base64 or "").strip()
+        if "," in raw_b64 and raw_b64.startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        try:
+            audio_bytes = base64.b64decode(raw_b64, validate=True)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail="Ungültige Audio-Daten.") from exc
+
+        if not audio_bytes:
+            raise HTTPException(status_code=400, detail="Audio-Aufnahme ist leer.")
+        if len(audio_bytes) > 4 * 1024 * 1024:
+            raise HTTPException(
+                status_code=413, detail="Audio-Aufnahme ist zu lang (max. 4 MB)."
+            )
+
+        devices = await runtime.store.list_devices()
+        transcript = await transcribe_audio_with_gemini(
+            audio_bytes,
+            body.mime_type,
+            devices,
+            api_key=runtime.settings.gemini_api_key,
+            model=runtime.settings.gemini_model,
+        )
+        if not transcript:
+            return {
+                "status": "unknown",
+                "source": "gemini",
+                "transcript": "",
+                "reply": "Keine Sprache verstanden. Bitte deutlicher sprechen oder erneut versuchen.",
+                "executed": [],
+                "pending_confirm": [],
+                "skipped_readonly": [],
+                "undo_actions": [],
+            }
+
+        result = await _execute_voice_text(transcript, confirmed=body.confirmed)
+        result["transcript"] = transcript
+        return result
 
     @application.post("/api/voice/undo")
     async def voice_undo(body: VoiceUndoRequest) -> dict[str, Any]:

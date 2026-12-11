@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import difflib
 import json
 import logging
@@ -501,7 +502,7 @@ async def parse_voice_command_gemini(
         '{"intent": "switch"|"query"|"unknown", "reply": "Kurze deutsche Antwort", '
         '"actions": [{"id": "device_id", "on": true|false|null}]}\n'
         "Regeln:\n"
-        "- Schalte NUR Geräte vom Typ shelly_gen1, shelly_gen2 oder ha_entity.\n"
+        "- Schalte NUR Geräte vom Typ shelly_gen1, shelly_gen2, govee_lan oder ha_entity.\n"
         "- Schalte NIEMALS Geräte mit safety_mode='readonly'.\n"
         "- Wenn der Nutzer nach Status/PV fragt, nutze intent='query' und antworte knapp auf Deutsch.\n"
         "- Wenn kein Gerät passt, nutze intent='unknown'.\n\n"
@@ -607,3 +608,108 @@ async def parse_voice_command_gemini(
         skipped_readonly=skipped_readonly,
         require_confirm=has_confirm or len(actions) > 4,
     )
+
+
+def _normalize_audio_mime_type(mime_type: str) -> str:
+    """Strip codec parameters (e.g. 'audio/webm;codecs=opus' -> 'audio/webm') for Gemini."""
+    base = (mime_type or "").split(";", 1)[0].strip().lower()
+    if base in {
+        "audio/webm",
+        "audio/mp4",
+        "audio/m4a",
+        "audio/ogg",
+        "audio/wav",
+        "audio/mpeg",
+        "audio/aac",
+        "audio/flac",
+    }:
+        return "audio/mp4" if base == "audio/m4a" else base
+    return "audio/webm"
+
+
+async def transcribe_audio_with_gemini(
+    audio_bytes: bytes,
+    mime_type: str,
+    devices: list[Device],
+    *,
+    api_key: str,
+    model: str = "gemini-2.5-flash",
+    timeout: float = 12.0,
+) -> str | None:
+    """Transcribe a short German voice command audio clip using Gemini multimodal API."""
+    clean_key = (api_key or "").strip()
+    if not clean_key or not audio_bytes:
+        return None
+
+    clean_mime = _normalize_audio_mime_type(mime_type)
+    rooms = sorted({d.room.strip() for d in devices if d.visible and d.room.strip()})
+    names = sorted({d.name.strip() for d in devices if d.visible and d.name.strip()})[:60]
+
+    prompt = (
+        "Transkribiere den gesprochenen deutschen Smart-Home-Befehl aus dem Audio "
+        "wortwörtlich als reinen Text (ohne Anführungszeichen, ohne Erklärung).\n"
+        "Falls keine verständliche Sprache zu hören ist, antworte mit leerem Text.\n"
+        f"Bekannte Räume: {', '.join(rooms) or 'keine'}\n"
+        f"Bekannte Geräte: {', '.join(names) or 'keine'}"
+    )
+
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{model.strip() or 'gemini-2.5-flash'}:generateContent"
+    )
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt},
+                    {
+                        "inline_data": {
+                            "mime_type": clean_mime,
+                            "data": base64.b64encode(audio_bytes).decode("ascii"),
+                        }
+                    },
+                ]
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.0,
+        },
+    }
+
+    try:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=timeout)
+        ) as session:
+            async with session.post(
+                url,
+                json=payload,
+                headers={
+                    "x-goog-api-key": clean_key,
+                    "Content-Type": "application/json",
+                },
+            ) as resp:
+                if resp.status >= 400:
+                    body = await resp.text()
+                    logger.warning(
+                        "Gemini Audio-Transkription HTTP %d: %s",
+                        resp.status,
+                        body[:160],
+                    )
+                    return None
+                data = await resp.json(content_type=None)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Gemini Audio-Transkription fehlgeschlagen: %s", exc)
+        return None
+
+    try:
+        parts = data["candidates"][0]["content"]["parts"]
+        text = " ".join(str(p.get("text") or "").strip() for p in parts).strip()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Ungültige Gemini Audio-Antwort: %s", exc)
+        return None
+
+    # Strip accidental wrapping quotes/whitespace
+    text = text.strip().strip('"\'„“‚‘').strip()
+    if not text or text.lower() in {"(stille)", "stille", "leer", "keine sprache", "-"}:
+        return None
+    return text

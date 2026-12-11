@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1
+
+- **Fix für KI-Spracheingabe über Mikrofon (Home Assistant App / Android WebView & Browser):**
+  - Neuer Endpoint `POST /api/voice/audio` mit direkter **Gemini-Audio-Transkription**: Wenn die Home-Assistant-App (Android WebView) oder ein Browser keine Web Speech API unterstützt oder blockiert, nimmt das Mikrofon automatisch per `MediaRecorder` auf (mit automatischem Stopp nach Sprechpause), transkribiert den deutschen Befehl über Gemini (inkl. bekannter Raum- & Gerätenamen) und führt ihn direkt aus.
+  - Android-Chrome-Doppeltext-Fix für Web Speech API sowie klare, kontextbezogene deutsche Hinweise bei fehlender Mikrofon-Berechtigung, HTTP-Aufruf oder fehlendem Gemini API-Key statt lautlosem Abbruch.
+  - Govee-LAN-Geräte (`govee_lan`) nun auch im Gemini-KI-Prompt explizit als schaltbar enthalten.
+
 ## 1.4.0
 
 - **Nativer Govee-LAN-Support (`govee_lan`, 100 % lokal ohne Cloud):**

@@ -48,6 +48,12 @@
   let wsPingTimer = null;
   let speechRecognition = null;
   let isListening = false;
+  let voiceMediaRecorder = null;
+  let voiceMediaStream = null;
+  let voiceAudioCtx = null;
+  let voiceMaxTimer = null;
+  let voiceSilenceInterval = null;
+  let voiceCancelAudioUpload = false;
   let cameraWs = null;
   let cameraPc = null;
   let cameraFallbackTimer = null;
@@ -1388,6 +1394,49 @@
     return window.SpeechRecognition || window.webkitSpeechRecognition || null;
   }
 
+  function canAudioRecordWithGemini() {
+    return Boolean(
+      window.isSecureContext &&
+        navigator.mediaDevices &&
+        typeof navigator.mediaDevices.getUserMedia === "function" &&
+        typeof window.MediaRecorder !== "undefined" &&
+        state.geminiConfigured
+    );
+  }
+
+  function pickAudioRecorderMimeType() {
+    if (typeof window.MediaRecorder === "undefined" || !window.MediaRecorder.isTypeSupported) {
+      return "";
+    }
+    const candidates = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/mp4",
+      "audio/ogg;codecs=opus",
+      "audio/ogg",
+    ];
+    for (const mime of candidates) {
+      try {
+        if (window.MediaRecorder.isTypeSupported(mime)) return mime;
+      } catch (_err) {
+        // Ignore unsupported checks
+      }
+    }
+    return "";
+  }
+
+  function setVoiceHint(message) {
+    if (!elVoiceHttpHint) return;
+    const text = (message || "").trim();
+    if (!text) {
+      elVoiceHttpHint.classList.add("hidden");
+      elVoiceHttpHint.textContent = "";
+      return;
+    }
+    elVoiceHttpHint.textContent = text;
+    elVoiceHttpHint.classList.remove("hidden");
+  }
+
   function speakReply(text) {
     if (!state.voiceTts || !text || !("speechSynthesis" in window)) return;
     try {
@@ -1417,15 +1466,93 @@
       .join("");
   }
 
+  function cleanupAudioRecorderResources() {
+    if (voiceMaxTimer) {
+      window.clearTimeout(voiceMaxTimer);
+      voiceMaxTimer = null;
+    }
+    if (voiceSilenceInterval) {
+      window.clearInterval(voiceSilenceInterval);
+      voiceSilenceInterval = null;
+    }
+    if (voiceAudioCtx) {
+      try {
+        voiceAudioCtx.close();
+      } catch (_err) {
+        // Ignore
+      }
+      voiceAudioCtx = null;
+    }
+    if (voiceMediaStream) {
+      try {
+        for (const track of voiceMediaStream.getTracks()) {
+          track.stop();
+        }
+      } catch (_err) {
+        // Ignore
+      }
+      voiceMediaStream = null;
+    }
+  }
+
+  function stopVoiceListening(cancelUpload = false) {
+    isListening = false;
+    elVoiceMicBtn.classList.remove("listening");
+
+    if (speechRecognition) {
+      const rec = speechRecognition;
+      speechRecognition = null;
+      try {
+        if (cancelUpload && typeof rec.abort === "function") {
+          rec.abort();
+        } else {
+          rec.stop();
+        }
+      } catch (_err) {
+        // Ignore
+      }
+    }
+
+    if (voiceMediaRecorder) {
+      voiceCancelAudioUpload = Boolean(cancelUpload);
+      const recorder = voiceMediaRecorder;
+      voiceMediaRecorder = null;
+      try {
+        if (recorder.state !== "inactive") {
+          recorder.stop();
+        } else {
+          cleanupAudioRecorderResources();
+        }
+      } catch (_err) {
+        cleanupAudioRecorderResources();
+      }
+    } else {
+      cleanupAudioRecorderResources();
+    }
+  }
+
   function openVoiceModal() {
     const SpeechCtor = getSpeechRecognitionCtor();
-    const canLiveListen = Boolean(SpeechCtor) && window.isSecureContext;
+    const canWebSpeech = Boolean(SpeechCtor) && window.isSecureContext;
+    const canGeminiAudio = canAudioRecordWithGemini();
+    const canLiveListen = canWebSpeech || canGeminiAudio;
 
     elVoiceModeHint.textContent = state.geminiConfigured
       ? "Offline-Parser + Gemini KI aktiv"
       : "100 % lokaler Offline-Befehlsparser aktiv";
-    elVoiceHttpHint.classList.toggle("hidden", canLiveListen);
     renderVoiceChips();
+
+    if (!window.isSecureContext) {
+      setVoiceHint(
+        "Hinweis: Direktes Browser-Mikrofon erfordert HTTPS (z. B. über die Home-Assistant-App). Bei lokalem HTTP einfach ins Textfeld tippen und das Mikrofon deiner Handy-Tastatur nutzen."
+      );
+    } else if (!canLiveListen) {
+      setVoiceHint(
+        "Hinweis: Diese App-Ansicht unterstützt keine Browser-Spracherkennung. Nutze das Mikrofon deiner Handy-Tastatur – oder hinterlege einen Gemini API-Key in den Add-on-Einstellungen für direkte Mikrofon-Aufnahme."
+      );
+    } else {
+      setVoiceHint("");
+    }
 
     elVoiceBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
@@ -1437,67 +1564,326 @@
     }
   }
 
-  function stopVoiceListening() {
-    isListening = false;
-    elVoiceMicBtn.classList.remove("listening");
-    if (speechRecognition) {
-      try {
-        speechRecognition.stop();
-      } catch (_err) {
-        // Ignore
-      }
-      speechRecognition = null;
-    }
-  }
-
   function closeVoiceModal() {
-    stopVoiceListening();
+    stopVoiceListening(true);
     elVoiceBackdrop.classList.add("hidden");
     document.body.style.overflow = "";
   }
 
-  function startVoiceListening() {
-    const SpeechCtor = getSpeechRecognitionCtor();
-    if (!SpeechCtor || !window.isSecureContext) {
-      elVoiceHttpHint.classList.remove("hidden");
-      elVoiceInput.focus();
-      return;
+  function applyVoiceApiResponse(data) {
+    if (data.transcript) {
+      elVoiceInput.value = data.transcript;
+      state.pendingVoiceText = data.transcript;
     }
-    if (isListening) {
-      stopVoiceListening();
+
+    if (Array.isArray(data.executed)) {
+      for (const dev of data.executed) {
+        upsertDevice(dev);
+      }
+      renderDevices();
+    }
+
+    elVoiceSourceTag.textContent =
+      data.source === "gemini" ? "Gemini KI" : "Lokal Offline";
+    elVoiceResultText.textContent = data.reply || "Fertig.";
+    elVoiceResult.classList.toggle(
+      "error",
+      data.status === "unknown" || data.status === "error"
+    );
+
+    state.lastUndoActions = Array.isArray(data.undo_actions)
+      ? data.undo_actions
+      : [];
+
+    const showConfirm = data.status === "confirm";
+    const showUndo = state.lastUndoActions.length > 0;
+    elVoiceConfirmBtn.classList.toggle("hidden", !showConfirm);
+    elVoiceUndoBtn.classList.toggle("hidden", !showUndo);
+    elVoiceResultActions.classList.toggle("hidden", !showConfirm && !showUndo);
+
+    if (data.reply) {
+      speakReply(data.reply);
+    }
+  }
+
+  async function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const result = String(reader.result || "");
+        const commaIdx = result.indexOf(",");
+        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+      };
+      reader.onerror = () => reject(new Error("Audio konnte nicht gelesen werden."));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function sendVoiceAudioBlob(blob, mimeType) {
+    if (!blob || blob.size < 200) {
+      setVoiceHint("Aufnahme war zu kurz. Bitte nochmal tippen und deutlich sprechen.");
       return;
     }
 
+    elVoiceSendBtn.disabled = true;
+    elVoiceResult.classList.remove("hidden", "error");
+    elVoiceSourceTag.textContent = "Transkribiere…";
+    elVoiceResultText.textContent = "Sprachbefehl wird mit Gemini ausgewertet…";
+    elVoiceResultActions.classList.add("hidden");
+    elVoiceConfirmBtn.classList.add("hidden");
+    elVoiceUndoBtn.classList.add("hidden");
+
+    try {
+      const audioBase64 = await blobToBase64(blob);
+      const resp = await fetch("./api/voice/audio", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          audio_base64: audioBase64,
+          mime_type: mimeType || blob.type || "audio/webm",
+          confirmed: false,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      setVoiceHint("");
+      applyVoiceApiResponse(data);
+    } catch (err) {
+      elVoiceSourceTag.textContent = "Fehler";
+      elVoiceResult.classList.add("error");
+      elVoiceResultText.textContent =
+        err.message || "Audio-Spracheingabe fehlgeschlagen.";
+    } finally {
+      elVoiceSendBtn.disabled = false;
+    }
+  }
+
+  async function startAudioRecordingWithGemini() {
+    if (!canAudioRecordWithGemini()) {
+      setVoiceHint(
+        "Hinweis: Für direkte Audio-Spracheingabe wird HTTPS und ein Gemini API-Key benötigt. Alternativ nutze das Mikrofon deiner Handy-Tastatur."
+      );
+      elVoiceInput.focus();
+      return;
+    }
+
+    stopVoiceListening(true);
+    voiceCancelAudioUpload = false;
+    elVoiceInput.value = "";
+    setVoiceHint("🎙️ Mikrofon wird gestartet…");
+
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch (err) {
+      const errName = (err && err.name) || "";
+      if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
+        setVoiceHint(
+          "Mikrofon-Zugriff wurde blockiert. Bitte erlaube der Home-Assistant-App bzw. dem Browser in den Handy-Einstellungen das Mikrofon – oder nutze das Mikrofon deiner Tastatur."
+        );
+      } else if (errName === "NotFoundError") {
+        setVoiceHint("Kein Mikrofon auf diesem Gerät gefunden.");
+      } else {
+        setVoiceHint(
+          `Mikrofon konnte nicht geöffnet werden (${errName || "Fehler"}). Tipp: Nutze das Mikrofon deiner Handy-Tastatur.`
+        );
+      }
+      elVoiceInput.focus();
+      return;
+    }
+
+    const mimeType = pickAudioRecorderMimeType();
+    let recorder;
+    try {
+      recorder = mimeType
+        ? new window.MediaRecorder(stream, { mimeType })
+        : new window.MediaRecorder(stream);
+    } catch (_err) {
+      try {
+        recorder = new window.MediaRecorder(stream);
+      } catch (err2) {
+        for (const t of stream.getTracks()) t.stop();
+        setVoiceHint(
+          `Audio-Aufnahme wird von diesem Browser nicht unterstützt (${err2.message || "Fehler"}). Nutze das Tastatur-Mikrofon.`
+        );
+        elVoiceInput.focus();
+        return;
+      }
+    }
+
+    voiceMediaStream = stream;
+    voiceMediaRecorder = recorder;
+    isListening = true;
+    elVoiceMicBtn.classList.add("listening");
+    setVoiceHint("🎙️ Ich höre zu… Sprich jetzt (tippe erneut zum Senden).");
+
+    const chunks = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        chunks.push(ev.data);
+      }
+    };
+
+    recorder.onstop = () => {
+      const shouldCancel = voiceCancelAudioUpload;
+      const recordedMime = recorder.mimeType || mimeType || "audio/webm";
+      voiceMediaRecorder = null;
+      isListening = false;
+      elVoiceMicBtn.classList.remove("listening");
+      cleanupAudioRecorderResources();
+
+      if (shouldCancel) {
+        return;
+      }
+      const blob = new Blob(chunks, { type: recordedMime });
+      sendVoiceAudioBlob(blob, recordedMime);
+    };
+
+    recorder.onerror = () => {
+      stopVoiceListening(true);
+      setVoiceHint("Audio-Aufnahme unterbrochen. Bitte erneut versuchen oder Tastatur-Mikrofon nutzen.");
+    };
+
+    // Optional automatic silence detection after speech starts
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        voiceAudioCtx = ctx;
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        source.connect(analyser);
+        const samples = new Uint8Array(analyser.fftSize);
+        const startedAt = Date.now();
+        let heardSpeech = false;
+        let lastSpeechAt = startedAt;
+
+        voiceSilenceInterval = window.setInterval(() => {
+          if (!voiceMediaRecorder || voiceMediaRecorder.state !== "recording") {
+            return;
+          }
+          analyser.getByteTimeDomainData(samples);
+          let sumSq = 0;
+          for (let i = 0; i < samples.length; i += 1) {
+            const norm = (samples[i] - 128) / 128;
+            sumSq += norm * norm;
+          }
+          const rms = Math.sqrt(sumSq / samples.length);
+          const now = Date.now();
+          if (rms > 0.03) {
+            heardSpeech = true;
+            lastSpeechAt = now;
+          } else if (heardSpeech && now - startedAt > 1200 && now - lastSpeechAt > 1400) {
+            stopVoiceListening(false);
+          }
+        }, 120);
+      }
+    } catch (_err) {
+      // Silence detection is optional; manual stop + max timer always work
+    }
+
+    voiceMaxTimer = window.setTimeout(() => {
+      if (voiceMediaRecorder && voiceMediaRecorder.state === "recording") {
+        stopVoiceListening(false);
+      }
+    }, 10000);
+
+    try {
+      recorder.start(250);
+    } catch (_err) {
+      stopVoiceListening(true);
+      setVoiceHint("Aufnahme konnte nicht gestartet werden. Bitte Tastatur-Mikrofon nutzen.");
+    }
+  }
+
+  function startWebSpeechListening(SpeechCtor) {
     const rec = new SpeechCtor();
     rec.lang = "de-DE";
+    rec.continuous = false;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
     speechRecognition = rec;
     isListening = true;
+    elVoiceInput.value = "";
     elVoiceMicBtn.classList.add("listening");
+    setVoiceHint("🎙️ Ich höre zu… Sprich jetzt deinen Befehl.");
 
-    let finalTranscript = "";
+    let latestTranscript = "";
+    let hadError = false;
+    let switchedToFallback = false;
+
     rec.onresult = (event) => {
-      let interim = "";
-      for (let i = event.resultIndex; i < event.results.length; i += 1) {
-        const chunk = event.results[i][0].transcript;
-        if (event.results[i].isFinal) {
-          finalTranscript += chunk;
-        } else {
-          interim += chunk;
+      const parts = [];
+      for (let i = 0; i < event.results.length; i += 1) {
+        const alt = event.results[i] && event.results[i][0];
+        const txt = (alt && alt.transcript ? alt.transcript : "").trim();
+        if (txt) {
+          // Deduplicate Android Chrome's occasional cumulative result repetition
+          if (parts.length > 0 && txt.toLowerCase().startsWith(parts[parts.length - 1].toLowerCase())) {
+            parts[parts.length - 1] = txt;
+          } else {
+            parts.push(txt);
+          }
         }
       }
-      elVoiceInput.value = (finalTranscript || interim).trim();
+      latestTranscript = parts.join(" ").trim();
+      elVoiceInput.value = latestTranscript;
     };
 
-    rec.onerror = () => {
-      stopVoiceListening();
+    rec.onerror = (event) => {
+      const code = (event && event.error) || "unknown";
+      hadError = true;
+      speechRecognition = null;
+      isListening = false;
+      elVoiceMicBtn.classList.remove("listening");
+
+      // Automatically fall back to MediaRecorder + Gemini Audio when browser Speech API is unavailable/blocked in WebView
+      if (
+        (code === "service-not-allowed" ||
+          code === "network" ||
+          code === "language-not-supported" ||
+          code === "not-allowed") &&
+        canAudioRecordWithGemini()
+      ) {
+        switchedToFallback = true;
+        startAudioRecordingWithGemini();
+        return;
+      }
+
+      if (code === "no-speech") {
+        setVoiceHint("Keine Sprache gehört. Tippe erneut aufs Mikrofon und sprich direkt los.");
+      } else if (code === "not-allowed" || code === "service-not-allowed") {
+        setVoiceHint(
+          "Mikrofon-Spracherkennung wurde blockiert. Bitte Mikrofon-Berechtigung erlauben oder das Mikrofon deiner Handy-Tastatur nutzen."
+        );
+      } else if (code === "audio-capture") {
+        setVoiceHint("Kein Mikrofon verfügbar. Bitte Berechtigung prüfen oder Tastatur-Mikrofon nutzen.");
+      } else if (code === "network") {
+        setVoiceHint(
+          "Browser-Spracherkennung benötigt eine Internetverbindung. Nutze offline das Textfeld oder die Schnellbefehle."
+        );
+      } else if (code !== "aborted") {
+        setVoiceHint(`Spracherkennung fehlgeschlagen (${code}). Tipp: Nutze das Mikrofon deiner Tastatur.`);
+      }
     };
 
     rec.onend = () => {
-      const spoken = (finalTranscript || elVoiceInput.value).trim();
-      stopVoiceListening();
-      if (spoken) {
+      if (switchedToFallback) return;
+      const spoken = latestTranscript.trim();
+      speechRecognition = null;
+      isListening = false;
+      elVoiceMicBtn.classList.remove("listening");
+      if (!hadError && spoken) {
+        setVoiceHint("");
         runVoiceCommand(spoken, false);
       }
     };
@@ -1505,9 +1891,50 @@
     try {
       rec.start();
     } catch (_err) {
-      stopVoiceListening();
-      elVoiceInput.focus();
+      speechRecognition = null;
+      isListening = false;
+      elVoiceMicBtn.classList.remove("listening");
+      if (canAudioRecordWithGemini()) {
+        startAudioRecordingWithGemini();
+      } else {
+        setVoiceHint(
+          "Spracherkennung konnte nicht gestartet werden. Nutze das Mikrofon deiner Handy-Tastatur."
+        );
+        elVoiceInput.focus();
+      }
     }
+  }
+
+  function startVoiceListening() {
+    if (isListening) {
+      // Tapping mic while MediaRecorder is active stops & sends the recording immediately
+      stopVoiceListening(false);
+      return;
+    }
+
+    if (!window.isSecureContext) {
+      setVoiceHint(
+        "Hinweis: Direktes Browser-Mikrofon erfordert HTTPS (z. B. über die Home-Assistant-App). Bei lokalem HTTP einfach ins Textfeld tippen und das Mikrofon deiner Handy-Tastatur nutzen."
+      );
+      elVoiceInput.focus();
+      return;
+    }
+
+    const SpeechCtor = getSpeechRecognitionCtor();
+    if (SpeechCtor) {
+      startWebSpeechListening(SpeechCtor);
+      return;
+    }
+
+    if (canAudioRecordWithGemini()) {
+      startAudioRecordingWithGemini();
+      return;
+    }
+
+    setVoiceHint(
+      "Hinweis: Diese App-Ansicht unterstützt keine direkte Browser-Spracherkennung. Nutze das Mikrofon deiner Handy-Tastatur – oder hinterlege einen Gemini API-Key in den Add-on-Einstellungen für direkte Audio-Spracheingabe."
+    );
+    elVoiceInput.focus();
   }
 
   async function runVoiceCommand(text, confirmed = false) {
@@ -1533,35 +1960,7 @@
       if (!resp.ok) {
         throw new Error(data.detail || `HTTP ${resp.status}`);
       }
-
-      if (Array.isArray(data.executed)) {
-        for (const dev of data.executed) {
-          upsertDevice(dev);
-        }
-        renderDevices();
-      }
-
-      elVoiceSourceTag.textContent =
-        data.source === "gemini" ? "Gemini KI" : "Lokal Offline";
-      elVoiceResultText.textContent = data.reply || "Fertig.";
-      elVoiceResult.classList.toggle(
-        "error",
-        data.status === "unknown" || data.status === "error"
-      );
-
-      state.lastUndoActions = Array.isArray(data.undo_actions)
-        ? data.undo_actions
-        : [];
-
-      const showConfirm = data.status === "confirm";
-      const showUndo = state.lastUndoActions.length > 0;
-      elVoiceConfirmBtn.classList.toggle("hidden", !showConfirm);
-      elVoiceUndoBtn.classList.toggle("hidden", !showUndo);
-      elVoiceResultActions.classList.toggle("hidden", !showConfirm && !showUndo);
-
-      if (data.reply) {
-        speakReply(data.reply);
-      }
+      applyVoiceApiResponse(data);
     } catch (err) {
       elVoiceSourceTag.textContent = "Fehler";
       elVoiceResult.classList.add("error");
@@ -2906,13 +3305,24 @@
       "info"
     );
   });
+  elVoiceInput.addEventListener("input", () => {
+    if (isListening) {
+      stopVoiceListening(true);
+    }
+  });
   elVoiceForm.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (isListening) {
+      stopVoiceListening(true);
+    }
     runVoiceCommand(elVoiceInput.value, false);
   });
   elVoiceChips.addEventListener("click", (event) => {
     const chip = event.target.closest(".voice-chip");
     if (!chip) return;
+    if (isListening) {
+      stopVoiceListening(true);
+    }
     const cmd = chip.dataset.voiceCmd || "";
     elVoiceInput.value = cmd;
     runVoiceCommand(cmd, false);

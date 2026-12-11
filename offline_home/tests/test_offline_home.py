@@ -2108,6 +2108,121 @@ async def test_govee_lan_udp_discovery_polling_and_turn(tmp_path: Path) -> None:
         t_ctrl.close()
 
 
+@pytest.mark.asyncio
+async def test_voice_audio_gemini_transcription_and_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+    from app import main as main_mod
+    from app.voice import _normalize_audio_mime_type
+
+    assert _normalize_audio_mime_type("audio/webm;codecs=opus") == "audio/webm"
+    assert _normalize_audio_mime_type("audio/m4a") == "audio/mp4"
+    assert _normalize_audio_mime_type("unknown/format") == "audio/webm"
+
+    # 1. Without gemini_api_key -> HTTP 400 with clear German detail
+    settings_no_key = AppSettings(
+        data_dir=tmp_path / "nokey",
+        devices_file=tmp_path / "nokey" / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+        gemini_api_key=None,
+    )
+    app_no_key = create_app(settings_no_key)
+    with TestClient(app_no_key) as client:
+        resp = client.post(
+            "/api/voice/audio",
+            json={
+                "audio_base64": base64.b64encode(b"RIFFfakeaudio").decode("ascii"),
+                "mime_type": "audio/webm;codecs=opus",
+            },
+        )
+        assert resp.status_code == 400
+        assert "Gemini API-Key" in resp.json()["detail"]
+
+    # 2. With gemini_api_key -> transcribes audio and executes local switch
+    settings_with_key = AppSettings(
+        data_dir=tmp_path / "withkey",
+        devices_file=tmp_path / "withkey" / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+        gemini_api_key="test-gemini-key",
+    )
+    app_with_key = create_app(settings_with_key)
+    app_with_key.state.runtime.store.load_sync()
+    await app_with_key.state.runtime.store.merge_scan_results(
+        [
+            Device(
+                id="60:74:f4:b1:7f:d2",
+                ip="192.168.178.70",
+                mac="60:74:f4:b1:7f:d2",
+                vendor="Govee",
+                type="govee_lan",
+                name="Wandbeleuchtung",
+                room="Partykeller",
+                visible=True,
+                is_on=False,
+            )
+        ]
+    )
+
+    toggled: list[tuple[str, bool | None]] = []
+
+    async def _fake_toggle(device: Device, on: bool | None = None) -> Device:
+        toggled.append((device.id, on))
+        updated, _ = await app_with_key.state.runtime.store.update_runtime_state(
+            device.id, is_on=True if on is None else on, online=True
+        )
+        assert updated is not None
+        return updated
+
+    async def _fake_transcribe(
+        audio_bytes: bytes,
+        mime_type: str,
+        devices: list[Device],
+        *,
+        api_key: str,
+        model: str = "gemini-2.5-flash",
+        timeout: float = 12.0,
+    ) -> str | None:
+        assert audio_bytes == b"fake-opus-audio"
+        assert mime_type == "audio/webm;codecs=opus"
+        assert api_key == "test-gemini-key"
+        return "Schalte Wandbeleuchtung im Partykeller ein"
+
+    monkeypatch.setattr(app_with_key.state.runtime.controllers, "toggle_device", _fake_toggle)
+    monkeypatch.setattr(main_mod, "transcribe_audio_with_gemini", _fake_transcribe)
+
+    with TestClient(app_with_key) as client:
+        resp = client.post(
+            "/api/voice/audio",
+            json={
+                "audio_base64": "data:audio/webm;base64,"
+                + base64.b64encode(b"fake-opus-audio").decode("ascii"),
+                "mime_type": "audio/webm;codecs=opus",
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "ok"
+        assert body["transcript"] == "Schalte Wandbeleuchtung im Partykeller ein"
+        assert len(body["executed"]) == 1
+        assert body["executed"][0]["name"] == "Wandbeleuchtung"
+        assert body["executed"][0]["is_on"] is True
+        assert toggled == [("60:74:f4:b1:7f:d2", True)]
+
+
+
 
 
 

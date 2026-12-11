@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1
+
+- Fix für KI-Spracheingabe über Mikrofon in Home Assistant App (Android WebView) & Browsern: automatischer `MediaRecorder` + Gemini-Audio-Fallback (`POST /api/voice/audio`) mit Pausen-Erkennung, Android-Chrome-Transkript-Fix und klaren deutschen Mikrofon-/Berechtigungs-Hinweisen.
+
 ## 1.4.0
 
 - Nativer 100 % lokaler Govee-LAN-Support (`govee_lan`, UDP 4001/4002/4003): automatische Erkennung im Netzwerk-Scan, direktes Schalten, Live-Status-Polling sowie Einbindung in Raum-Aus und Sprachsteuerung.
