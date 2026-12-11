@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4
+
+- Fix für Shelly Cloud HTTP 401: striktes `application/x-www-form-urlencoded` mit `User-Agent`, automatischer Fallback auf `POST /interface/device/get_all_lists` & `Authorization: Bearer` sowie ausführlicheres Server-Fehler-Logging.
+
 ## 1.0.3
 
 - Automatische Raumzuordnung (Shelly Cloud Raum-Import, HA Entity-Areas, intelligente Namens-Erkennung) sowie installierbare Offline-PWA (`manifest.webmanifest`, `sw.js`, PNG-Icons) und Familien-Modus (`?family=1` + Header-Umschalter).

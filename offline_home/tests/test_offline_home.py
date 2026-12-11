@@ -931,4 +931,112 @@ def test_pwa_manifest_service_worker_and_icons(tmp_path: Path) -> None:
             assert icon_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
 
 
+@pytest.mark.asyncio
+async def test_shelly_cloud_401_fallbacks_and_error_logging() -> None:
+    from app.shelly_cloud import fetch_shelly_cloud_rooms
+
+    seen_calls: list[tuple[str, str, str, str]] = []
+
+    async def handle_device_list(request: web.Request) -> web.Response:
+        ct = request.headers.get("Content-Type", "")
+        ua = request.headers.get("User-Agent", "")
+        auth = request.headers.get("Authorization", "")
+        form = await request.post()
+        seen_calls.append(("device/list", ct, ua, auth))
+        assert "application/x-www-form-urlencoded" in ct
+        assert "OfflineHomeControl" in ua
+        assert form.get("auth_key") == "my-secret-key"
+        return web.json_response(
+            {"isok": False, "errors": {"invalid_token": "Endpoint requires get_all_lists"}},
+            status=401,
+        )
+
+    async def handle_get_all_lists(request: web.Request) -> web.Response:
+        ct = request.headers.get("Content-Type", "")
+        ua = request.headers.get("User-Agent", "")
+        auth = request.headers.get("Authorization", "")
+        form = await request.post()
+        seen_calls.append(("device/get_all_lists", ct, ua, auth))
+        assert "application/x-www-form-urlencoded" in ct
+        assert "OfflineHomeControl" in ua
+        assert form.get("auth_key") == "my-secret-key"
+        # First call (without Bearer) returns 401, second call (with Bearer) succeeds
+        if auth != "Bearer my-secret-key":
+            return web.json_response(
+                {"isok": False, "errors": {"auth": "Bearer header required"}},
+                status=401,
+            )
+        return web.json_response(
+            {
+                "isok": True,
+                "data": {
+                    "devices": {
+                        "c82e18bb2233": {
+                            "id": "c82e18bb2233",
+                            "name": "Partykeller Bar",
+                            "room_id": 77,
+                        }
+                    },
+                    "rooms": {
+                        "77": {"id": 77, "name": "Partykeller"}
+                    },
+                },
+            }
+        )
+
+    mock_cloud = web.Application()
+    mock_cloud.router.add_post("/interface/device/list", handle_device_list)
+    mock_cloud.router.add_post("/interface/device/get_all_lists", handle_get_all_lists)
+
+    runner = web.AppRunner(mock_cloud)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    try:
+        index = await fetch_shelly_cloud_rooms(
+            f"http://127.0.0.1:{port}",
+            "  my-secret-key  ",
+        )
+        entry = index.match(mac="c8:2e:18:bb:22:33")
+        assert entry is not None
+        assert entry.room == "Partykeller"
+        assert entry.name == "Partykeller Bar"
+        assert [c[0] for c in seen_calls] == [
+            "device/list",
+            "device/get_all_lists",
+            "device/get_all_lists",
+        ]
+        assert seen_calls[2][3] == "Bearer my-secret-key"
+    finally:
+        await runner.cleanup()
+
+    # Verify short server response snippet is propagated on hard 401
+    async def handle_always_401(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {"isok": False, "errors": {"invalid_token": "Wrong cloud server"}},
+            status=401,
+        )
+
+    err_app = web.Application()
+    err_app.router.add_post("/interface/device/list", handle_always_401)
+    err_app.router.add_post("/interface/device/get_all_lists", handle_always_401)
+
+    err_runner = web.AppRunner(err_app)
+    await err_runner.setup()
+    err_site = web.TCPSite(err_runner, "127.0.0.1", 0)
+    await err_site.start()
+    err_port = err_site._server.sockets[0].getsockname()[1]
+
+    try:
+        with pytest.raises(RuntimeError) as exc_info:
+            await fetch_shelly_cloud_rooms(f"http://127.0.0.1:{err_port}", "bad-key")
+        assert "HTTP 401" in str(exc_info.value)
+        assert "Wrong cloud server" in str(exc_info.value)
+    finally:
+        await err_runner.cleanup()
+
+
+
 

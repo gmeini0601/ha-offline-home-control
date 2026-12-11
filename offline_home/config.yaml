@@ -1,5 +1,5 @@
 name: "Offline Home Control"
-version: "1.0.3"
+version: "1.0.4"
 slug: "offline_home"
 description: "Lokale Offline-Steuerung und Netzwerk-Scanner für Smart-Home-Geräte (Shelly Gen1/2/3/4, Fronius & lokale Web-UIs) im Google-Home-Kachel-Design."
 arch:

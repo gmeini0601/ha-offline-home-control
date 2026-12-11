@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.4
+
+- **Shelly Cloud HTTP 401 behoben:**
+  - `POST <server>/interface/device/list` und `POST <server>/interface/room/list` senden jetzt zwingend `Content-Type: application/x-www-form-urlencoded` (`auth_key=...`), `Accept: application/json` sowie einen `User-Agent`-Header (plus automatisches 1,2s-Retry bei HTTP 429 Rate-Limit)
+  - Automatischer 401-Fallback auf `POST <server>/interface/device/get_all_lists` (form-urlencoded) sowie auf den Header `Authorization: Bearer <key>`
+  - Fehlerantworten enthalten und loggen nun die gekürzte Original-Antwortmeldung des Shelly-Servers
+
 ## 1.0.3
 
 - **Automatische Raumzuordnung (ohne Überschreiben manuell gesetzter Räume):**
