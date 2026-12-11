@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0
+
+- Schaltschutz pro Gerät (`normal`/`confirm`/`readonly`), lokale Fronius Live-Energie-Leiste, verriegelter Familien-Modus (`?family=1&lock=1`), „Nur aktive Geräte“-Filter, „Raum ausschalten“ sowie hybride Sprach- & Befehlssteuerung (Offline-Parser + optionaler Gemini-Flash-Fallback).
+
 ## 1.0.6
 
 - Serverseitige Favoriten-Ansicht (`favorite` in `/data/devices.json`, `PATCH`/`PUT /api/devices/{id}`, WebSocket-Sync, Tab „★ Favoriten“, Kachel-Stern-Icon, Favoriten-Anpinnen in „Alle“ sowie automatische Favoriten-Vorauswahl im Familien-Modus).

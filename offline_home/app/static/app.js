@@ -4,27 +4,40 @@
   "use strict";
 
   const FAMILY_STORAGE_KEY = "ohc_family_mode";
+  const FAMILY_LOCK_STORAGE_KEY = "ohc_family_locked";
   const PIN_FAVORITES_STORAGE_KEY = "ohc_pin_favorites";
+  const VOICE_TTS_STORAGE_KEY = "ohc_voice_tts";
 
   const state = {
     devices: [],
     rooms: [],
+    energy: null,
+    geminiConfigured: false,
     activeFilter: "all", // "favorites" | "all" | "new" | "hidden" | "room:<name>"
+    onlyActive: false,
     scanning: false,
     resyncing: false,
     cloudImporting: false,
     familyMode: false,
+    familyLocked: false,
     pinFavorites: true,
+    voiceTts: false,
     userPickedFilter: false,
     wsConnected: false,
     busyIds: new Set(),
     editingDeviceId: null,
+    editingSafetyMode: "normal",
     deleteArmed: false,
+    pendingConfirmAction: null,
+    pendingVoiceText: "",
+    lastUndoActions: [],
   };
 
   let ws = null;
   let wsReconnectTimer = null;
   let wsPingTimer = null;
+  let speechRecognition = null;
+  let isListening = false;
 
   // DOM References
   const elConnectionDot = document.getElementById("connection-dot");
@@ -34,8 +47,12 @@
   const elScanBtnLabel = document.getElementById("scan-btn-label");
   const elScanNewBadge = document.getElementById("scan-new-badge");
   const elFilterPills = document.getElementById("filter-pills");
+  const elEnergyBar = document.getElementById("energy-bar");
   const elContextBar = document.getElementById("context-bar");
   const elContextSummary = document.getElementById("context-summary");
+  const elOnlyActiveBtn = document.getElementById("only-active-btn");
+  const elOnlyActiveLabel = document.getElementById("only-active-label");
+  const elRoomOffBtn = document.getElementById("room-off-btn");
   const elPinFavoritesBtn = document.getElementById("pin-favorites-btn");
   const elResyncNamesBtn = document.getElementById("resync-names-btn");
   const elResyncNamesLabel = document.getElementById("resync-names-label");
@@ -48,6 +65,7 @@
   const elEmptyDesc = document.getElementById("empty-description");
   const elEmptyScanBtn = document.getElementById("empty-scan-btn");
 
+  // Edit Modal Refs
   const elModalBackdrop = document.getElementById("edit-modal-backdrop");
   const elModalCloseBtn = document.getElementById("modal-close-btn");
   const elModalDeviceType = document.getElementById("modal-device-type");
@@ -58,10 +76,41 @@
   const elRoomSuggestions = document.getElementById("room-suggestions");
   const elEditFavorite = document.getElementById("edit-favorite");
   const elEditVisible = document.getElementById("edit-visible");
+  const elEditSafetyGroup = document.getElementById("edit-safety-group");
+  const elEditSafetySegmented = document.getElementById("edit-safety-segmented");
   const elEditMetaCard = document.getElementById("edit-meta-card");
   const elModalError = document.getElementById("modal-error");
   const elCancelEditBtn = document.getElementById("cancel-edit-btn");
   const elDeleteDeviceBtn = document.getElementById("delete-device-btn");
+
+  // Confirm Modal Refs
+  const elConfirmBackdrop = document.getElementById("confirm-modal-backdrop");
+  const elConfirmTitle = document.getElementById("confirm-modal-title");
+  const elConfirmSubtitle = document.getElementById("confirm-modal-subtitle");
+  const elConfirmMessage = document.getElementById("confirm-modal-message");
+  const elConfirmCloseBtn = document.getElementById("confirm-close-btn");
+  const elConfirmCancelBtn = document.getElementById("confirm-cancel-btn");
+  const elConfirmOkBtn = document.getElementById("confirm-ok-btn");
+
+  // Voice Assistant Refs
+  const elVoiceFab = document.getElementById("voice-fab");
+  const elVoiceBackdrop = document.getElementById("voice-modal-backdrop");
+  const elVoiceModeHint = document.getElementById("voice-mode-hint");
+  const elVoiceTtsBtn = document.getElementById("voice-tts-btn");
+  const elVoiceCloseBtn = document.getElementById("voice-close-btn");
+  const elVoiceForm = document.getElementById("voice-form");
+  const elVoiceMicBtn = document.getElementById("voice-mic-btn");
+  const elVoiceInput = document.getElementById("voice-input");
+  const elVoiceSendBtn = document.getElementById("voice-send-btn");
+  const elVoiceHttpHint = document.getElementById("voice-http-hint");
+  const elVoiceChips = document.getElementById("voice-chips");
+  const elVoiceResult = document.getElementById("voice-result");
+  const elVoiceSourceTag = document.getElementById("voice-source-tag");
+  const elVoiceResultText = document.getElementById("voice-result-text");
+  const elVoiceResultActions = document.getElementById("voice-result-actions");
+  const elVoiceConfirmBtn = document.getElementById("voice-confirm-btn");
+  const elVoiceUndoBtn = document.getElementById("voice-undo-btn");
+
   const elToastContainer = document.getElementById("toast-container");
 
   const TYPE_LABELS = {
@@ -78,6 +127,16 @@
       device.type === "shelly_gen2" ||
       device.type === "ha_entity"
     );
+  }
+
+  function hapticTap() {
+    try {
+      if (navigator.vibrate) {
+        navigator.vibrate(15);
+      }
+    } catch (_err) {
+      // Ignore unsupported environments
+    }
   }
 
   function formatPower(watts) {
@@ -107,7 +166,6 @@
   }
 
   function buildWsUrl() {
-    // Uses strict relative path "./ws" resolved against current URL (works for HA Ingress & direct IP)
     const resolved = new URL("./ws", window.location.href);
     resolved.protocol = resolved.protocol === "https:" ? "wss:" : "ws:";
     return resolved.toString();
@@ -122,7 +180,7 @@
       toast.style.opacity = "0";
       toast.style.transition = "opacity 0.2s ease";
       window.setTimeout(() => toast.remove(), 220);
-    }, 3200);
+    }, 3400);
   }
 
   function getDeviceIconSvg(device) {
@@ -177,7 +235,6 @@
       </svg>`;
     }
 
-    // Default Web-UI globe icon
     return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <circle cx="12" cy="12" r="9"/>
       <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>
@@ -223,7 +280,7 @@
     });
   }
 
-  function getFilteredDevices() {
+  function getTabBaseDevices() {
     if (state.activeFilter === "favorites") {
       return sortByRoomAndName(
         state.devices.filter((d) => d.visible && Boolean(d.favorite))
@@ -259,6 +316,14 @@
     return sortByRoomAndName(state.devices.filter((d) => d.visible));
   }
 
+  function getFilteredDevices() {
+    const base = getTabBaseDevices();
+    if (!state.onlyActive) {
+      return base;
+    }
+    return base.filter((d) => isSwitchable(d) && d.online !== false && d.is_on === true);
+  }
+
   function applyDefaultFamilyTabIfNeeded() {
     if (!state.familyMode || state.userPickedFilter) return;
     const hasFavorites = state.devices.some((d) => d.visible && Boolean(d.favorite));
@@ -267,14 +332,15 @@
 
   function initPreferences() {
     try {
-      const savedPin = window.localStorage.getItem(PIN_FAVORITES_STORAGE_KEY);
-      if (savedPin === "0") {
-        state.pinFavorites = false;
-      } else {
-        state.pinFavorites = true;
-      }
+      state.pinFavorites = window.localStorage.getItem(PIN_FAVORITES_STORAGE_KEY) !== "0";
+      state.voiceTts = window.localStorage.getItem(VOICE_TTS_STORAGE_KEY) === "1";
     } catch (_err) {
       state.pinFavorites = true;
+      state.voiceTts = false;
+    }
+    if (elVoiceTtsBtn) {
+      elVoiceTtsBtn.classList.toggle("active", state.voiceTts);
+      elVoiceTtsBtn.setAttribute("aria-pressed", String(state.voiceTts));
     }
   }
 
@@ -282,19 +348,21 @@
     initPreferences();
     const params = new URLSearchParams(window.location.search);
     const paramVal = params.get("family");
+    const lockVal = params.get("lock");
+
     if (paramVal === "1" || paramVal === "true") {
       state.familyMode = true;
       try {
         window.localStorage.setItem(FAMILY_STORAGE_KEY, "1");
       } catch (_err) {
-        // Ignore storage restrictions
+        // Ignore
       }
     } else if (paramVal === "0" || paramVal === "false") {
       state.familyMode = false;
       try {
         window.localStorage.setItem(FAMILY_STORAGE_KEY, "0");
       } catch (_err) {
-        // Ignore storage restrictions
+        // Ignore
       }
     } else {
       try {
@@ -303,11 +371,38 @@
         state.familyMode = false;
       }
     }
+
+    if (lockVal === "1" || lockVal === "true") {
+      state.familyMode = true;
+      state.familyLocked = true;
+      try {
+        window.localStorage.setItem(FAMILY_STORAGE_KEY, "1");
+        window.localStorage.setItem(FAMILY_LOCK_STORAGE_KEY, "1");
+      } catch (_err) {
+        // Ignore
+      }
+    } else if (lockVal === "0" || lockVal === "false") {
+      state.familyLocked = false;
+      try {
+        window.localStorage.setItem(FAMILY_LOCK_STORAGE_KEY, "0");
+      } catch (_err) {
+        // Ignore
+      }
+    } else {
+      try {
+        state.familyLocked =
+          state.familyMode && window.localStorage.getItem(FAMILY_LOCK_STORAGE_KEY) === "1";
+      } catch (_err) {
+        state.familyLocked = false;
+      }
+    }
+
     applyFamilyModeUi();
   }
 
   function applyFamilyModeUi() {
     document.body.classList.toggle("family-mode", state.familyMode);
+    document.body.classList.toggle("family-locked", state.familyMode && state.familyLocked);
     if (elFamilyModeBtn) {
       elFamilyModeBtn.classList.toggle("active", state.familyMode);
       elFamilyModeBtn.setAttribute("aria-pressed", String(state.familyMode));
@@ -323,11 +418,12 @@
   }
 
   function toggleFamilyMode() {
+    if (state.familyLocked) return;
     state.familyMode = !state.familyMode;
     try {
       window.localStorage.setItem(FAMILY_STORAGE_KEY, state.familyMode ? "1" : "0");
     } catch (_err) {
-      // Ignore storage restrictions
+      // Ignore
     }
     if (state.familyMode) {
       state.userPickedFilter = false;
@@ -349,9 +445,63 @@
         state.pinFavorites ? "1" : "0"
       );
     } catch (_err) {
-      // Ignore storage restrictions
+      // Ignore
     }
     renderDevices();
+  }
+
+  function toggleOnlyActive() {
+    state.onlyActive = !state.onlyActive;
+    renderDevices();
+  }
+
+  function renderEnergyBar() {
+    if (!elEnergyBar) return;
+    const e = state.energy;
+    if (!e) {
+      elEnergyBar.classList.add("hidden");
+      elEnergyBar.innerHTML = "";
+      return;
+    }
+
+    const chips = [];
+    if (e.pv_w !== null && e.pv_w !== undefined) {
+      chips.push(
+        `<span class="energy-chip pv">☀️ PV ${escapeHtml(formatPower(e.pv_w) || "0 W")}</span>`
+      );
+    }
+    if (e.load_w !== null && e.load_w !== undefined) {
+      chips.push(
+        `<span class="energy-chip">🏠 Haus ${escapeHtml(formatPower(e.load_w) || "0 W")}</span>`
+      );
+    }
+    if (e.grid_w !== null && e.grid_w !== undefined) {
+      const g = Number(e.grid_w);
+      if (g < -5) {
+        chips.push(
+          `<span class="energy-chip export">⚡ Einspeisung ${escapeHtml(formatPower(Math.abs(g)))}</span>`
+        );
+      } else if (g > 5) {
+        chips.push(
+          `<span class="energy-chip import">🔌 Netz ${escapeHtml(formatPower(g))}</span>`
+        );
+      } else {
+        chips.push(`<span class="energy-chip">⚡ Netz 0 W</span>`);
+      }
+    }
+    if (e.battery_soc !== null && e.battery_soc !== undefined) {
+      chips.push(
+        `<span class="energy-chip battery">🔋 Akku ${escapeHtml(String(Math.round(Number(e.battery_soc))))} %</span>`
+      );
+    }
+
+    if (chips.length === 0) {
+      elEnergyBar.classList.add("hidden");
+      return;
+    }
+
+    elEnergyBar.innerHTML = chips.join("");
+    elEnergyBar.classList.remove("hidden");
   }
 
   function renderFilterPills() {
@@ -365,7 +515,6 @@
       state.activeFilter = favCount > 0 ? "favorites" : "all";
     }
 
-    // If active room no longer exists, fall back to "all"
     if (state.activeFilter.startsWith("room:")) {
       const target = state.activeFilter.slice(5);
       if (!rooms.includes(target)) {
@@ -434,22 +583,33 @@
     }
   }
 
-  function renderContextBar(filteredDevices) {
+  function renderContextBar(baseDevices, filteredDevices) {
     const newCount = state.devices.filter((d) => d.is_new && d.visible).length;
     const favCount = state.devices.filter((d) => d.visible && Boolean(d.favorite)).length;
     const showMarkSeen = !state.familyMode && state.activeFilter === "new" && newCount > 0;
-    const showPinFavorites = state.activeFilter === "all" && favCount > 0;
+    const showPinFavorites = state.activeFilter === "all" && favCount > 0 && !state.onlyActive;
     const hasAnyDevices = state.devices.length > 0;
 
-    if (filteredDevices.length === 0 && !showMarkSeen && (state.familyMode || !hasAnyDevices)) {
+    const switchables = baseDevices.filter(isSwitchable);
+    const activeCount = switchables.filter(
+      (d) => d.online !== false && d.is_on === true
+    ).length;
+    const turnableOffInRoom =
+      state.activeFilter.startsWith("room:") &&
+      switchables.some(
+        (d) => d.online !== false && d.is_on === true && d.safety_mode !== "readonly"
+      );
+
+    if (
+      filteredDevices.length === 0 &&
+      !state.onlyActive &&
+      !showMarkSeen &&
+      (state.familyMode || !hasAnyDevices)
+    ) {
       elContextBar.classList.add("hidden");
       return;
     }
 
-    const switchables = filteredDevices.filter(isSwitchable);
-    const activeCount = switchables.filter(
-      (d) => d.online !== false && d.is_on === true
-    ).length;
     const totalPower = filteredDevices.reduce((sum, d) => {
       if (
         d.online !== false &&
@@ -462,20 +622,34 @@
       return sum;
     }, 0);
 
-    const parts = [`${filteredDevices.length} ${filteredDevices.length === 1 ? "Gerät" : "Geräte"}`];
-    if (switchables.length > 0) {
-      parts.push(`${activeCount} aktiv`);
-    }
+    const parts = [
+      `${filteredDevices.length} ${filteredDevices.length === 1 ? "Gerät" : "Geräte"}`,
+    ];
     if (totalPower > 0.2) {
       parts.push(formatPower(totalPower));
     }
-
     elContextSummary.textContent = parts.join(" · ");
+
+    if (elOnlyActiveBtn) {
+      const showActiveToggle = switchables.length > 0 && (activeCount > 0 || state.onlyActive);
+      elOnlyActiveBtn.classList.toggle("hidden", !showActiveToggle);
+      elOnlyActiveBtn.classList.toggle("active", state.onlyActive);
+      elOnlyActiveBtn.setAttribute("aria-pressed", String(state.onlyActive));
+      elOnlyActiveLabel.textContent = state.onlyActive
+        ? `Nur aktiv (${activeCount}) ×`
+        : `${activeCount} aktiv`;
+    }
+
+    if (elRoomOffBtn) {
+      elRoomOffBtn.classList.toggle("hidden", !turnableOffInRoom);
+    }
+
     if (elPinFavoritesBtn) {
       elPinFavoritesBtn.classList.toggle("hidden", !showPinFavorites);
       elPinFavoritesBtn.classList.toggle("active", state.pinFavorites);
       elPinFavoritesBtn.setAttribute("aria-pressed", String(state.pinFavorites));
     }
+
     elResyncNamesBtn.classList.toggle("hidden", state.familyMode || !hasAnyDevices);
     if (elShellyCloudBtn) {
       elShellyCloudBtn.classList.toggle("hidden", state.familyMode || !hasAnyDevices);
@@ -487,16 +661,23 @@
 
   function renderDevices() {
     updateScanUi();
+    renderEnergyBar();
     renderFilterPills();
 
+    const baseDevices = getTabBaseDevices();
     const filtered = getFilteredDevices();
-    renderContextBar(filtered);
+    renderContextBar(baseDevices, filtered);
 
     if (filtered.length === 0) {
       elDeviceGrid.innerHTML = "";
       elEmptyState.classList.remove("hidden");
 
-      if (state.devices.length === 0) {
+      if (state.onlyActive) {
+        elEmptyTitle.textContent = "Keine aktiven Geräte";
+        elEmptyDesc.textContent =
+          "In dieser Ansicht ist aktuell kein schaltbares Gerät eingeschaltet. Tippe auf „Nur aktiv ×“, um wieder alle Geräte zu sehen.";
+        elEmptyScanBtn.classList.add("hidden");
+      } else if (state.devices.length === 0) {
         elEmptyTitle.textContent = "Noch keine Geräte gefunden";
         elEmptyDesc.textContent = state.familyMode
           ? "Derzeit sind noch keine aktiven Geräte eingerichtet."
@@ -537,6 +718,7 @@
         const isOn = switchable && isOnline && device.is_on === true;
         const isBusy = state.busyIds.has(device.id);
         const isFav = Boolean(device.favorite);
+        const safetyMode = device.safety_mode || "normal";
 
         const tileClasses = ["device-tile"];
         if (isOn) tileClasses.push("is-on");
@@ -544,6 +726,7 @@
         else if (!switchable) tileClasses.push("type-web");
         if (!isOnline) tileClasses.push("is-offline");
         if (isBusy) tileClasses.push("is-busy");
+        if (switchable && safetyMode === "readonly") tileClasses.push("is-readonly");
 
         const subtitle =
           (device.room && device.room.trim()) ||
@@ -567,6 +750,13 @@
         } else {
           stateLabel = "Weboberfläche ↗";
         }
+
+        const safetyBadge =
+          switchable && safetyMode === "readonly"
+            ? `<span class="safety-pill readonly" title="Nur Messen (Schaltschutz)">🔒 Messen</span>`
+            : switchable && safetyMode === "confirm"
+              ? `<span class="safety-pill confirm" title="Schalten mit Bestätigung">🛡️</span>`
+              : "";
 
         const powerText = formatPower(device.power_w);
         const showPower =
@@ -631,7 +821,7 @@
           </div>
 
           <div class="tile-bottom">
-            <span class="tile-state">${escapeHtml(stateLabel)}</span>
+            <span class="tile-state">${escapeHtml(stateLabel)} ${safetyBadge}</span>
             ${showPower ? `<span class="tile-power">${escapeHtml(powerText)}</span>` : ""}
           </div>
         </article>`;
@@ -662,6 +852,8 @@
       state.devices = Array.isArray(data.devices) ? data.devices : [];
       state.rooms = Array.isArray(data.rooms) ? data.rooms : [];
       state.scanning = Boolean(data.scanning);
+      state.energy = data.energy || null;
+      state.geminiConfigured = Boolean(data.gemini_configured);
       applyDefaultFamilyTabIfNeeded();
       renderDevices();
     } catch (err) {
@@ -701,8 +893,46 @@
     }
   }
 
+  // Safety Confirmation Dialog
+  function openConfirmModal({ title, subtitle, message, okLabel, onConfirm }) {
+    state.pendingConfirmAction = onConfirm;
+    elConfirmTitle.textContent = title || "Schaltschutz bestätigen";
+    elConfirmSubtitle.textContent = subtitle || "Geschütztes Gerät";
+    elConfirmMessage.textContent = message || "";
+    elConfirmOkBtn.textContent = okLabel || "Bestätigen";
+    elConfirmBackdrop.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+  }
+
+  function closeConfirmModal() {
+    state.pendingConfirmAction = null;
+    elConfirmBackdrop.classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+
+  function requestToggleDevice(device) {
+    const mode = device.safety_mode || "normal";
+    if (mode === "readonly") {
+      showToast(`${device.name}: Schaltschutz aktiv (Nur Messen)`, "info");
+      return;
+    }
+    if (mode === "confirm") {
+      const verb = device.is_on === true ? "ausschalten" : "einschalten";
+      openConfirmModal({
+        title: "Sicherheitsabfrage",
+        subtitle: device.room || "Geschütztes Gerät",
+        message: `Möchtest du „${device.name}“ wirklich ${verb}?`,
+        okLabel: device.is_on === true ? "Ja, ausschalten" : "Ja, einschalten",
+        onConfirm: () => toggleDevice(device),
+      });
+      return;
+    }
+    toggleDevice(device);
+  }
+
   async function toggleDevice(device) {
     if (state.busyIds.has(device.id)) return;
+    hapticTap();
     state.busyIds.add(device.id);
     renderDevices();
 
@@ -727,6 +957,58 @@
     } finally {
       state.busyIds.delete(device.id);
       renderDevices();
+    }
+  }
+
+  async function turnOffCurrentRoom(includeConfirm = false) {
+    if (!state.activeFilter.startsWith("room:")) return;
+    const roomName = state.activeFilter.slice(5);
+    hapticTap();
+
+    try {
+      const resp = await fetch("./api/rooms/turn-off", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ room: roomName, include_confirm: includeConfirm }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      if (Array.isArray(data.executed)) {
+        for (const dev of data.executed) {
+          upsertDevice(dev);
+        }
+      }
+      renderDevices();
+
+      const switched = data.switched_count ?? 0;
+      const pending = Array.isArray(data.needs_confirmation)
+        ? data.needs_confirmation
+        : [];
+      const skipped = Array.isArray(data.skipped_readonly)
+        ? data.skipped_readonly
+        : [];
+
+      if (switched > 0) {
+        const extra = skipped.length > 0 ? ` (${skipped.length} geschützt)` : "";
+        showToast(`${roomName}: ${switched} Geräte ausgeschaltet${extra}`, "success");
+      } else if (pending.length === 0) {
+        showToast(`${roomName}: Keine weiteren Geräte auszuschalten`, "info");
+      }
+
+      if (pending.length > 0 && !includeConfirm) {
+        const names = pending.map((p) => p.name).join(", ");
+        openConfirmModal({
+          title: "Geschützte Geräte im Raum",
+          subtitle: roomName,
+          message: `Folgende geschützte Geräte ebenfalls ausschalten? ${names}`,
+          okLabel: "Ebenfalls ausschalten",
+          onConfirm: () => turnOffCurrentRoom(true),
+        });
+      }
+    } catch (err) {
+      showToast(`Raum ausschalten fehlgeschlagen: ${err.message}`, "error");
     }
   }
 
@@ -845,6 +1127,223 @@
     }
   }
 
+  // Voice & Command Assistant Logic
+  function getSpeechRecognitionCtor() {
+    return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  }
+
+  function speakReply(text) {
+    if (!state.voiceTts || !text || !("speechSynthesis" in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = "de-DE";
+      utter.rate = 1.05;
+      window.speechSynthesis.speak(utter);
+    } catch (_err) {
+      // Ignore TTS errors
+    }
+  }
+
+  function renderVoiceChips() {
+    const rooms = computeRooms();
+    const suggestions = ["Alle Lichter aus", "Was ist an?", "PV-Status"];
+    if (rooms.some((r) => r.toLowerCase().includes("keller"))) {
+      suggestions.unshift("Schalte die Lichter im Keller aus");
+    } else if (rooms.length > 0) {
+      suggestions.unshift(`Schalte ${rooms[0]} aus`);
+    }
+    elVoiceChips.innerHTML = suggestions
+      .map(
+        (cmd) =>
+          `<button type="button" class="voice-chip" data-voice-cmd="${escapeHtml(cmd)}">${escapeHtml(cmd)}</button>`
+      )
+      .join("");
+  }
+
+  function openVoiceModal() {
+    const SpeechCtor = getSpeechRecognitionCtor();
+    const canLiveListen = Boolean(SpeechCtor) && window.isSecureContext;
+
+    elVoiceModeHint.textContent = state.geminiConfigured
+      ? "Offline-Parser + Gemini KI aktiv"
+      : "100 % lokaler Offline-Befehlsparser aktiv";
+    elVoiceHttpHint.classList.toggle("hidden", canLiveListen);
+    renderVoiceChips();
+
+    elVoiceBackdrop.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+
+    if (canLiveListen) {
+      startVoiceListening();
+    } else {
+      window.setTimeout(() => elVoiceInput.focus(), 80);
+    }
+  }
+
+  function stopVoiceListening() {
+    isListening = false;
+    elVoiceMicBtn.classList.remove("listening");
+    if (speechRecognition) {
+      try {
+        speechRecognition.stop();
+      } catch (_err) {
+        // Ignore
+      }
+      speechRecognition = null;
+    }
+  }
+
+  function closeVoiceModal() {
+    stopVoiceListening();
+    elVoiceBackdrop.classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+
+  function startVoiceListening() {
+    const SpeechCtor = getSpeechRecognitionCtor();
+    if (!SpeechCtor || !window.isSecureContext) {
+      elVoiceHttpHint.classList.remove("hidden");
+      elVoiceInput.focus();
+      return;
+    }
+    if (isListening) {
+      stopVoiceListening();
+      return;
+    }
+
+    const rec = new SpeechCtor();
+    rec.lang = "de-DE";
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    speechRecognition = rec;
+    isListening = true;
+    elVoiceMicBtn.classList.add("listening");
+
+    let finalTranscript = "";
+    rec.onresult = (event) => {
+      let interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const chunk = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalTranscript += chunk;
+        } else {
+          interim += chunk;
+        }
+      }
+      elVoiceInput.value = (finalTranscript || interim).trim();
+    };
+
+    rec.onerror = () => {
+      stopVoiceListening();
+    };
+
+    rec.onend = () => {
+      const spoken = (finalTranscript || elVoiceInput.value).trim();
+      stopVoiceListening();
+      if (spoken) {
+        runVoiceCommand(spoken, false);
+      }
+    };
+
+    try {
+      rec.start();
+    } catch (_err) {
+      stopVoiceListening();
+      elVoiceInput.focus();
+    }
+  }
+
+  async function runVoiceCommand(text, confirmed = false) {
+    const cleaned = (text || "").trim();
+    if (!cleaned) return;
+
+    state.pendingVoiceText = cleaned;
+    elVoiceSendBtn.disabled = true;
+    elVoiceResult.classList.remove("hidden", "error");
+    elVoiceSourceTag.textContent = "Verarbeite…";
+    elVoiceResultText.textContent = `„${cleaned}“`;
+    elVoiceResultActions.classList.add("hidden");
+    elVoiceConfirmBtn.classList.add("hidden");
+    elVoiceUndoBtn.classList.add("hidden");
+
+    try {
+      const resp = await fetch("./api/voice/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: cleaned, confirmed }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+
+      if (Array.isArray(data.executed)) {
+        for (const dev of data.executed) {
+          upsertDevice(dev);
+        }
+        renderDevices();
+      }
+
+      elVoiceSourceTag.textContent =
+        data.source === "gemini" ? "Gemini KI" : "Lokal Offline";
+      elVoiceResultText.textContent = data.reply || "Fertig.";
+      elVoiceResult.classList.toggle(
+        "error",
+        data.status === "unknown" || data.status === "error"
+      );
+
+      state.lastUndoActions = Array.isArray(data.undo_actions)
+        ? data.undo_actions
+        : [];
+
+      const showConfirm = data.status === "confirm";
+      const showUndo = state.lastUndoActions.length > 0;
+      elVoiceConfirmBtn.classList.toggle("hidden", !showConfirm);
+      elVoiceUndoBtn.classList.toggle("hidden", !showUndo);
+      elVoiceResultActions.classList.toggle("hidden", !showConfirm && !showUndo);
+
+      if (data.reply) {
+        speakReply(data.reply);
+      }
+    } catch (err) {
+      elVoiceSourceTag.textContent = "Fehler";
+      elVoiceResult.classList.add("error");
+      elVoiceResultText.textContent = err.message || "Befehl fehlgeschlagen.";
+    } finally {
+      elVoiceSendBtn.disabled = false;
+    }
+  }
+
+  async function undoLastVoiceCommand() {
+    if (!state.lastUndoActions.length) return;
+    elVoiceUndoBtn.disabled = true;
+    try {
+      const resp = await fetch("./api/voice/undo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ actions: state.lastUndoActions }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      if (Array.isArray(data.executed)) {
+        for (const dev of data.executed) {
+          upsertDevice(dev);
+        }
+        renderDevices();
+      }
+      state.lastUndoActions = [];
+      elVoiceUndoBtn.classList.add("hidden");
+      elVoiceResultActions.classList.add("hidden");
+      elVoiceResultText.textContent = `Rückgängig ausgeführt (${data.restored_count ?? 0} Geräte wiederhergestellt).`;
+      showToast("Letzte Aktion rückgängig gemacht", "success");
+    } catch (err) {
+      showToast(`Rückgängig fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      elVoiceUndoBtn.disabled = false;
+    }
+  }
+
   // Edit Modal Logic
   function renderRoomSuggestions(currentRoom) {
     const existingRooms = Array.from(
@@ -865,6 +1364,14 @@
       ),
     ];
     elRoomSuggestions.innerHTML = chips.join("");
+  }
+
+  function setSafetySelection(mode) {
+    state.editingSafetyMode = mode || "normal";
+    if (!elEditSafetySegmented) return;
+    for (const btn of elEditSafetySegmented.querySelectorAll(".safety-opt")) {
+      btn.classList.toggle("active", btn.dataset.safety === state.editingSafetyMode);
+    }
   }
 
   function setModalError(message) {
@@ -894,6 +1401,10 @@
       elEditFavorite.checked = Boolean(device.favorite);
     }
     elEditVisible.checked = Boolean(device.visible);
+    if (elEditSafetyGroup) {
+      elEditSafetyGroup.classList.toggle("hidden", !isSwitchable(device));
+    }
+    setSafetySelection(device.safety_mode || "normal");
     elModalDeviceType.textContent = TYPE_LABELS[device.type] || device.type;
 
     renderRoomSuggestions((device.room || "").trim());
@@ -945,6 +1456,7 @@
     const room = elEditRoom.value.trim();
     const favorite = elEditFavorite ? elEditFavorite.checked : false;
     const visible = elEditVisible.checked;
+    const safety_mode = state.editingSafetyMode || "normal";
 
     if (!name) {
       elEditName.focus();
@@ -956,7 +1468,14 @@
       const resp = await fetch(`./api/devices/${encodeURIComponent(deviceId)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, room, visible, favorite, is_new: false }),
+        body: JSON.stringify({
+          name,
+          room,
+          visible,
+          favorite,
+          safety_mode,
+          is_new: false,
+        }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -1055,6 +1574,9 @@
         if (typeof msg.scanning === "boolean") {
           state.scanning = msg.scanning;
         }
+        if (msg.energy !== undefined) {
+          state.energy = msg.energy;
+        }
         if (msg.type === "init") {
           applyDefaultFamilyTabIfNeeded();
         }
@@ -1062,6 +1584,9 @@
       } else if (msg.type === "device_update" && msg.device) {
         upsertDevice(msg.device);
         renderDevices();
+      } else if (msg.type === "energy_update") {
+        state.energy = msg.energy || null;
+        renderEnergyBar();
       } else if (msg.type === "scan_status") {
         state.scanning = Boolean(msg.scanning);
         updateScanUi();
@@ -1099,6 +1624,12 @@
   // Event Listeners
   if (elFamilyModeBtn) {
     elFamilyModeBtn.addEventListener("click", toggleFamilyMode);
+  }
+  if (elOnlyActiveBtn) {
+    elOnlyActiveBtn.addEventListener("click", toggleOnlyActive);
+  }
+  if (elRoomOffBtn) {
+    elRoomOffBtn.addEventListener("click", () => turnOffCurrentRoom(false));
   }
   if (elPinFavoritesBtn) {
     elPinFavoritesBtn.addEventListener("click", togglePinFavorites);
@@ -1141,7 +1672,7 @@
     if (!device) return;
 
     if (isSwitchable(device)) {
-      toggleDevice(device);
+      requestToggleDevice(device);
     } else if (device.web_url) {
       window.open(device.web_url, "_blank", "noopener,noreferrer");
     } else if (!state.familyMode) {
@@ -1160,6 +1691,14 @@
     event.preventDefault();
     handleTileInteraction(tile);
   });
+
+  if (elEditSafetySegmented) {
+    elEditSafetySegmented.addEventListener("click", (event) => {
+      const opt = event.target.closest(".safety-opt");
+      if (!opt) return;
+      setSafetySelection(opt.dataset.safety || "normal");
+    });
+  }
 
   elRoomSuggestions.addEventListener("click", (event) => {
     const chip = event.target.closest(".room-chip");
@@ -1184,8 +1723,64 @@
     }
   });
 
+  // Confirm Modal Listeners
+  elConfirmCloseBtn.addEventListener("click", closeConfirmModal);
+  elConfirmCancelBtn.addEventListener("click", closeConfirmModal);
+  elConfirmOkBtn.addEventListener("click", () => {
+    const fn = state.pendingConfirmAction;
+    closeConfirmModal();
+    if (typeof fn === "function") fn();
+  });
+  elConfirmBackdrop.addEventListener("click", (event) => {
+    if (event.target === elConfirmBackdrop) closeConfirmModal();
+  });
+
+  // Voice Assistant Listeners
+  elVoiceFab.addEventListener("click", openVoiceModal);
+  elVoiceCloseBtn.addEventListener("click", closeVoiceModal);
+  elVoiceBackdrop.addEventListener("click", (event) => {
+    if (event.target === elVoiceBackdrop) closeVoiceModal();
+  });
+  elVoiceMicBtn.addEventListener("click", startVoiceListening);
+  elVoiceTtsBtn.addEventListener("click", () => {
+    state.voiceTts = !state.voiceTts;
+    try {
+      window.localStorage.setItem(VOICE_TTS_STORAGE_KEY, state.voiceTts ? "1" : "0");
+    } catch (_err) {
+      // Ignore
+    }
+    elVoiceTtsBtn.classList.toggle("active", state.voiceTts);
+    elVoiceTtsBtn.setAttribute("aria-pressed", String(state.voiceTts));
+    showToast(
+      state.voiceTts ? "Sprachausgabe aktiviert" : "Sprachausgabe deaktiviert",
+      "info"
+    );
+  });
+  elVoiceForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    runVoiceCommand(elVoiceInput.value, false);
+  });
+  elVoiceChips.addEventListener("click", (event) => {
+    const chip = event.target.closest(".voice-chip");
+    if (!chip) return;
+    const cmd = chip.dataset.voiceCmd || "";
+    elVoiceInput.value = cmd;
+    runVoiceCommand(cmd, false);
+  });
+  elVoiceConfirmBtn.addEventListener("click", () => {
+    if (state.pendingVoiceText) {
+      runVoiceCommand(state.pendingVoiceText, true);
+    }
+  });
+  elVoiceUndoBtn.addEventListener("click", undoLastVoiceCommand);
+
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !elModalBackdrop.classList.contains("hidden")) {
+    if (event.key !== "Escape") return;
+    if (!elConfirmBackdrop.classList.contains("hidden")) {
+      closeConfirmModal();
+    } else if (!elVoiceBackdrop.classList.contains("hidden")) {
+      closeVoiceModal();
+    } else if (!elModalBackdrop.classList.contains("hidden")) {
       closeEditModal();
     }
   });

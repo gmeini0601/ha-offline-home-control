@@ -1213,6 +1213,215 @@ def test_favorites_persistence_patch_and_websocket_sync(tmp_path: Path) -> None:
     assert by_id_disk["c8:2e:18:aa:22:22"].favorite is True
 
 
+def test_fronius_energy_extractor() -> None:
+    from app.controllers import extract_fronius_energy
+
+    payload = {
+        "Body": {
+            "Data": {
+                "Site": {
+                    "P_PV": 4280.4,
+                    "P_Load": -920.2,
+                    "P_Grid": -3360.2,
+                    "P_Akku": -500.0,
+                },
+                "Inverters": {
+                    "1": {"SOC": 84.3, "P": 4280}
+                },
+            }
+        }
+    }
+    energy = extract_fronius_energy(payload, source_ip="192.168.178.50", source_name="Fronius Symo")
+    assert energy is not None
+    assert energy["pv_w"] == 4280.4
+    assert energy["load_w"] == 920.2
+    assert energy["grid_w"] == -3360.2
+    assert energy["battery_soc"] == 84.0
+
+
+def test_safety_mode_room_off_and_voice_commands(tmp_path: Path) -> None:
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+
+    seeded = [
+        Device(
+            id="c8:2e:18:01:01:01",
+            ip="192.168.178.41",
+            mac="c8:2e:18:01:01:01",
+            vendor="Shelly",
+            type="shelly_gen2",
+            name="Kellerbar Licht",
+            room="Kellerbar",
+            visible=True,
+            is_on=True,
+            power_w=24.0,
+            ws_supported=True,
+            safety_mode="normal",
+        ),
+        Device(
+            id="c8:2e:18:02:02:02",
+            ip="192.168.178.42",
+            mac="c8:2e:18:02:02:02",
+            vendor="Shelly",
+            type="shelly_gen2",
+            name="Partykeller Deckenlampe",
+            room="Partykeller",
+            visible=True,
+            is_on=True,
+            power_w=36.0,
+            ws_supported=True,
+            safety_mode="normal",
+        ),
+        Device(
+            id="c8:2e:18:03:03:03",
+            ip="192.168.178.43",
+            mac="c8:2e:18:03:03:03",
+            vendor="Shelly",
+            type="shelly_gen2",
+            name="Gefrierschrank Keller",
+            room="Keller / HWR",
+            visible=True,
+            is_on=True,
+            power_w=95.0,
+            ws_supported=True,
+            safety_mode="readonly",
+        ),
+        Device(
+            id="c8:2e:18:04:04:04",
+            ip="192.168.178.44",
+            mac="c8:2e:18:04:04:04",
+            vendor="Shelly",
+            type="shelly_gen2",
+            name="3D-Drucker Steckdose",
+            room="Büro",
+            visible=True,
+            is_on=True,
+            power_w=180.0,
+            ws_supported=True,
+            safety_mode="confirm",
+        ),
+    ]
+
+    with TestClient(app) as client:
+        with patch("app.main.scan_network", new=AsyncMock(return_value=seeded)):
+            assert client.post("/api/scan").status_code == 200
+
+        # Persist safety_mode on devices 3 and 4 via PATCH
+        assert (
+            client.patch(
+                "/api/devices/c8:2e:18:03:03:03",
+                json={"safety_mode": "readonly"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.patch(
+                "/api/devices/c8:2e:18:04:04:04",
+                json={"safety_mode": "confirm"},
+            ).status_code
+            == 200
+        )
+
+        # Readonly device must return HTTP 403 on toggle
+        ro_resp = client.post("/api/devices/c8:2e:18:03:03:03/toggle", json={})
+        assert ro_resp.status_code == 403
+
+        # Set mock Fronius energy snapshot
+        app.state.runtime.controllers.latest_energy = {
+            "pv_w": 3850.0,
+            "load_w": 750.0,
+            "grid_w": -3100.0,
+            "battery_soc": 90.0,
+        }
+        energy_resp = client.get("/api/energy")
+        assert energy_resp.status_code == 200
+        assert energy_resp.json()["energy"]["pv_w"] == 3850.0
+
+        async def fake_toggle(device: Device, *, on: bool | None = None) -> Device:
+            if device.safety_mode == "readonly":
+                raise PermissionError("Readonly!")
+            new_on = (not bool(device.is_on)) if on is None else on
+            updated, _ = await app.state.runtime.store.update_runtime_state(
+                device.id, is_on=new_on, online=True, persist=True
+            )
+            assert updated is not None
+            return updated
+
+        with patch.object(
+            app.state.runtime.controllers, "toggle_device", side_effect=fake_toggle
+        ):
+            # Voice PV query
+            pv_q = client.post("/api/voice/command", json={"text": "Wie viel Strom erzeugt die PV?"})
+            assert pv_q.status_code == 200
+            assert pv_q.json()["status"] == "info"
+            assert "3,85 kW" in pv_q.json()["reply"]
+
+            # Voice: "Schalte die Lichter im Keller aus" -> switches Kellerbar + Partykeller, skips readonly Gefrierschrank!
+            vc = client.post(
+                "/api/voice/command",
+                json={"text": "Schalte die Lichter im Keller aus"},
+            )
+            assert vc.status_code == 200
+            vc_body = vc.json()
+            assert vc_body["status"] == "ok"
+            switched_ids = {d["id"] for d in vc_body["executed"]}
+            assert switched_ids == {"c8:2e:18:01:01:01", "c8:2e:18:02:02:02"}
+            assert len(vc_body["undo_actions"]) == 2
+
+            # Undo restores both lights back to ON!
+            undo_resp = client.post(
+                "/api/voice/undo",
+                json={"actions": vc_body["undo_actions"]},
+            )
+            assert undo_resp.status_code == 200
+            assert undo_resp.json()["restored_count"] == 2
+
+            # Voice on confirm-protected device returns confirm first, then executes with confirmed=True
+            vc_conf = client.post(
+                "/api/voice/command",
+                json={"text": "Schalte die 3D-Drucker Steckdose aus"},
+            )
+            assert vc_conf.status_code == 200
+            assert vc_conf.json()["status"] == "confirm"
+
+            vc_conf_ok = client.post(
+                "/api/voice/command",
+                json={"text": "Schalte die 3D-Drucker Steckdose aus", "confirmed": True},
+            )
+            assert vc_conf_ok.status_code == 200
+            assert vc_conf_ok.json()["status"] == "ok"
+            assert vc_conf_ok.json()["executed"][0]["is_on"] is False
+
+            # Room turn-off turns off Kellerbar
+            room_off = client.post(
+                "/api/rooms/turn-off",
+                json={"room": "Kellerbar"},
+            )
+            assert room_off.status_code == 200
+            assert room_off.json()["switched_count"] == 1
+            assert room_off.json()["executed"][0]["id"] == "c8:2e:18:01:01:01"
+
+            # Room turn-off in Keller / HWR skips readonly Gefrierschrank!
+            room_off_ro = client.post(
+                "/api/rooms/turn-off",
+                json={"room": "Keller / HWR"},
+            )
+            assert room_off_ro.status_code == 200
+            assert room_off_ro.json()["switched_count"] == 0
+            assert "Gefrierschrank Keller" in room_off_ro.json()["skipped_readonly"]
+
+
+
 
 
 

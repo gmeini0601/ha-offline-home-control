@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from . import __version__
 from .config import AppSettings, load_settings
@@ -20,6 +21,7 @@ from .ha_client import HomeAssistantClient
 from .scanner import collect_resync_enrichments, scan_network
 from .shelly_cloud import fetch_shelly_cloud_rooms
 from .storage import DeviceStore, DeviceUpdate, ToggleRequest
+from .voice import parse_voice_command_gemini, parse_voice_command_offline
 
 logging.basicConfig(
     level=logging.INFO,
@@ -28,6 +30,25 @@ logging.basicConfig(
 logger = logging.getLogger("offline_home")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class RoomTurnOffRequest(BaseModel):
+    room: str
+    include_confirm: bool = False
+
+
+class VoiceCommandRequest(BaseModel):
+    text: str
+    confirmed: bool = False
+
+
+class UndoActionItem(BaseModel):
+    id: str
+    on: bool
+
+
+class VoiceUndoRequest(BaseModel):
+    actions: list[UndoActionItem] = Field(default_factory=list)
 
 
 class AppRuntime:
@@ -130,7 +151,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 runtime.settings.shelly_cloud_server
                 and runtime.settings.shelly_cloud_key
             ),
+            "gemini_configured": bool(runtime.settings.gemini_api_key),
         }
+
+    @application.get("/api/energy")
+    async def get_energy() -> dict[str, Any]:
+        return {"energy": runtime.controllers.latest_energy}
 
     @application.get("/api/devices")
     async def get_devices() -> dict[str, Any]:
@@ -140,10 +166,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "devices": [d.model_dump(mode="json") for d in devices],
             "rooms": rooms,
             "scanning": runtime.scanning,
+            "energy": runtime.controllers.latest_energy,
             "shelly_cloud_configured": bool(
                 runtime.settings.shelly_cloud_server
                 and runtime.settings.shelly_cloud_key
             ),
+            "gemini_configured": bool(runtime.settings.gemini_api_key),
         }
 
     @application.put("/api/devices/{device_id}")
@@ -307,6 +335,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         desired_on = body.on if body is not None else None
         try:
             updated = await runtime.controllers.toggle_device(device, on=desired_on)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
@@ -317,6 +347,216 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             ) from exc
 
         return {"device": updated.model_dump(mode="json")}
+
+    @application.post("/api/rooms/turn-off")
+    async def turn_off_room(body: RoomTurnOffRequest) -> dict[str, Any]:
+        target_room = body.room.strip()
+        if not target_room:
+            raise HTTPException(status_code=400, detail="Bitte einen Raum angeben.")
+
+        devices = await runtime.store.list_devices()
+        candidates = [
+            d
+            for d in devices
+            if d.visible
+            and d.room.strip() == target_room
+            and d.type in ("shelly_gen1", "shelly_gen2", "ha_entity")
+            and d.is_on is True
+        ]
+
+        to_switch = []
+        skipped_readonly: list[str] = []
+        needs_confirmation: list[dict[str, str]] = []
+
+        for dev in candidates:
+            if dev.safety_mode == "readonly":
+                skipped_readonly.append(dev.name)
+            elif dev.safety_mode == "confirm" and not body.include_confirm:
+                needs_confirmation.append({"id": dev.id, "name": dev.name})
+            else:
+                to_switch.append(dev)
+
+        executed: list[dict[str, Any]] = []
+        failed: list[str] = []
+        undo_actions: list[dict[str, Any]] = []
+
+        async def _turn_off_one(dev) -> None:
+            prev_state = dev.is_on
+            try:
+                updated = await runtime.controllers.toggle_device(dev, on=False)
+                executed.append(updated.model_dump(mode="json"))
+                if isinstance(prev_state, bool):
+                    undo_actions.append({"id": dev.id, "on": prev_state})
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Raum-Aus für %s fehlgeschlagen: %s", dev.name, exc)
+                failed.append(dev.name)
+
+        if to_switch:
+            await asyncio.gather(*(_turn_off_one(d) for d in to_switch))
+
+        return {
+            "status": "ok",
+            "room": target_room,
+            "switched_count": len(executed),
+            "executed": executed,
+            "failed": failed,
+            "skipped_readonly": skipped_readonly,
+            "needs_confirmation": needs_confirmation,
+            "undo_actions": undo_actions,
+        }
+
+    @application.post("/api/voice/command")
+    async def voice_command(body: VoiceCommandRequest) -> dict[str, Any]:
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="Bitte einen Befehl eingeben.")
+
+        devices = await runtime.store.list_devices()
+        energy = runtime.controllers.latest_energy
+
+        plan = parse_voice_command_offline(text, devices, energy=energy)
+        if plan.intent == "unknown" and runtime.settings.gemini_api_key:
+            ai_plan = await parse_voice_command_gemini(
+                text,
+                devices,
+                api_key=runtime.settings.gemini_api_key,
+                model=runtime.settings.gemini_model,
+                energy=energy,
+            )
+            if ai_plan is not None and ai_plan.intent != "unknown":
+                plan = ai_plan
+
+        if plan.intent == "query":
+            return {
+                "status": "info",
+                "source": plan.source,
+                "reply": plan.reply,
+                "executed": [],
+                "pending_confirm": [],
+                "skipped_readonly": plan.skipped_readonly,
+                "undo_actions": [],
+            }
+
+        if plan.intent == "unknown" or not plan.actions:
+            return {
+                "status": "unknown",
+                "source": plan.source,
+                "reply": plan.reply or f"Befehl nicht verstanden: „{text}“.",
+                "executed": [],
+                "pending_confirm": [],
+                "skipped_readonly": plan.skipped_readonly,
+                "undo_actions": [],
+            }
+
+        # Require explicit confirmation when safety_mode=='confirm' or large mass switch
+        if plan.require_confirm and not body.confirmed:
+            pending = [
+                {
+                    "id": a.device_id,
+                    "name": a.device_name,
+                    "room": a.room,
+                    "on": a.on,
+                    "safety_mode": a.safety_mode,
+                }
+                for a in plan.actions
+            ]
+            names_preview = ", ".join(a.device_name for a in plan.actions[:5])
+            if len(plan.actions) > 5:
+                names_preview += f" (+{len(plan.actions) - 5})"
+            action_word = (
+                "einschalten"
+                if all(a.on is True for a in plan.actions)
+                else ("ausschalten" if all(a.on is False for a in plan.actions) else "umschalten")
+            )
+            return {
+                "status": "confirm",
+                "source": plan.source,
+                "reply": f"Sicherheitsabfrage: {len(plan.actions)} Geräte {action_word}? ({names_preview})",
+                "executed": [],
+                "pending_confirm": pending,
+                "skipped_readonly": plan.skipped_readonly,
+                "undo_actions": [],
+            }
+
+        by_id = {d.id: d for d in devices}
+        executed: list[dict[str, Any]] = []
+        failed: list[str] = []
+        undo_actions: list[dict[str, Any]] = []
+
+        async def _exec_action(act) -> None:
+            dev = by_id.get(act.device_id)
+            if dev is None:
+                return
+            prev_state = dev.is_on
+            try:
+                updated = await runtime.controllers.toggle_device(dev, on=act.on)
+                executed.append(updated.model_dump(mode="json"))
+                if isinstance(prev_state, bool):
+                    undo_actions.append({"id": dev.id, "on": prev_state})
+                elif isinstance(updated.is_on, bool):
+                    undo_actions.append({"id": dev.id, "on": not updated.is_on})
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Sprachbefehl für %s fehlgeschlagen: %s", dev.name, exc)
+                failed.append(dev.name)
+
+        await asyncio.gather(*(_exec_action(a) for a in plan.actions))
+
+        if executed:
+            if plan.reply:
+                reply = plan.reply
+            else:
+                all_on = all(a.on is True for a in plan.actions)
+                all_off = all(a.on is False for a in plan.actions)
+                verb = "eingeschaltet" if all_on else ("ausgeschaltet" if all_off else "umgeschaltet")
+                if len(executed) == 1:
+                    reply = f"{executed[0]['name']} {verb}."
+                else:
+                    reply = f"{len(executed)} Geräte {verb}."
+            if plan.skipped_readonly:
+                reply += f" ({len(plan.skipped_readonly)} geschützt übersprungen)"
+        else:
+            reply = (
+                f"Geräte lokal nicht erreichbar: {', '.join(failed)}."
+                if failed
+                else "Keine Änderung ausgeführt."
+            )
+
+        return {
+            "status": "ok" if executed else "error",
+            "source": plan.source,
+            "reply": reply,
+            "executed": executed,
+            "failed": failed,
+            "pending_confirm": [],
+            "skipped_readonly": plan.skipped_readonly,
+            "undo_actions": undo_actions,
+        }
+
+    @application.post("/api/voice/undo")
+    async def voice_undo(body: VoiceUndoRequest) -> dict[str, Any]:
+        if not body.actions:
+            return {"status": "ok", "restored_count": 0, "executed": []}
+
+        devices = await runtime.store.list_devices()
+        by_id = {d.id: d for d in devices}
+        restored: list[dict[str, Any]] = []
+
+        async def _restore_one(item: UndoActionItem) -> None:
+            dev = by_id.get(item.id)
+            if dev is None or dev.safety_mode == "readonly":
+                return
+            try:
+                updated = await runtime.controllers.toggle_device(dev, on=item.on)
+                restored.append(updated.model_dump(mode="json"))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Rückgängig für %s fehlgeschlagen: %s", dev.name, exc)
+
+        await asyncio.gather(*(_restore_one(item) for item in body.actions))
+        return {
+            "status": "ok",
+            "restored_count": len(restored),
+            "executed": restored,
+        }
 
     @application.post("/api/scan")
     async def trigger_scan() -> dict[str, Any]:
@@ -384,6 +624,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                         "devices": [d.model_dump(mode="json") for d in devices],
                         "rooms": rooms,
                         "scanning": runtime.scanning,
+                        "energy": runtime.controllers.latest_energy,
                     },
                     ensure_ascii=False,
                 )

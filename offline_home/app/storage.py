@@ -19,6 +19,7 @@ from .vendors import normalize_mac
 logger = logging.getLogger(__name__)
 
 DeviceType = Literal["shelly_gen1", "shelly_gen2", "fronius", "http_web", "ha_entity"]
+SafetyMode = Literal["normal", "confirm", "readonly"]
 
 _DEFAULT_NAME_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^shelly\b", re.IGNORECASE),
@@ -56,6 +57,7 @@ class Device(BaseModel):
     room: str = ""
     visible: bool = True
     favorite: bool = False
+    safety_mode: SafetyMode = "normal"
     web_url: str | None = None
     ws_supported: bool = False
     is_new: bool = False
@@ -82,6 +84,7 @@ class DeviceUpdate(BaseModel):
     room: str | None = None
     visible: bool | None = None
     favorite: bool | None = None
+    safety_mode: SafetyMode | None = None
     is_new: bool | None = None
     web_url: str | None = None
 
@@ -209,6 +212,9 @@ class DeviceStore:
 
             if patch.favorite is not None:
                 dev.favorite = patch.favorite
+
+            if patch.safety_mode is not None:
+                dev.safety_mode = patch.safety_mode
 
             if patch.web_url is not None:
                 dev.web_url = patch.web_url.strip() or None

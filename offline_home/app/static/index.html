@@ -81,10 +81,31 @@
 
     <!-- Main Content -->
     <main class="main-content">
+      <!-- Local Fronius Live Energy Bar -->
+      <section class="energy-bar hidden" id="energy-bar" aria-label="Live PV-Energie"></section>
+
       <!-- Context summary & quick action bar -->
       <div class="context-bar hidden" id="context-bar">
         <div class="context-summary-group">
           <div class="context-summary" id="context-summary"></div>
+          <button
+            type="button"
+            id="only-active-btn"
+            class="active-filter-btn hidden"
+            aria-pressed="false"
+            title="Nur aktuell eingeschaltete Geräte anzeigen"
+          >
+            <span class="active-dot" aria-hidden="true"></span>
+            <span id="only-active-label">0 aktiv</span>
+          </button>
+          <button
+            type="button"
+            id="room-off-btn"
+            class="room-off-btn hidden"
+            title="Alle aktiven Geräte in diesem Raum ausschalten"
+          >
+            Raum ausschalten
+          </button>
           <button
             type="button"
             id="pin-favorites-btn"
@@ -159,6 +180,125 @@
     </main>
   </div>
 
+  <!-- Floating Voice / Command Assistant Button -->
+  <button
+    type="button"
+    id="voice-fab"
+    class="voice-fab"
+    aria-label="Sprach- und Befehlssteuerung öffnen"
+    title="Sprachbefehl (z. B. „Schalte die Lichter im Keller aus“)"
+  >
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="9" y="2" width="6" height="12" rx="3"/>
+      <path d="M5 10a7 7 0 0 0 14 0"/>
+      <path d="M12 17v5M8 22h8"/>
+    </svg>
+  </button>
+
+  <!-- Voice & Command Assistant Modal -->
+  <div class="modal-backdrop hidden" id="voice-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="voice-modal-title">
+    <div class="modal-sheet voice-sheet">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <div>
+          <h2 id="voice-modal-title">Sprach- &amp; Befehlssteuerung</h2>
+          <p class="modal-subtitle" id="voice-mode-hint">Offline-Befehle aktiv</p>
+        </div>
+        <div class="voice-header-actions">
+          <button
+            type="button"
+            id="voice-tts-btn"
+            class="icon-close-btn"
+            aria-pressed="false"
+            title="Sprachausgabe umschalten"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+            </svg>
+          </button>
+          <button type="button" class="icon-close-btn" id="voice-close-btn" aria-label="Schließen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <form id="voice-form" class="voice-form" novalidate>
+        <div class="voice-input-row">
+          <button
+            type="button"
+            id="voice-mic-btn"
+            class="voice-mic-btn"
+            aria-label="Zuhören starten"
+            title="Spracheingabe starten"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="2" width="6" height="12" rx="3"/>
+              <path d="M5 10a7 7 0 0 0 14 0"/>
+              <path d="M12 17v4"/>
+            </svg>
+          </button>
+          <input
+            type="text"
+            id="voice-input"
+            class="text-input voice-text-input"
+            placeholder="z. B. „Schalte die Lichter im Keller aus“"
+            autocomplete="off"
+          >
+          <button type="submit" id="voice-send-btn" class="primary-btn voice-send-btn">
+            Los
+          </button>
+        </div>
+        <p class="voice-http-hint hidden" id="voice-http-hint">
+          Tipp: Bei direktem HTTP-Zugriff nutze einfach das Mikrofon deiner Handy-Tastatur oder die Schnellbefehle.
+        </p>
+      </form>
+
+      <div class="voice-chips" id="voice-chips"></div>
+
+      <div class="voice-result hidden" id="voice-result" aria-live="polite">
+        <div class="voice-result-head">
+          <span class="voice-source-tag" id="voice-source-tag">Offline</span>
+        </div>
+        <p class="voice-result-text" id="voice-result-text"></p>
+        <div class="voice-result-actions hidden" id="voice-result-actions">
+          <button type="button" id="voice-confirm-btn" class="primary-btn hidden">
+            Ja, ausführen
+          </button>
+          <button type="button" id="voice-undo-btn" class="secondary-btn hidden">
+            Rückgängig
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Safety Confirmation Modal -->
+  <div class="modal-backdrop hidden" id="confirm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="modal-sheet confirm-sheet">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <div>
+          <h2 id="confirm-modal-title">Schaltschutz bestätigen</h2>
+          <p class="modal-subtitle" id="confirm-modal-subtitle">Geschütztes Gerät</p>
+        </div>
+        <button type="button" class="icon-close-btn" id="confirm-close-btn" aria-label="Schließen">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <p class="confirm-message" id="confirm-modal-message"></p>
+      <div class="modal-footer confirm-footer">
+        <button type="button" id="confirm-cancel-btn" class="secondary-btn">Abbrechen</button>
+        <button type="button" id="confirm-ok-btn" class="primary-btn">Schalten</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Device Edit Modal (Bottom Sheet on Mobile, Centered Dialog on Desktop) -->
   <div class="modal-backdrop hidden" id="edit-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal-sheet" id="edit-modal">
@@ -223,6 +363,15 @@
             <input type="checkbox" id="edit-visible">
             <span class="switch-slider"></span>
           </label>
+        </div>
+
+        <div class="form-group" id="edit-safety-group">
+          <label>Schaltschutz (gegen versehentliches Ausschalten)</label>
+          <div class="safety-segmented" id="edit-safety-segmented" role="radiogroup" aria-label="Schaltschutz">
+            <button type="button" class="safety-opt active" data-safety="normal">Normal</button>
+            <button type="button" class="safety-opt" data-safety="confirm">Bestätigen</button>
+            <button type="button" class="safety-opt" data-safety="readonly">Nur Messen</button>
+          </div>
         </div>
 
         <div class="device-meta-card" id="edit-meta-card"></div>

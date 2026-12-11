@@ -14,6 +14,12 @@ configuration:
   shelly_cloud_key:
     name: "Shelly Cloud Auth Key (optional)"
     description: "Personal Authorization Cloud Key from the Shelly app (User Settings → Authorization Cloud Key)."
+  gemini_api_key:
+    name: "Google Gemini API Key (optional for AI voice fallback)"
+    description: "Optional AI fallback for complex natural-language voice commands. Offline voice commands work without an API key."
+  gemini_model:
+    name: "Gemini Model ID (optional)"
+    description: "Model used for optional AI voice fallback (default: gemini-2.5-flash)."
   log_level:
     name: "Log Level"
     description: "Verbosity of the system logs (debug, info, warning, error)."

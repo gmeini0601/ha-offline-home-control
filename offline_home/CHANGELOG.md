@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.0
+
+- **Schaltschutz pro Gerät (`safety_mode`):**
+  - Drei Modi pro schaltbarem Gerät: `normal`, `confirm` (Sicherheitsabfrage vor dem Schalten) und `readonly` (Nur Messen — schützt kritische Verbraucher wie Gefrierschrank, Server oder 3D-Drucker auch vor Sprachbefehlen und Raum-Aus, inklusive HTTP-403-Absicherung im Backend)
+- **Fronius Live-Energie-Leiste (100 % lokal):**
+  - Zeigt PV-Erzeugung, Hausverbrauch, Einspeisung/Netzbezug und ggf. Batterie-SoC live über `GetPowerFlowRealtimeData.fcgi`, `GET /api/energy` und WebSocket (`energy_update`)
+- **Verriegelter Familien-Modus, Aktiv-Filter & Raum-Aus:**
+  - `?family=1&lock=1` blendet den Umschalter „Familien-Ansicht“ dauerhaft aus (ideal für Wand-Tablets & Kinder-Handys; entsperrbar via `?family=0&lock=0`)
+  - Klickbarer **„X aktiv“**-Schnellfilter zeigt sofort nur eingeschaltete Geräte
+  - Neuer Button **„Raum ausschalten“** (`POST /api/rooms/turn-off`) schaltet alle aktiven, ungeschützten Geräte im gewählten Raum mit einem Tipp aus
+- **KI-Sprach- & Befehlssteuerung (🎤-Button):**
+  - 2-stufiger Hybrid (`POST /api/voice/command` & `POST /api/voice/undo`): 100 % lokaler deutscher Offline-Parser (z. B. *„Schalte die Lichter im Keller aus“*, *„Was ist an?“*, *„PV-Status“*, Ausnahmen *„außer …“*, **Rückgängig**-Button) plus optionaler **Gemini-Flash-KI-Fallback** (`gemini_api_key` in den Add-on-Optionen)
+  - Live-Spracherkennung via Web Speech API (`de-DE`) unter HTTPS, komfortable Befehlszeile + Tastatur-Mikrofon-Hinweis unter HTTP sowie optionale Sprachausgabe
+
 ## 1.0.6
 
 - **Serverseitige Favoriten-Ansicht (`favorite`):**

@@ -14,6 +14,12 @@ configuration:
   shelly_cloud_key:
     name: "Shelly Cloud Auth-Key (optional)"
     description: "Persönlicher Authorization Cloud Key aus der Shelly App (Benutzereinstellungen → Authorization Cloud Key)."
+  gemini_api_key:
+    name: "Google Gemini API-Key (optional für freie KI-Sprachbefehle)"
+    description: "Optionaler KI-Fallback für komplexe Sprachbefehle. Ohne Key funktioniert der lokale Offline-Sprachparser trotzdem vollständig ohne Internet."
+  gemini_model:
+    name: "Gemini Modell-ID (optional)"
+    description: "Modell für den KI-Sprach-Fallback (Standard: gemini-2.5-flash)."
   log_level:
     name: "Log-Level"
     description: "Detailgrad der Systemprotokolle (debug, info, warning, error)."

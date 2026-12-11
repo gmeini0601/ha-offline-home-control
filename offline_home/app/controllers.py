@@ -12,9 +12,59 @@ import websockets
 from fastapi import WebSocket
 
 from .ha_client import HomeAssistantClient
-from .storage import Device, DeviceStore
+from .storage import Device, DeviceStore, utc_now_iso
 
 logger = logging.getLogger(__name__)
+
+
+def extract_fronius_energy(
+    payload: dict[str, Any], *, source_ip: str = "", source_name: str = ""
+) -> dict[str, Any] | None:
+    """Extract local Fronius energy telemetry (PV, load, grid, battery, SOC) from GetPowerFlowRealtimeData."""
+    data_block = payload.get("Body", {}).get("Data")
+    if not isinstance(data_block, dict):
+        return None
+    site = data_block.get("Site")
+    if not isinstance(site, dict):
+        return None
+
+    def _opt_float(val: Any) -> float | None:
+        if val is None:
+            return None
+        try:
+            return round(float(val), 1)
+        except (TypeError, ValueError):
+            return None
+
+    pv_w = _opt_float(site.get("P_PV"))
+    raw_load = _opt_float(site.get("P_Load"))
+    load_w = round(abs(raw_load), 1) if raw_load is not None else None
+    grid_w = _opt_float(site.get("P_Grid"))
+    battery_w = _opt_float(site.get("P_Akku"))
+
+    battery_soc: float | None = None
+    inverters = data_block.get("Inverters")
+    if isinstance(inverters, dict):
+        for inv in inverters.values():
+            if isinstance(inv, dict) and inv.get("SOC") is not None:
+                soc_val = _opt_float(inv.get("SOC"))
+                if soc_val is not None:
+                    battery_soc = round(soc_val, 0)
+                    break
+
+    if pv_w is None and load_w is None and grid_w is None and battery_soc is None:
+        return None
+
+    return {
+        "pv_w": max(0.0, pv_w) if pv_w is not None else 0.0,
+        "load_w": load_w,
+        "grid_w": grid_w,  # > 0 Netzbezug (Import), < 0 Einspeisung (Export)
+        "battery_w": battery_w,  # < 0 Laden, > 0 Entladen
+        "battery_soc": battery_soc,
+        "source_ip": source_ip,
+        "source_name": source_name,
+        "updated_at": utc_now_iso(),
+    }
 
 
 def extract_shelly_gen2_telemetry(
@@ -345,6 +395,7 @@ class DeviceControllerManager:
         self._gen1_task: asyncio.Task[None] | None = None
         self._fronius_task: asyncio.Task[None] | None = None
         self._running = False
+        self.latest_energy: dict[str, Any] | None = None
 
     async def start(self) -> None:
         self._running = True
@@ -498,16 +549,30 @@ class DeviceControllerManager:
                 if resp.status != 200:
                     return
                 data = await resp.json(content_type=None)
-                p_pv = (
-                    data.get("Body", {})
-                    .get("Data", {})
-                    .get("Site", {})
-                    .get("P_PV")
+                if not isinstance(data, dict):
+                    return
+
+                energy = extract_fronius_energy(
+                    data, source_ip=device.ip, source_name=device.name
                 )
-                if p_pv is not None:
+                if energy is not None:
+                    prev = self.latest_energy
+                    energy_changed = (
+                        prev is None
+                        or prev.get("pv_w") != energy.get("pv_w")
+                        or prev.get("load_w") != energy.get("load_w")
+                        or prev.get("grid_w") != energy.get("grid_w")
+                        or prev.get("battery_soc") != energy.get("battery_soc")
+                    )
+                    self.latest_energy = energy
+                    if energy_changed:
+                        await self.ws_bridge.broadcast(
+                            {"type": "energy_update", "energy": energy}
+                        )
+
                     updated, changed = await self.store.update_runtime_state(
                         device.id,
-                        power_w=round(float(p_pv), 1),
+                        power_w=energy["pv_w"],
                         online=True,
                         persist=True,
                     )
@@ -525,6 +590,10 @@ class DeviceControllerManager:
         self, device: Device, *, on: bool | None = None
     ) -> Device:
         """Switch a Shelly Gen2/3/4, Shelly Gen1, or ha_entity device locally."""
+        if device.safety_mode == "readonly":
+            raise PermissionError(
+                f"Gerät '{device.name}' ist im Nur-Messen-Modus (Schaltschutz)."
+            )
         if device.type == "shelly_gen2":
             return await self._toggle_shelly_gen2(device, on=on)
         if device.type == "shelly_gen1":

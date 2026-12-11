@@ -1,5 +1,5 @@
 name: "Offline Home Control"
-version: "1.0.6"
+version: "1.1.0"
 slug: "offline_home"
 description: "Lokale Offline-Steuerung und Netzwerk-Scanner für Smart-Home-Geräte (Shelly Gen1/2/3/4, Fronius & lokale Web-UIs) im Google-Home-Kachel-Design."
 arch:
@@ -26,6 +26,8 @@ options:
   gen1_poll_interval: 3
   shelly_cloud_server: ""
   shelly_cloud_key: ""
+  gemini_api_key: ""
+  gemini_model: "gemini-2.5-flash"
   log_level: "info"
 schema:
   subnet: str
@@ -33,4 +35,6 @@ schema:
   gen1_poll_interval: "int(1,60)"
   shelly_cloud_server: "str?"
   shelly_cloud_key: "password?"
+  gemini_api_key: "password?"
+  gemini_model: "str?"
   log_level: "list(debug|info|warning|error)"
