@@ -605,17 +605,29 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         devices = await runtime.store.list_devices()
         energy = runtime.controllers.latest_energy
 
-        plan = parse_voice_command_offline(text, devices, energy=energy)
-        if plan.intent == "unknown" and runtime.settings.gemini_api_key:
+        plan = None
+        if runtime.settings.gemini_api_key:
             ai_plan = await parse_voice_command_gemini(
                 text,
                 devices,
                 api_key=runtime.settings.gemini_api_key,
                 model=runtime.settings.gemini_model,
                 energy=energy,
+                timeout=6.0,
             )
             if ai_plan is not None and ai_plan.intent != "unknown":
                 plan = ai_plan
+
+        if plan is None:
+            plan = parse_voice_command_offline(text, devices, energy=energy)
+
+        logger.info(
+            "Sprachbefehl „%s“ -> source=%s, intent=%s, actions=%d",
+            text,
+            plan.source,
+            plan.intent,
+            len(plan.actions),
+        )
 
         if plan.intent == "query":
             return {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.1
+
+- **Großes KI- & Sprachsteuerungs-Upgrade (Gemini Flash 2.5 + Offline-Parser):**
+  - **Automatischer Gemini-Modell-Fallback:** Falls ein ungültiges oder veraltetes `gemini_model` konfiguriert ist, weicht das Add-on automatisch auf `gemini-2.5-flash` aus statt stumm abzubrechen.
+  - **Gemini KI zuerst (mit Offline-Fallback):** Wenn ein Gemini API-Key hinterlegt ist, interpretiert Gemini Flash 2.5 natürliche deutsche Sätze, Umgangssprache, Sensor- & Temperaturfragen (*„Wie kalt ist es draußen?“*, *„Wie warm ist es in der Garage?“*) sowie **alle Zusatzfunktionen** (Farben, Helligkeit, Timer, Heizung/TRV, Warmwasser-Boost, Wallbox-Modi/Ladestrom, Bluetti, Gast-WLAN). Bei fehlendem Internet übernimmt nahtlos der Offline-Parser.
+  - **Präzisere Erkennung im Offline-Parser:** Unterscheidet jetzt sauber Nummern und Schreibweisen (`Garagentor 1` vs. `Garagentor2`, `Wattpilot 1` vs. `2`, `Licht 1` vs. `2`), versteht *„öffne / aufmachen / schließe / zumachen“* und beantwortet Temperatur- & Luftfeuchte-Fragen auch 100 % offline.
+
 ## 1.8.0
 
 - **Eigene, native Android-App (`OfflineHome.apk` – komplett ohne Chrome-Symbol & ohne Browser-Leiste!):**

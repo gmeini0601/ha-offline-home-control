@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.1
+
+- **KI- & Sprachsteuerungs-Upgrade:** Gemini Flash 2.5 wird bei hinterlegtem API-Key bevorzugt (inkl. automatischem Modell-Fallback bei Tippfehlern/404, Sensor-/Temperaturfragen & aller Zusatzfunktionen wie Heizung, Warmwasser, Wallbox, Farben & Timer); der Offline-Parser erkennt jetzt auch Nummern (`Garagentor 1` vs. `Garagentor2`), *öffnen/schließen* sowie Temperaturfragen.
+
 ## 1.8.0
 
 - **Native Android-App (`OfflineHome.apk`) direkt im Add-on integriert:** Vollbild-App mit eigenem Icon (ohne Chrome-Symbol & ohne Adressleiste), Hell-/Dunkel-Statusleiste, nativer Android-Spracherkennung auch über lokales HTTP, WG-Tunnel-Auswahl als eigene App sowie 1-Klick-Download im Hamburger-Menü (`/download/OfflineHome.apk`).

@@ -2740,3 +2740,128 @@ def test_android_apk_download_endpoint(tmp_path: Path) -> None:
         assert len(apk_resp.content) > 50_000
 
 
+@pytest.mark.asyncio
+async def test_voice_digit_matching_temp_queries_and_gemini_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.voice import parse_voice_command_gemini, parse_voice_command_offline
+
+    devs = [
+        Device(id="g1", ip="192.168.178.123", type="shelly_gen2", name="Garagentor 1", room="Garage", safety_mode="confirm"),
+        Device(
+            id="g2",
+            ip="192.168.178.75",
+            type="shelly_gen2",
+            name="Garagentor2",
+            room="Garage",
+            safety_mode="confirm",
+            extra={"sensor_temp_c": 7.8, "sensor_humidity_pct": 63.4},
+        ),
+        Device(
+            id="vitocal",
+            type="ha_climate",
+            name="E3 Vitocal 16 Heizung",
+            room="Heizungskeller",
+            capabilities=["climate", "water_heater", "water_heater_boost"],
+            extra={"outdoor_temp": 2.3, "ww_current_temp": 49.0, "ww_target_temp": 50.0},
+        ),
+    ]
+
+    # 1) "Mach Garagentor 2 auf" must match ONLY Garagentor2 (never Garagentor 1!)
+    p_g2 = parse_voice_command_offline("Mach Garagentor 2 auf", devs)
+    assert p_g2.intent == "switch"
+    assert [a.device_id for a in p_g2.actions] == ["g2"]
+    assert p_g2.actions[0].on is True
+    assert p_g2.require_confirm is True
+
+    # 2) Offline temperature queries
+    p_out = parse_voice_command_offline("Wie kalt ist es draußen?", devs)
+    assert p_out.intent == "query"
+    assert "2,3 °C" in p_out.reply
+
+    p_gar = parse_voice_command_offline("Wie warm ist es in der Garage?", devs)
+    assert p_gar.intent == "query"
+    assert "7,8 °C" in p_gar.reply
+    assert "63 %" in p_gar.reply
+
+    # 3) Invalid model ("gemini-4-hydrogen") automatically falls back to "gemini-2.5-flash" and supports rich controls
+    called_urls: list[str] = []
+
+    class _FakeResp:
+        def __init__(self, status: int, body: dict | str) -> None:
+            self.status = status
+            self._body = body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def text(self) -> str:
+            return self._body if isinstance(self._body, str) else json.dumps(self._body)
+
+        async def json(self, content_type=None):
+            return self._body
+
+    class _FakeSession:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def post(self, url: str, **kwargs):
+            called_urls.append(url)
+            if "gemini-4-hydrogen" in url:
+                return _FakeResp(404, '{"error":{"message":"models/gemini-4-hydrogen is not found"}}')
+            return _FakeResp(
+                200,
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            {
+                                                "intent": "switch",
+                                                "reply": "Warmwasser Boost wird aktiviert.",
+                                                "actions": [
+                                                    {
+                                                        "id": "vitocal",
+                                                        "on": True,
+                                                        "control": {"action": "water_heater_boost"},
+                                                    }
+                                                ],
+                                            }
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+
+    monkeypatch.setattr("app.voice.aiohttp.ClientSession", _FakeSession)
+
+    plan = await parse_voice_command_gemini(
+        "Mach mal bitte das Warmwasser extra heiß",
+        devs,
+        api_key="dummy-key",
+        model="gemini-4-hydrogen",
+    )
+    assert plan is not None
+    assert plan.source == "gemini"
+    assert plan.intent == "switch"
+    assert len(plan.actions) == 1
+    assert plan.actions[0].device_id == "vitocal"
+    assert plan.actions[0].control == {"action": "water_heater_boost"}
+    assert len(called_urls) == 2
+    assert "gemini-4-hydrogen" in called_urls[0]
+    assert "gemini-2.5-flash" in called_urls[1]
+
+
+

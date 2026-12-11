@@ -20,11 +20,15 @@ VoiceIntent = Literal["switch", "query", "unknown"]
 SwitchAction = Literal["on", "off", "toggle"]
 
 _OFF_RE = re.compile(
-    r"\b(aus|ausschalten|ausmachen|abschalten|abstellen|deaktivieren|stopp|stoppen|beenden|dunkel|schalte\w*\s+.*\s+aus|mach\w*\s+.*\s+aus)\b",
+    r"\b(aus|ausschalten|ausmachen|abschalten|abstellen|deaktivieren|stopp|stoppen|beenden|dunkel|"
+    r"schlie(?:ß|ss)e\w*|zumachen|runter|runterfahren|"
+    r"schalte\w*\s+.*\s+aus|mach\w*\s+.*\s+(?:aus|zu))\b",
     re.IGNORECASE,
 )
 _ON_RE = re.compile(
-    r"\b(an|ein|einschalten|anmachen|anschalten|aktivieren|starten|hell|schalte\w*\s+.*\s+an|schalte\w*\s+.*\s+ein|mach\w*\s+.*\s+an)\b",
+    r"\b(an|ein|einschalten|anmachen|anschalten|aktivieren|starten|hell|"
+    r"(?:ö|oe)ffne\w*|aufmachen|hoch|hochfahren|"
+    r"schalte\w*\s+.*\s+(?:an|ein)|mach\w*\s+.*\s+(?:an|auf))\b",
     re.IGNORECASE,
 )
 _TOGGLE_RE = re.compile(r"\b(umschalten|toggle|wechseln|umlegen)\b", re.IGNORECASE)
@@ -39,6 +43,10 @@ _DEVICE_LIGHT_HINT_RE = re.compile(
 )
 _ENERGY_QUERY_RE = re.compile(
     r"\b(pv|solar|fronius|photovoltaik|einspeisung|netzbezug|akku|batterie|stromerzeugung|erzeugt|produziert|wattpilot|energie)\b",
+    re.IGNORECASE,
+)
+_TEMP_QUERY_RE = re.compile(
+    r"\b(wie\s+(?:warm|kalt)|temperatur|au(?:ß|ss)entemperatur|luftfeucht\w*|feuchtigkeit|grad\s+(?:ist|sind|hat|haben))\b",
     re.IGNORECASE,
 )
 _STATUS_QUERY_RE = re.compile(
@@ -249,31 +257,43 @@ def _match_rooms(query_norm: str, query_tokens: set[str], devices: list[Device])
     return []
 
 
+def _extract_digits(norm_text: str) -> set[str]:
+    return set(re.findall(r"\d+", norm_text))
+
+
 def _match_devices_by_name(
     query_norm: str,
     query_tokens: set[str],
     candidates: list[Device],
 ) -> list[Device]:
-    """Match specific devices by exact substring, token overlap, or fuzzy similarity."""
-    if not query_tokens:
+    """Match specific devices by exact/compact substring, digit-aware token overlap, or fuzzy similarity."""
+    if not query_tokens and not query_norm:
         return []
 
+    query_compact = query_norm.replace(" ", "")
+    query_digits = _extract_digits(query_norm)
     scored: list[tuple[float, Device]] = []
+
     for dev in candidates:
         d_norm = _normalize(dev.name)
         if not d_norm:
             continue
-        d_tokens = [t for t in d_norm.split() if len(t) >= 3]
+        d_compact = d_norm.replace(" ", "")
+        d_digits = _extract_digits(d_norm)
+        d_tokens = [t for t in d_norm.split() if len(t) >= 3 or t.isdigit()]
         score = 0.0
 
-        if d_norm in query_norm:
+        if d_norm in query_norm or (len(d_compact) >= 4 and d_compact in query_compact):
             score = 1.0
         else:
             matched_tokens = 0
             for qt in query_tokens:
-                if len(qt) < 3:
+                if len(qt) < 3 and not qt.isdigit():
                     continue
-                if qt in d_norm:
+                if qt.isdigit():
+                    if qt in d_digits:
+                        matched_tokens += 1
+                elif qt in d_norm or qt in d_compact:
                     matched_tokens += 1
                 elif d_tokens and difflib.get_close_matches(qt, d_tokens, n=1, cutoff=0.82):
                     matched_tokens += 1
@@ -281,6 +301,10 @@ def _match_devices_by_name(
                 score = matched_tokens / max(len(d_tokens), 1)
                 if matched_tokens == len(query_tokens):
                     score = max(score, 0.85)
+
+        # Avoid confusing "Garagentor 2" with "Garagentor 1" when numbers explicitly differ
+        if score > 0 and query_digits and d_digits and not (query_digits & d_digits):
+            score *= 0.45
 
         if score >= 0.5:
             scored.append((score, dev))
@@ -290,6 +314,67 @@ def _match_devices_by_name(
     scored.sort(key=lambda pair: pair[0], reverse=True)
     top_score = scored[0][0]
     return [dev for sc, dev in scored if sc >= top_score - 0.15]
+
+
+def _answer_temperature_query(text: str, devices: list[Device]) -> VoicePlan:
+    norm = _normalize(text)
+    parts: list[str] = []
+
+    wants_outdoor = any(k in norm for k in ("draussen", "aussen", "draussen", "wetter"))
+    wants_ww = "warmwasser" in norm
+    tokens = {t for t in norm.split() if t not in _STOPWORDS and len(t) >= 3}
+
+    if wants_outdoor:
+        for d in devices:
+            if d.visible and isinstance(d.extra.get("outdoor_temp"), (int, float)):
+                val = f"{float(d.extra['outdoor_temp']):.1f}".replace(".", ",")
+                parts.append(f"Außentemperatur: {val} °C")
+                break
+
+    if wants_ww:
+        for d in devices:
+            if d.visible and isinstance(d.extra.get("ww_current_temp"), (int, float)):
+                val = f"{float(d.extra['ww_current_temp']):.0f}"
+                tgt = d.extra.get("ww_target_temp")
+                suffix = f" (Ziel {float(tgt):.0f} °C)" if isinstance(tgt, (int, float)) else ""
+                parts.append(f"Warmwasser: {val} °C{suffix}")
+                break
+
+    # Room / device specific temperature & humidity sensors
+    if not parts:
+        matched_rooms = _match_rooms(norm, tokens, devices)
+        room_set = set(matched_rooms)
+        for d in devices:
+            if not d.visible:
+                continue
+            if room_set and d.room.strip() not in room_set:
+                continue
+            ex = d.extra or {}
+            if isinstance(ex.get("sensor_temp_c"), (int, float)):
+                t_val = f"{float(ex['sensor_temp_c']):.1f}".replace(".", ",")
+                hum = ex.get("sensor_humidity_pct")
+                h_str = f" · {float(hum):.0f} % Luftfeuchte" if isinstance(hum, (int, float)) else ""
+                label = d.room or d.name
+                parts.append(f"{label} ({d.name}): {t_val} °C{h_str}")
+            elif isinstance(ex.get("current_temp"), (int, float)):
+                t_val = f"{float(ex['current_temp']):.1f}".replace(".", ",")
+                label = d.room or d.name
+                parts.append(f"{label}: {t_val} °C")
+
+        if not parts and not room_set:
+            for d in devices:
+                if d.visible and isinstance((d.extra or {}).get("outdoor_temp"), (int, float)):
+                    val = f"{float(d.extra['outdoor_temp']):.1f}".replace(".", ",")
+                    parts.append(f"Außen: {val} °C")
+                    break
+
+    if parts:
+        return VoicePlan(intent="query", source="offline", reply=" · ".join(parts[:5]))
+    return VoicePlan(
+        intent="unknown",
+        source="offline",
+        reply="Keine passenden Temperaturdaten gefunden.",
+    )
 
 
 def _answer_energy_query(energy: dict[str, Any] | None, devices: list[Device]) -> VoicePlan:
@@ -503,11 +588,15 @@ def parse_voice_command_offline(
                     ],
                 )
 
-    # 1) Energy / PV queries
+    # 1) Temperature / humidity queries ("Wie kalt ist es draußen?", "Wie warm in der Garage?")
+    if _TEMP_QUERY_RE.search(raw) and _detect_action(raw) is None:
+        return _answer_temperature_query(raw, devices)
+
+    # 2) Energy / PV queries
     if _ENERGY_QUERY_RE.search(raw) and _detect_action(raw) is None:
         return _answer_energy_query(energy, devices)
 
-    # 2) Active / status queries
+    # 3) Active / status queries
     if _STATUS_QUERY_RE.search(raw) and _detect_action(raw) is None:
         return _answer_status_query(raw, devices)
 
@@ -554,11 +643,18 @@ def parse_voice_command_offline(
         exclusion_text = excl_match.group(1).strip()
         main_text = raw[: excl_match.start()].strip()
 
-    main_norm = _normalize(main_text)
-    extra_skip = set(_COLOR_PRESETS_DE.keys()) | {"prozent", "minuten", "minute", "min", "stunden", "stunde", "std", "sekunden", "sek", "fuer", "auf", "dimmen", "stellen", "farbe"}
+    # Strip consumed numeric modifiers (brightness/timer) before extracting device-name tokens
+    cleaned_for_tokens = _BRIGHTNESS_RE.sub(" ", main_text)
+    cleaned_for_tokens = _TIMER_RE.sub(" ", cleaned_for_tokens)
+    main_norm = _normalize(cleaned_for_tokens)
+    extra_skip = set(_COLOR_PRESETS_DE.keys()) | {
+        "prozent", "minuten", "minute", "min", "stunden", "stunde", "std",
+        "sekunden", "sek", "fuer", "auf", "zu", "dimmen", "stellen", "farbe",
+        "oeffne", "oeffnen", "schliesse", "schliessen", "aufmachen", "zumachen",
+    }
     meaningful_tokens = {
         t for t in main_norm.split()
-        if t not in _STOPWORDS and t not in extra_skip and not t.isdigit() and len(t) >= 2
+        if t not in _STOPWORDS and t not in extra_skip and (len(t) >= 2 or t.isdigit())
     }
     wants_lights_only = bool(_LIGHT_QUERY_RE.search(main_text))
 
@@ -704,6 +800,124 @@ def parse_voice_command_offline(
     )
 
 
+_GEMINI_FALLBACK_MODELS: tuple[str, ...] = ("gemini-2.5-flash", "gemini-2.0-flash")
+
+_GEMINI_ALLOWED_CONTROL_ACTIONS: frozenset[str] = frozenset(
+    {
+        "set_brightness",
+        "set_rgb",
+        "set_color_temp",
+        "set_white",
+        "set_timer",
+        "wallbox_start",
+        "wallbox_stop",
+        "wallbox_mode",
+        "wallbox_current",
+        "wallbox_phases",
+        "wallbox_boost",
+        "climate_temperature",
+        "climate_mode",
+        "water_heater_temperature",
+        "water_heater_boost",
+        "powerstation_ac",
+        "powerstation_dc",
+        "router_guest_wifi",
+    }
+)
+
+_GEMINI_EXTRA_KEYS: tuple[str, ...] = (
+    "sensor_temp_c",
+    "sensor_humidity_pct",
+    "outdoor_temp",
+    "current_temp",
+    "target_temp",
+    "ww_current_temp",
+    "ww_target_temp",
+    "brightness",
+    "soc_pct",
+    "ac_on",
+    "dc_on",
+    "mode",
+    "car_state",
+    "guest_wifi_on",
+    "battery_soc",
+)
+
+
+def _is_controllable_for_ai(dev: Device) -> bool:
+    return (
+        _is_switchable(dev)
+        or dev.type in ("ha_wallbox", "ha_climate", "ha_powerstation")
+        or "router_guest_wifi" in (dev.capabilities or [])
+    )
+
+
+async def _gemini_generate_content(
+    payload: dict[str, Any],
+    *,
+    api_key: str,
+    model: str = "gemini-2.5-flash",
+    timeout: float = 8.0,
+    purpose: str = "Gemini",
+) -> dict[str, Any] | None:
+    """Call Gemini generateContent with automatic fallback if the configured model returns 400/404."""
+    clean_key = (api_key or "").strip()
+    if not clean_key:
+        return None
+
+    candidates: list[str] = []
+    primary = (model or "").strip()
+    if primary:
+        candidates.append(primary)
+    for fb in _GEMINI_FALLBACK_MODELS:
+        if fb not in candidates:
+            candidates.append(fb)
+
+    try:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=timeout)
+        ) as session:
+            for idx, mdl in enumerate(candidates):
+                url = (
+                    f"https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{mdl}:generateContent"
+                )
+                async with session.post(
+                    url,
+                    json=payload,
+                    headers={
+                        "x-goog-api-key": clean_key,
+                        "Content-Type": "application/json",
+                    },
+                ) as resp:
+                    if resp.status < 400:
+                        if idx > 0:
+                            logger.info(
+                                "%s erfolgreich über Fallback-Modell '%s' (statt '%s').",
+                                purpose,
+                                mdl,
+                                primary,
+                            )
+                        return await resp.json(content_type=None)
+
+                    body = (await resp.text())[:180].replace("\n", " ")
+                    logger.warning(
+                        "%s HTTP %d (Modell '%s'): %s",
+                        purpose,
+                        resp.status,
+                        mdl,
+                        body,
+                    )
+                    # Only retry with fallback model on model-not-found / bad-model errors
+                    if resp.status in (400, 404) and idx + 1 < len(candidates):
+                        continue
+                    return None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("%s nicht erreichbar: %s", purpose, exc)
+        return None
+    return None
+
+
 async def parse_voice_command_gemini(
     text: str,
     devices: list[Device],
@@ -713,47 +927,66 @@ async def parse_voice_command_gemini(
     energy: dict[str, Any] | None = None,
     timeout: float = 8.0,
 ) -> VoicePlan | None:
-    """Optional Gemini Flash AI fallback for complex natural-language German commands."""
+    """Gemini Flash AI engine for natural German smart-home commands, sensors & rich controls."""
     clean_key = (api_key or "").strip()
     if not clean_key:
         return None
 
-    device_catalog = [
-        {
+    device_catalog = []
+    for d in devices:
+        if not d.visible:
+            continue
+        item: dict[str, Any] = {
             "id": d.id,
             "name": d.name,
             "room": d.room,
             "type": d.type,
+            "online": d.online,
             "is_on": d.is_on,
             "power_w": d.power_w,
             "favorite": d.favorite,
             "safety_mode": d.safety_mode,
         }
-        for d in devices
-        if d.visible
-    ]
+        if d.capabilities:
+            item["capabilities"] = d.capabilities
+        if d.extra:
+            compact_extra = {
+                k: d.extra[k]
+                for k in _GEMINI_EXTRA_KEYS
+                if k in d.extra and d.extra[k] is not None
+            }
+            if compact_extra:
+                item["sensors"] = compact_extra
+        device_catalog.append(item)
+
     by_id = {d.id: d for d in devices if d.visible}
 
     prompt = (
-        "Du bist der Sprachassistent von 'Offline Home Control'. "
-        "Interpretiere den deutschen Nutzerbefehl anhand der folgenden Geräteliste "
-        "und antworte AUSSCHLIESSLICH als JSON-Objekt mit genau diesem Schema:\n"
-        '{"intent": "switch"|"query"|"unknown", "reply": "Kurze deutsche Antwort", '
-        '"actions": [{"id": "device_id", "on": true|false|null}]}\n'
+        "Du bist der intelligente deutsche Sprachassistent von 'Offline Home Control'. "
+        "Verstehe auch umgangssprachliche oder leicht fehlerhaft erkannte deutsche Sprachbefehle "
+        "(z. B. 'Garagentor 2' == 'Garagentor2', 'Mach Licht an', 'Öffne Tor', 'Wie kalt ist es draußen?').\n"
+        "Antworte AUSSCHLIESSLICH als JSON-Objekt mit genau diesem Schema:\n"
+        '{"intent": "switch"|"query"|"unknown", "reply": "Kurze freundliche deutsche Antwort", '
+        '"actions": [{"id": "device_id", "on": true|false|null, "control": {...}|null}]}\n\n'
+        "Erlaubte optionale 'control'-Objekte (nur wenn eine Sonderfunktion gewünscht ist, sonst weglassen/null):\n"
+        '- Licht: {"action":"set_brightness","brightness":1..100}, {"action":"set_rgb","rgb":[R,G,B],"brightness":1..100}, {"action":"set_color_temp","color_temp":2700..6500}\n'
+        '- Timer: {"action":"set_timer","timer_seconds":60..43200}\n'
+        '- Heizung/TRV: {"action":"climate_temperature","temperature":5..30}\n'
+        '- Warmwasser: {"action":"water_heater_temperature","ww_temperature":30..60} oder {"action":"water_heater_boost"}\n'
+        '- Wallbox: {"action":"wallbox_start"}, {"action":"wallbox_stop"}, {"action":"wallbox_mode","mode":"Standard"|"Eco"|"Next Trip"}, {"action":"wallbox_current","current_a":6..16}\n'
+        '- Powerstation: {"action":"powerstation_ac","on":true|false}, {"action":"powerstation_dc","on":true|false}\n'
+        '- FRITZ!Box: {"action":"router_guest_wifi","on":true|false}\n\n'
         "Regeln:\n"
-        "- Schalte NUR Geräte vom Typ shelly_gen1, shelly_gen2, govee_lan oder ha_entity.\n"
-        "- Schalte NIEMALS Geräte mit safety_mode='readonly'.\n"
-        "- Wenn der Nutzer nach Status/PV fragt, nutze intent='query' und antworte knapp auf Deutsch.\n"
-        "- Wenn kein Gerät passt, nutze intent='unknown'.\n\n"
+        "- Achte genau auf Nummern (Garagentor 1 vs. Garagentor2, Wattpilot 1 vs. 2, Licht 1 vs. 2)!\n"
+        "- Schalte NIEMALS Geräte mit safety_mode='readonly' (erkläre das freundlich in 'reply').\n"
+        "- Bei Fragen zu Temperaturen (outdoor_temp, sensor_temp_c, current_temp, ww_current_temp), Luftfeuchte, PV/Akku oder Gerätestatus nutze intent='query' und antworte knapp auf Deutsch mit den konkreten Werten.\n"
+        "- Bei 'öffne' / 'aufmachen' für Tor/Tür nutze on=true.\n"
+        "- Wenn wirklich kein Gerät passt, nutze intent='unknown'.\n\n"
         f"Energie-Daten: {json.dumps(energy or {}, ensure_ascii=False)}\n"
         f"Geräte: {json.dumps(device_catalog, ensure_ascii=False)}\n"
         f"Nutzerbefehl: {text}"
     )
 
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model.strip() or 'gemini-2.5-flash'}:generateContent"
-    )
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -762,30 +995,22 @@ async def parse_voice_command_gemini(
         },
     }
 
-    try:
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=timeout)
-        ) as session:
-            async with session.post(
-                url,
-                json=payload,
-                headers={
-                    "x-goog-api-key": clean_key,
-                    "Content-Type": "application/json",
-                },
-            ) as resp:
-                if resp.status >= 400:
-                    logger.warning("Gemini Sprach-Fallback HTTP %d", resp.status)
-                    return None
-                data = await resp.json(content_type=None)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("Gemini Sprach-Fallback nicht erreichbar (Offline?): %s", exc)
+    data = await _gemini_generate_content(
+        payload,
+        api_key=clean_key,
+        model=model,
+        timeout=timeout,
+        purpose="Gemini Sprach-KI",
+    )
+    if not data:
         return None
 
     try:
         raw_text = (
             data["candidates"][0]["content"]["parts"][0]["text"].strip()
         )
+        if raw_text.startswith("```"):
+            raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.IGNORECASE).strip()
         parsed = json.loads(raw_text)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Ungültige Gemini-Antwort: %s", exc)
@@ -812,13 +1037,24 @@ async def parse_voice_command_gemini(
             continue
         dev_id = str(item.get("id") or "")
         dev = by_id.get(dev_id)
-        if dev is None or not _is_switchable(dev):
+        if dev is None or not _is_controllable_for_ai(dev):
             continue
         if dev.safety_mode == "readonly":
             skipped_readonly.append(dev.name)
             continue
         if dev.safety_mode == "confirm":
             has_confirm = True
+
+        raw_ctrl = item.get("control")
+        clean_ctrl: dict[str, Any] | None = None
+        if isinstance(raw_ctrl, dict):
+            act_name = str(raw_ctrl.get("action") or "").strip()
+            if act_name in _GEMINI_ALLOWED_CONTROL_ACTIONS:
+                clean_ctrl = {k: v for k, v in raw_ctrl.items() if v is not None}
+
+        if clean_ctrl is None and not _is_switchable(dev):
+            continue
+
         raw_on = item.get("on")
         desired_on = raw_on if isinstance(raw_on, bool) else None
         actions.append(
@@ -828,6 +1064,7 @@ async def parse_voice_command_gemini(
                 room=dev.room,
                 on=desired_on,
                 safety_mode=dev.safety_mode,
+                control=clean_ctrl,
             )
         )
 
@@ -892,10 +1129,6 @@ async def transcribe_audio_with_gemini(
         f"Bekannte Geräte: {', '.join(names) or 'keine'}"
     )
 
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model.strip() or 'gemini-2.5-flash'}:generateContent"
-    )
     payload = {
         "contents": [
             {
@@ -915,29 +1148,14 @@ async def transcribe_audio_with_gemini(
         },
     }
 
-    try:
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=timeout)
-        ) as session:
-            async with session.post(
-                url,
-                json=payload,
-                headers={
-                    "x-goog-api-key": clean_key,
-                    "Content-Type": "application/json",
-                },
-            ) as resp:
-                if resp.status >= 400:
-                    body = await resp.text()
-                    logger.warning(
-                        "Gemini Audio-Transkription HTTP %d: %s",
-                        resp.status,
-                        body[:160],
-                    )
-                    return None
-                data = await resp.json(content_type=None)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Gemini Audio-Transkription fehlgeschlagen: %s", exc)
+    data = await _gemini_generate_content(
+        payload,
+        api_key=clean_key,
+        model=model,
+        timeout=timeout,
+        purpose="Gemini Audio-Transkription",
+    )
+    if not data:
         return None
 
     try:
@@ -952,3 +1170,4 @@ async def transcribe_audio_with_gemini(
     if not text or text.lower() in {"(stille)", "stille", "leer", "keine sprache", "-"}:
         return None
     return text
+
