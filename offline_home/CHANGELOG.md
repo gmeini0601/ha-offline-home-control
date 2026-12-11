@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.6
+
+- **Serverseitige Favoriten-Ansicht (`favorite`):**
+  - Dauerhafte Speicherung von `favorite: true/false` (Standard `false`) in `/data/devices.json`, Unterstützung für `PATCH` & `PUT /api/devices/{id}` sowie Live-Übertragung über `/ws` (`init`, `device_update`, `devices_sync`)
+  - Eigener Filter-Tab **„★ Favoriten“** ganz links vor „Alle“ inkl. Zähler, anklickbarem goldgelbem Stern-Icon (★/☆) auf jeder Kachel sowie Favoriten-Schalter im Bearbeiten-Dialog
+  - Optionales Anpinnen von Favoriten oben in der Ansicht **„Alle“** („★ Favoriten oben“) sowie übersichtliche Sortierung nach Raum/Name im Favoriten-Tab
+  - **Familien-Modus (`?family=1`):** „★ Favoriten“ wird automatisch als Standard-Tab vorausgewählt (sofern mindestens 1 Favorit existiert, sonst „Alle“); Stern-Umschalter auf Kacheln sind zum Schutz gegen versehentliches Verstellen ausgeblendet
+
 ## 1.0.5
 
 - **Shelly Cloud Rate-Limit-Schutz (1 Request/Sekunde):**

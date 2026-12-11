@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.6
+
+- Serverseitige Favoriten-Ansicht (`favorite` in `/data/devices.json`, `PATCH`/`PUT /api/devices/{id}`, WebSocket-Sync, Tab „★ Favoriten“, Kachel-Stern-Icon, Favoriten-Anpinnen in „Alle“ sowie automatische Favoriten-Vorauswahl im Familien-Modus).
+
 ## 1.0.5
 
 - Shelly Cloud Rate-Limit-Pacing (`1,5s` zwischen allen API-Aufrufen) und automatischer 2-Sekunden-Retry bei `"max_req": "Request limit reached!"`.

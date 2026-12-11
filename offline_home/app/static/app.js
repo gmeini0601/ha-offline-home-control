@@ -4,15 +4,18 @@
   "use strict";
 
   const FAMILY_STORAGE_KEY = "ohc_family_mode";
+  const PIN_FAVORITES_STORAGE_KEY = "ohc_pin_favorites";
 
   const state = {
     devices: [],
     rooms: [],
-    activeFilter: "all", // "all" | "new" | "hidden" | "room:<name>"
+    activeFilter: "all", // "favorites" | "all" | "new" | "hidden" | "room:<name>"
     scanning: false,
     resyncing: false,
     cloudImporting: false,
     familyMode: false,
+    pinFavorites: true,
+    userPickedFilter: false,
     wsConnected: false,
     busyIds: new Set(),
     editingDeviceId: null,
@@ -33,6 +36,7 @@
   const elFilterPills = document.getElementById("filter-pills");
   const elContextBar = document.getElementById("context-bar");
   const elContextSummary = document.getElementById("context-summary");
+  const elPinFavoritesBtn = document.getElementById("pin-favorites-btn");
   const elResyncNamesBtn = document.getElementById("resync-names-btn");
   const elResyncNamesLabel = document.getElementById("resync-names-label");
   const elShellyCloudBtn = document.getElementById("shelly-cloud-btn");
@@ -52,6 +56,7 @@
   const elEditName = document.getElementById("edit-name");
   const elEditRoom = document.getElementById("edit-room");
   const elRoomSuggestions = document.getElementById("room-suggestions");
+  const elEditFavorite = document.getElementById("edit-favorite");
   const elEditVisible = document.getElementById("edit-visible");
   const elEditMetaCard = document.getElementById("edit-meta-card");
   const elModalError = document.getElementById("modal-error");
@@ -210,26 +215,71 @@
     return Array.from(roomSet).sort((a, b) => a.localeCompare(b, "de"));
   }
 
+  function sortByRoomAndName(list) {
+    return list.slice().sort((a, b) => {
+      const roomCmp = (a.room || "zzz").localeCompare(b.room || "zzz", "de");
+      if (roomCmp !== 0) return roomCmp;
+      return (a.name || "").localeCompare(b.name || "", "de");
+    });
+  }
+
   function getFilteredDevices() {
+    if (state.activeFilter === "favorites") {
+      return sortByRoomAndName(
+        state.devices.filter((d) => d.visible && Boolean(d.favorite))
+      );
+    }
     if (state.activeFilter === "all") {
-      return state.devices.filter((d) => d.visible);
+      const visible = state.devices.filter((d) => d.visible);
+      if (!state.pinFavorites) {
+        return sortByRoomAndName(visible);
+      }
+      return visible.slice().sort((a, b) => {
+        const favDiff = Number(Boolean(b.favorite)) - Number(Boolean(a.favorite));
+        if (favDiff !== 0) return favDiff;
+        const roomCmp = (a.room || "zzz").localeCompare(b.room || "zzz", "de");
+        if (roomCmp !== 0) return roomCmp;
+        return (a.name || "").localeCompare(b.name || "", "de");
+      });
     }
     if (state.activeFilter === "new") {
-      return state.devices.filter((d) => d.is_new && d.visible);
+      return sortByRoomAndName(state.devices.filter((d) => d.is_new && d.visible));
     }
     if (state.activeFilter === "hidden") {
-      return state.devices.filter((d) => !d.visible);
+      return sortByRoomAndName(state.devices.filter((d) => !d.visible));
     }
     if (state.activeFilter.startsWith("room:")) {
       const roomName = state.activeFilter.slice(5);
-      return state.devices.filter(
-        (d) => d.visible && (d.room || "").trim() === roomName
+      return sortByRoomAndName(
+        state.devices.filter(
+          (d) => d.visible && (d.room || "").trim() === roomName
+        )
       );
     }
-    return state.devices.filter((d) => d.visible);
+    return sortByRoomAndName(state.devices.filter((d) => d.visible));
+  }
+
+  function applyDefaultFamilyTabIfNeeded() {
+    if (!state.familyMode || state.userPickedFilter) return;
+    const hasFavorites = state.devices.some((d) => d.visible && Boolean(d.favorite));
+    state.activeFilter = hasFavorites ? "favorites" : "all";
+  }
+
+  function initPreferences() {
+    try {
+      const savedPin = window.localStorage.getItem(PIN_FAVORITES_STORAGE_KEY);
+      if (savedPin === "0") {
+        state.pinFavorites = false;
+      } else {
+        state.pinFavorites = true;
+      }
+    } catch (_err) {
+      state.pinFavorites = true;
+    }
   }
 
   function initFamilyMode() {
+    initPreferences();
     const params = new URLSearchParams(window.location.search);
     const paramVal = params.get("family");
     if (paramVal === "1" || paramVal === "true") {
@@ -279,6 +329,10 @@
     } catch (_err) {
       // Ignore storage restrictions
     }
+    if (state.familyMode) {
+      state.userPickedFilter = false;
+      applyDefaultFamilyTabIfNeeded();
+    }
     applyFamilyModeUi();
     renderDevices();
     showToast(
@@ -287,14 +341,28 @@
     );
   }
 
+  function togglePinFavorites() {
+    state.pinFavorites = !state.pinFavorites;
+    try {
+      window.localStorage.setItem(
+        PIN_FAVORITES_STORAGE_KEY,
+        state.pinFavorites ? "1" : "0"
+      );
+    } catch (_err) {
+      // Ignore storage restrictions
+    }
+    renderDevices();
+  }
+
   function renderFilterPills() {
     const visibleCount = state.devices.filter((d) => d.visible).length;
+    const favCount = state.devices.filter((d) => d.visible && Boolean(d.favorite)).length;
     const newCount = state.devices.filter((d) => d.is_new && d.visible).length;
     const hiddenCount = state.devices.filter((d) => !d.visible).length;
     const rooms = computeRooms();
 
     if (state.familyMode && (state.activeFilter === "new" || state.activeFilter === "hidden")) {
-      state.activeFilter = "all";
+      state.activeFilter = favCount > 0 ? "favorites" : "all";
     }
 
     // If active room no longer exists, fall back to "all"
@@ -306,12 +374,19 @@
     }
 
     const pills = [
-      { id: "all", label: "Alle", count: visibleCount, highlight: false },
+      {
+        id: "favorites",
+        label: "★ Favoriten",
+        count: favCount,
+        highlight: false,
+        extraClass: "favorites-pill",
+      },
+      { id: "all", label: "Alle", count: visibleCount, highlight: false, extraClass: "" },
     ];
     if (!state.familyMode) {
       pills.push(
-        { id: "new", label: "Neu gefunden", count: newCount, highlight: newCount > 0 },
-        { id: "hidden", label: "Ausgeblendet", count: hiddenCount, highlight: false }
+        { id: "new", label: "Neu gefunden", count: newCount, highlight: newCount > 0, extraClass: "" },
+        { id: "hidden", label: "Ausgeblendet", count: hiddenCount, highlight: false, extraClass: "" }
       );
     }
     pills.push(
@@ -320,6 +395,7 @@
         label: room,
         count: state.devices.filter((d) => d.visible && (d.room || "").trim() === room).length,
         highlight: false,
+        extraClass: "",
       }))
     );
 
@@ -327,14 +403,14 @@
       .map((pill) => {
         const isActive = state.activeFilter === pill.id;
         const badgeHtml =
-          pill.count > 0 || pill.id === "all"
+          pill.count > 0 || pill.id === "all" || pill.id === "favorites"
             ? `<span class="pill-count ${pill.highlight ? "highlight" : ""}">${pill.count}</span>`
             : "";
         return `<button
           type="button"
           role="tab"
           aria-selected="${isActive}"
-          class="filter-pill ${isActive ? "active" : ""}"
+          class="filter-pill ${pill.extraClass} ${isActive ? "active" : ""}"
           data-filter="${escapeHtml(pill.id)}"
         >${escapeHtml(pill.label)}${badgeHtml}</button>`;
       })
@@ -360,7 +436,9 @@
 
   function renderContextBar(filteredDevices) {
     const newCount = state.devices.filter((d) => d.is_new && d.visible).length;
+    const favCount = state.devices.filter((d) => d.visible && Boolean(d.favorite)).length;
     const showMarkSeen = !state.familyMode && state.activeFilter === "new" && newCount > 0;
+    const showPinFavorites = state.activeFilter === "all" && favCount > 0;
     const hasAnyDevices = state.devices.length > 0;
 
     if (filteredDevices.length === 0 && !showMarkSeen && (state.familyMode || !hasAnyDevices)) {
@@ -393,6 +471,11 @@
     }
 
     elContextSummary.textContent = parts.join(" · ");
+    if (elPinFavoritesBtn) {
+      elPinFavoritesBtn.classList.toggle("hidden", !showPinFavorites);
+      elPinFavoritesBtn.classList.toggle("active", state.pinFavorites);
+      elPinFavoritesBtn.setAttribute("aria-pressed", String(state.pinFavorites));
+    }
     elResyncNamesBtn.classList.toggle("hidden", state.familyMode || !hasAnyDevices);
     if (elShellyCloudBtn) {
       elShellyCloudBtn.classList.toggle("hidden", state.familyMode || !hasAnyDevices);
@@ -419,6 +502,12 @@
           ? "Derzeit sind noch keine aktiven Geräte eingerichtet."
           : "Starte einen Netzwerk-Scan, um lokale Shelly-Geräte, Fronius-Wechselrichter und Weboberflächen im Subnetz automatisch zu erkennen.";
         elEmptyScanBtn.classList.toggle("hidden", state.familyMode);
+      } else if (state.activeFilter === "favorites") {
+        elEmptyTitle.textContent = "Noch keine Favoriten markiert";
+        elEmptyDesc.textContent = state.familyMode
+          ? "Derzeit sind keine Favoriten festgelegt. Wechsle oben auf „Alle“ oder einen Raum."
+          : "Tippe auf den Stern (☆) einer Kachel oder im Bearbeiten-Dialog, um wichtige Geräte als Favorit anzupinnen.";
+        elEmptyScanBtn.classList.add("hidden");
       } else if (state.activeFilter === "new") {
         elEmptyTitle.textContent = "Keine neuen Geräte";
         elEmptyDesc.textContent =
@@ -447,6 +536,7 @@
         const isOnline = device.online !== false;
         const isOn = switchable && isOnline && device.is_on === true;
         const isBusy = state.busyIds.has(device.id);
+        const isFav = Boolean(device.favorite);
 
         const tileClasses = ["device-tile"];
         if (isOn) tileClasses.push("is-on");
@@ -489,6 +579,21 @@
             ? `<span class="new-tag">Neu</span>`
             : "";
 
+        const favButtonHtml = state.familyMode
+          ? ""
+          : `<button
+                type="button"
+                class="fav-btn ${isFav ? "is-favorite" : ""}"
+                data-fav-id="${escapeHtml(device.id)}"
+                aria-pressed="${isFav}"
+                aria-label="${escapeHtml(device.name)} ${isFav ? "aus Favoriten entfernen" : "als Favorit markieren"}"
+                title="${isFav ? "Aus Favoriten entfernen" : "Als Favorit markieren"}"
+              >
+                <svg viewBox="0 0 24 24" fill="${isFav ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+                </svg>
+              </button>`;
+
         const editButtonHtml = state.familyMode
           ? ""
           : `<button
@@ -515,6 +620,7 @@
             <div class="tile-icon" aria-hidden="true">${getDeviceIconSvg(device)}</div>
             <div class="tile-top-actions">
               ${newBadge}
+              ${favButtonHtml}
               ${editButtonHtml}
             </div>
           </div>
@@ -556,6 +662,7 @@
       state.devices = Array.isArray(data.devices) ? data.devices : [];
       state.rooms = Array.isArray(data.rooms) ? data.rooms : [];
       state.scanning = Boolean(data.scanning);
+      applyDefaultFamilyTabIfNeeded();
       renderDevices();
     } catch (err) {
       showToast(`Geräte konnten nicht geladen werden: ${err.message}`, "error");
@@ -715,6 +822,29 @@
     }
   }
 
+  async function toggleFavorite(device) {
+    if (state.familyMode || !device) return;
+    const nextFav = !Boolean(device.favorite);
+
+    try {
+      const resp = await fetch(`./api/devices/${encodeURIComponent(device.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ favorite: nextFav }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      if (data.device) {
+        upsertDevice(data.device);
+      }
+      renderDevices();
+    } catch (err) {
+      showToast(`Favorit konnte nicht geändert werden: ${err.message}`, "error");
+    }
+  }
+
   // Edit Modal Logic
   function renderRoomSuggestions(currentRoom) {
     const existingRooms = Array.from(
@@ -760,6 +890,9 @@
     elEditDeviceId.value = device.id;
     elEditName.value = device.name || "";
     elEditRoom.value = device.room || "";
+    if (elEditFavorite) {
+      elEditFavorite.checked = Boolean(device.favorite);
+    }
     elEditVisible.checked = Boolean(device.visible);
     elModalDeviceType.textContent = TYPE_LABELS[device.type] || device.type;
 
@@ -810,6 +943,7 @@
     const deviceId = elEditDeviceId.value;
     const name = elEditName.value.trim();
     const room = elEditRoom.value.trim();
+    const favorite = elEditFavorite ? elEditFavorite.checked : false;
     const visible = elEditVisible.checked;
 
     if (!name) {
@@ -822,7 +956,7 @@
       const resp = await fetch(`./api/devices/${encodeURIComponent(deviceId)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, room, visible, is_new: false }),
+        body: JSON.stringify({ name, room, visible, favorite, is_new: false }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -921,6 +1055,9 @@
         if (typeof msg.scanning === "boolean") {
           state.scanning = msg.scanning;
         }
+        if (msg.type === "init") {
+          applyDefaultFamilyTabIfNeeded();
+        }
         renderDevices();
       } else if (msg.type === "device_update" && msg.device) {
         upsertDevice(msg.device);
@@ -963,6 +1100,9 @@
   if (elFamilyModeBtn) {
     elFamilyModeBtn.addEventListener("click", toggleFamilyMode);
   }
+  if (elPinFavoritesBtn) {
+    elPinFavoritesBtn.addEventListener("click", togglePinFavorites);
+  }
   elScanBtn.addEventListener("click", triggerScan);
   elEmptyScanBtn.addEventListener("click", triggerScan);
   elResyncNamesBtn.addEventListener("click", resyncNames);
@@ -974,11 +1114,20 @@
   elFilterPills.addEventListener("click", (event) => {
     const pill = event.target.closest(".filter-pill");
     if (!pill) return;
+    state.userPickedFilter = true;
     state.activeFilter = pill.dataset.filter || "all";
     renderDevices();
   });
 
   function handleTileInteraction(target) {
+    const favBtn = target.closest(".fav-btn");
+    if (favBtn) {
+      if (!state.familyMode) {
+        const dev = state.devices.find((d) => d.id === favBtn.dataset.favId);
+        if (dev) toggleFavorite(dev);
+      }
+      return;
+    }
     const editBtn = target.closest(".edit-btn");
     if (editBtn) {
       if (!state.familyMode) {
@@ -1007,7 +1156,7 @@
   elDeviceGrid.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" && event.key !== " ") return;
     const tile = event.target.closest(".device-tile");
-    if (!tile || event.target.closest(".edit-btn")) return;
+    if (!tile || event.target.closest(".edit-btn") || event.target.closest(".fav-btn")) return;
     event.preventDefault();
     handleTileInteraction(tile);
   });

@@ -161,6 +161,7 @@ body {
 
 body.family-mode .admin-only,
 body.family-mode .edit-btn,
+body.family-mode .fav-btn,
 body.family-mode .new-tag {
   display: none !important;
 }
@@ -355,6 +356,12 @@ body.family-mode .new-tag {
   border-color: rgba(168, 199, 250, 0.36);
 }
 
+.filter-pill.favorites-pill.active {
+  background: rgba(255, 213, 114, 0.18);
+  color: #ffd572;
+  border-color: rgba(255, 213, 114, 0.46);
+}
+
 .pill-count {
   display: inline-flex;
   align-items: center;
@@ -390,10 +397,39 @@ body.family-mode .new-tag {
   min-height: 30px;
 }
 
+.context-summary-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .context-summary {
   font-size: 0.82rem;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.pin-fav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-pill);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.pin-fav-btn.active {
+  background: rgba(255, 213, 114, 0.14);
+  color: #ffd572;
+  border-color: rgba(255, 213, 114, 0.36);
 }
 
 .context-actions {
@@ -667,10 +703,11 @@ body.family-mode .new-tag {
   text-transform: uppercase;
 }
 
+.fav-btn,
 .edit-btn {
   width: 34px;
   height: 34px;
-  margin: -4px -4px 0 0;
+  margin-top: -4px;
   border: none;
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.06);
@@ -680,24 +717,51 @@ body.family-mode .new-tag {
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
 }
 
+.edit-btn {
+  margin-right: -4px;
+}
+
+.fav-btn:hover,
 .edit-btn:hover {
   background: rgba(255, 255, 255, 0.16);
   color: var(--text-primary);
 }
 
+.fav-btn:active {
+  transform: scale(0.9);
+}
+
+.fav-btn.is-favorite {
+  color: #ffd572;
+  background: rgba(255, 213, 114, 0.16);
+}
+
+.fav-btn.is-favorite:hover {
+  background: rgba(255, 213, 114, 0.26);
+  color: #ffe394;
+}
+
+.device-tile.is-on .fav-btn,
 .device-tile.is-on .edit-btn {
   background: rgba(0, 0, 0, 0.18);
   color: var(--tile-on-sub);
 }
 
+.device-tile.is-on .fav-btn.is-favorite {
+  color: #ffd572;
+  background: rgba(0, 0, 0, 0.26);
+}
+
+.device-tile.is-on .fav-btn:hover,
 .device-tile.is-on .edit-btn:hover {
   background: rgba(0, 0, 0, 0.3);
   color: var(--tile-on-text);
 }
 
+.fav-btn svg,
 .edit-btn svg {
   width: 15px;
   height: 15px;

@@ -1119,6 +1119,101 @@ async def test_shelly_cloud_rate_limit_pacing_and_max_req_retry() -> None:
         await runner.cleanup()
 
 
+def test_favorites_persistence_patch_and_websocket_sync(tmp_path: Path) -> None:
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+
+    seeded = [
+        Device(
+            id="c8:2e:18:aa:11:11",
+            ip="192.168.178.41",
+            mac="c8:2e:18:aa:11:11",
+            vendor="Shelly",
+            type="shelly_gen2",
+            name="Kaffeemaschine",
+            room="Küche",
+            visible=True,
+            ws_supported=True,
+        ),
+        Device(
+            id="c8:2e:18:aa:22:22",
+            ip="192.168.178.42",
+            mac="c8:2e:18:aa:22:22",
+            vendor="Shelly",
+            type="shelly_gen2",
+            name="Stehlampe Sofa",
+            room="Wohnzimmer",
+            visible=True,
+            ws_supported=True,
+        ),
+    ]
+
+    with TestClient(app) as client:
+        with patch("app.main.scan_network", new=AsyncMock(return_value=seeded)):
+            scan_res = client.post("/api/scan")
+            assert scan_res.status_code == 200
+            # Default favorite is False
+            assert all(d["favorite"] is False for d in scan_res.json()["devices"])
+
+        # Connect WebSocket client before PATCH to verify live device_update broadcast
+        with client.websocket_connect("/ws") as ws:
+            init_msg = json.loads(ws.receive_text())
+            assert init_msg["type"] == "init"
+            assert all("favorite" in d and d["favorite"] is False for d in init_msg["devices"])
+
+            # Mark favorite via PATCH
+            patch_res = client.patch(
+                "/api/devices/c8:2e:18:aa:11:11",
+                json={"favorite": True},
+            )
+            assert patch_res.status_code == 200
+            assert patch_res.json()["device"]["favorite"] is True
+
+            ws_update = json.loads(ws.receive_text())
+            assert ws_update["type"] == "device_update"
+            assert ws_update["device"]["id"] == "c8:2e:18:aa:11:11"
+            assert ws_update["device"]["favorite"] is True
+
+            # Unmark favorite via PUT
+            put_res = client.put(
+                "/api/devices/c8:2e:18:aa:22:22",
+                json={"name": "Stehlampe Sofa", "room": "Wohnzimmer", "visible": True, "favorite": True},
+            )
+            assert put_res.status_code == 200
+            assert put_res.json()["device"]["favorite"] is True
+
+            ws_update2 = json.loads(ws.receive_text())
+            assert ws_update2["device"]["id"] == "c8:2e:18:aa:22:22"
+            assert ws_update2["device"]["favorite"] is True
+
+        # Re-scan must NOT overwrite favorite=True back to False
+        with patch("app.main.scan_network", new=AsyncMock(return_value=seeded)):
+            rescan = client.post("/api/scan")
+            assert rescan.status_code == 200
+            by_id = {d["id"]: d for d in rescan.json()["devices"]}
+            assert by_id["c8:2e:18:aa:11:11"]["favorite"] is True
+            assert by_id["c8:2e:18:aa:22:22"]["favorite"] is True
+
+    # Reload from /data/devices.json on disk and confirm persistence
+    reloaded = DeviceStore(tmp_path / "devices.json")
+    reloaded.load_sync()
+    persisted_list = asyncio.run(reloaded.list_devices())
+    by_id_disk = {d.id: d for d in persisted_list}
+    assert by_id_disk["c8:2e:18:aa:11:11"].favorite is True
+    assert by_id_disk["c8:2e:18:aa:22:22"].favorite is True
+
+
+
 
 
 

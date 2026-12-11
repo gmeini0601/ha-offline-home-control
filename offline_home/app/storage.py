@@ -55,6 +55,7 @@ class Device(BaseModel):
     name: str
     room: str = ""
     visible: bool = True
+    favorite: bool = False
     web_url: str | None = None
     ws_supported: bool = False
     is_new: bool = False
@@ -75,11 +76,12 @@ class Device(BaseModel):
 
 
 class DeviceUpdate(BaseModel):
-    """Payload for PUT /api/devices/{id}."""
+    """Payload for PUT/PATCH /api/devices/{id}."""
 
     name: str | None = None
     room: str | None = None
     visible: bool | None = None
+    favorite: bool | None = None
     is_new: bool | None = None
     web_url: str | None = None
 
@@ -204,6 +206,9 @@ class DeviceStore:
             if patch.visible is not None:
                 dev.visible = patch.visible
                 customized["visible"] = True
+
+            if patch.favorite is not None:
+                dev.favorite = patch.favorite
 
             if patch.web_url is not None:
                 dev.web_url = patch.web_url.strip() or None

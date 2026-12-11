@@ -1,6 +1,6 @@
 /* Offline Home Control — Local App-Shell Service Worker (100% Offline) */
 
-const CACHE_NAME = "offline-home-shell-v1.0.5";
+const CACHE_NAME = "offline-home-shell-v1.0.6";
 const APP_SHELL = [
   "./",
   "./static/styles.css",

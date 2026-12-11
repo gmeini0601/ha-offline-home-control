@@ -83,7 +83,18 @@
     <main class="main-content">
       <!-- Context summary & quick action bar -->
       <div class="context-bar hidden" id="context-bar">
-        <div class="context-summary" id="context-summary"></div>
+        <div class="context-summary-group">
+          <div class="context-summary" id="context-summary"></div>
+          <button
+            type="button"
+            id="pin-favorites-btn"
+            class="pin-fav-btn hidden"
+            aria-pressed="true"
+            title="Favoriten in der Ansicht „Alle“ oben anpinnen"
+          >
+            ★ Favoriten oben
+          </button>
+        </div>
         <div class="context-actions admin-only" id="context-actions">
           <button
             type="button"
@@ -190,6 +201,17 @@
             autocomplete="off"
           >
           <div class="room-suggestions" id="room-suggestions" aria-label="Bestehende Räume"></div>
+        </div>
+
+        <div class="form-group toggle-row">
+          <div>
+            <div class="toggle-title">★ Als Favorit markieren</div>
+            <div class="toggle-hint">Erscheint im Tab „★ Favoriten“ und im Familien-Modus standardmäßig zuerst.</div>
+          </div>
+          <label class="switch" aria-label="Favoriten-Status umschalten">
+            <input type="checkbox" id="edit-favorite">
+            <span class="switch-slider"></span>
+          </label>
         </div>
 
         <div class="form-group toggle-row">

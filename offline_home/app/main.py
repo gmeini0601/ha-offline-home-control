@@ -147,6 +147,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         }
 
     @application.put("/api/devices/{device_id}")
+    @application.patch("/api/devices/{device_id}")
     async def update_device(device_id: str, patch: DeviceUpdate) -> dict[str, Any]:
         updated = await runtime.store.update_device(device_id, patch)
         if updated is None:
