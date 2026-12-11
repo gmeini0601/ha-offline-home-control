@@ -615,3 +615,89 @@ class HomeAssistantClient:
                 logger.debug("Kamera-Snapshot %s fehlgeschlagen: %s", url, exc)
         return None
 
+    async def fetch_all_states(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        timeout: float = 5.0,
+    ) -> list[dict[str, Any]]:
+        """Fetch raw list of all Home Assistant entity states from /states."""
+        if not self.enabled:
+            return []
+        res = await self._request(session, "GET", "/states", timeout=timeout)
+        if not res or res[0] != 200:
+            return []
+        try:
+            data = json.loads(res[1])
+            return data if isinstance(data, list) else []
+        except json.JSONDecodeError:
+            return []
+
+    async def fetch_entity_areas(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        timeout: float = 5.0,
+    ) -> dict[str, str]:
+        """Fetch entity_id -> area_name mapping for climate/wallbox/powerstation entities."""
+        if not self.enabled:
+            return {}
+        template = (
+            "{% set ns = namespace(items=[]) %}"
+            "{% for s in states %}"
+            "{% if s.domain in ['climate','water_heater','select','switch','button'] %}"
+            "{% set a = area_name(s.entity_id) or '' %}"
+            "{% if a %}"
+            "{% set ns.items = ns.items + [{'id': s.entity_id, 'a': a}] %}"
+            "{% endif %}"
+            "{% endif %}"
+            "{% endfor %}"
+            "{{ ns.items | tojson }}"
+        )
+        res = await self._request(
+            session, "POST", "/template", json_body={"template": template}, timeout=timeout
+        )
+        if not res or res[0] != 200:
+            return {}
+        try:
+            items = json.loads(res[1])
+            if not isinstance(items, list):
+                return {}
+            return {
+                str(it["id"]): str(it["a"]).strip()
+                for it in items
+                if isinstance(it, dict) and it.get("id") and it.get("a")
+            }
+        except json.JSONDecodeError:
+            return {}
+
+    async def call_service(
+        self,
+        session: aiohttp.ClientSession,
+        domain: str,
+        service: str,
+        service_data: dict[str, Any],
+        *,
+        timeout: float = 5.0,
+    ) -> bool:
+        """Invoke any Home Assistant service (e.g. climate/set_temperature, button/press, select/select_option)."""
+        if not self.enabled:
+            return False
+        res = await self._request(
+            session,
+            "POST",
+            f"/services/{domain}/{service}",
+            json_body=service_data,
+            timeout=timeout,
+        )
+        if not res or res[0] not in (200, 201):
+            logger.warning(
+                "HA-Dienst %s.%s fehlgeschlagen (HTTP %s)",
+                domain,
+                service,
+                res[0] if res else "keine Antwort",
+            )
+            return False
+        return True
+
+

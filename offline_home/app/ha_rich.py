@@ -1,0 +1,449 @@
+"""Discovery and live telemetry extraction for rich Home Assistant devices (Wallbox, Climate, Powerstation, Printer, Router)."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from .room_inference import infer_room_from_name
+from .storage import Device
+
+
+def _safe_float(val: Any) -> float | None:
+    if val is None or val in ("unknown", "unavailable", ""):
+        return None
+    try:
+        return round(float(val), 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_int(val: Any) -> int | None:
+    f = _safe_float(val)
+    return int(round(f)) if f is not None else None
+
+
+def _to_kwh(val: Any, unit: str | None) -> float | None:
+    f = _safe_float(val)
+    if f is None:
+        return None
+    u = (unit or "").strip().lower()
+    if u == "wh":
+        return round(f / 1000.0, 2)
+    return round(f, 2)
+
+
+def _find_state(
+    state_map: dict[str, dict[str, Any]], *candidates: str
+) -> dict[str, Any] | None:
+    for eid in candidates:
+        st = state_map.get(eid)
+        if st is not None:
+            return st
+    return None
+
+
+def _find_matching_state(
+    states: list[dict[str, Any]],
+    domain: str,
+    required_substrings: tuple[str, ...],
+    exclude_substrings: tuple[str, ...] = (),
+) -> dict[str, Any] | None:
+    prefix = f"{domain}."
+    for st in states:
+        eid = str(st.get("entity_id") or "")
+        if not eid.startswith(prefix):
+            continue
+        low = eid.lower()
+        if all(sub in low for sub in required_substrings) and not any(
+            ex in low for ex in exclude_substrings
+        ):
+            return st
+    return None
+
+
+def build_rich_ha_devices_from_states(
+    states: list[dict[str, Any]],
+    area_by_entity: dict[str, str] | None = None,
+) -> list[Device]:
+    """Build rich HA devices (Wallboxes, Climate/TRVs, Powerstations) from HA /api/states."""
+    areas = area_by_entity or {}
+    state_map: dict[str, dict[str, Any]] = {
+        str(s.get("entity_id") or ""): s for s in states if isinstance(s, dict)
+    }
+    discovered: list[Device] = []
+
+    # 1. Fronius Wattpilot Wallboxes (ha_wallbox)
+    seen_wallboxes: set[str] = set()
+    for st in states:
+        eid = str(st.get("entity_id") or "")
+        match = re.match(r"^select\.([a-z0-9_]+)_charging_mode$", eid)
+        if not match:
+            continue
+        prefix = match.group(1)
+        if prefix in seen_wallboxes:
+            continue
+        seen_wallboxes.add(prefix)
+
+        mode_attrs = st.get("attributes") or {}
+        mode_val = str(st.get("state") or "Default")
+        modes = [str(m) for m in (mode_attrs.get("options") or ["Default", "Eco", "Next Trip"])]
+
+        start_btn = f"button.{prefix}_start_charging"
+        stop_btn = f"button.{prefix}_stop_charging"
+        force_btn = f"button.{prefix}_start_charging_force"
+        phase_sel = f"select.{prefix}_phase_switch"
+        current_num = f"number.{prefix}_max_charging_current"
+        pv_sw = f"switch.{prefix}_pv_surplus"
+        boost_sw = f"switch.{prefix}_boost"
+
+        power_st = _find_state(
+            state_map,
+            f"sensor.{prefix}_charging_power",
+            f"sensor.{prefix}_live_leistung",
+        )
+        power_w = _safe_float(power_st.get("state")) if power_st else 0.0
+
+        car_state_st = _find_state(state_map, f"sensor.{prefix}_carstate")
+        car_conn_st = _find_state(state_map, f"sensor.{prefix}_carconnected")
+        temp_st = _find_state(state_map, f"sensor.{prefix}_charger_temp")
+
+        day_st = _find_matching_state(states, "sensor", (prefix, "energie_heute")) or _find_matching_state(
+            states, "sensor", (prefix, "connection_charged")
+        )
+        total_st = _find_matching_state(states, "sensor", (prefix, "energie_gesamt")) or _find_state(
+            state_map, f"sensor.{prefix}_totally_charged"
+        )
+
+        day_kwh = (
+            _to_kwh(day_st.get("state"), (day_st.get("attributes") or {}).get("unit_of_measurement"))
+            if day_st
+            else None
+        )
+        total_kwh = (
+            _to_kwh(
+                total_st.get("state"),
+                (total_st.get("attributes") or {}).get("unit_of_measurement"),
+            )
+            if total_st
+            else None
+        )
+
+        phase_st = state_map.get(phase_sel) or {}
+        current_st = state_map.get(current_num) or {}
+        pv_st = state_map.get(pv_sw) or {}
+        boost_st = state_map.get(boost_sw) or {}
+
+        car_state = str((car_state_st or {}).get("state") or "Idle")
+        car_connected = str((car_conn_st or {}).get("state") or "")
+        is_charging = bool((power_w or 0.0) > 50.0 or car_state.lower() == "charging")
+
+        # Clean German display name ("Wattpilot 1", "Wattpilot 2", ...)
+        pretty_name = prefix.replace("_", " ").strip().title()
+        room = (
+            areas.get(eid)
+            or areas.get(start_btn)
+            or infer_room_from_name(pretty_name, vendor="Fronius", device_type="ha_wallbox")
+            or "Garage"
+        )
+
+        entities_map: dict[str, str] = {"charging_mode": eid}
+        for key, candidate_eid in (
+            ("start", start_btn),
+            ("stop", stop_btn),
+            ("force", force_btn),
+            ("phase_switch", phase_sel),
+            ("max_current", current_num),
+            ("pv_surplus", pv_sw),
+            ("boost", boost_sw),
+        ):
+            if candidate_eid in state_map:
+                entities_map[key] = candidate_eid
+
+        discovered.append(
+            Device(
+                id=f"ha_wallbox:{prefix}",
+                ip="",
+                vendor="Fronius",
+                type="ha_wallbox",
+                name=pretty_name,
+                room=room,
+                visible=True,
+                is_on=is_charging,
+                power_w=power_w if power_w is not None else 0.0,
+                model="Wattpilot",
+                ha_entity_id=eid,
+                capabilities=["wallbox"],
+                extra={
+                    "car_state": car_state,
+                    "car_connected": car_connected,
+                    "mode": mode_val,
+                    "modes": modes,
+                    "phase_mode": str(phase_st.get("state") or "Auto"),
+                    "phase_modes": [
+                        str(o)
+                        for o in ((phase_st.get("attributes") or {}).get("options") or ["Auto", "1 Phase", "3 Phases"])
+                    ],
+                    "max_current_a": _safe_int(current_st.get("state")) or 16,
+                    "min_current_a": _safe_int((current_st.get("attributes") or {}).get("min")) or 6,
+                    "max_current_limit_a": _safe_int((current_st.get("attributes") or {}).get("max")) or 16,
+                    "pv_surplus": pv_st.get("state") == "on",
+                    "boost": boost_st.get("state") == "on",
+                    "day_kwh": day_kwh,
+                    "total_kwh": total_kwh,
+                    "charger_temp_c": _safe_float((temp_st or {}).get("state")),
+                    "entities": entities_map,
+                },
+                online=st.get("state") not in ("unavailable",),
+            )
+        )
+
+    # 2. Climate / Heat Pumps / TRVs (ha_climate)
+    for st in states:
+        eid = str(st.get("entity_id") or "")
+        if not eid.startswith("climate."):
+            continue
+        attrs = st.get("attributes") or {}
+        obj_id = eid.split(".", 1)[1]
+        friendly = str(attrs.get("friendly_name") or obj_id.replace("_", " ").title()).strip()
+        hvac_mode = str(st.get("state") or "off")
+        hvac_modes = [str(m) for m in (attrs.get("hvac_modes") or ["heat"])]
+        cur_temp = _safe_float(attrs.get("current_temperature"))
+        target_temp = _safe_float(attrs.get("temperature"))
+        min_temp = _safe_float(attrs.get("min_temp")) or 5.0
+        max_temp = _safe_float(attrs.get("max_temp")) or 30.0
+
+        caps = ["climate"]
+        extra: dict[str, Any] = {
+            "hvac_mode": hvac_mode,
+            "hvac_modes": hvac_modes,
+            "current_temp": cur_temp,
+            "target_temp": target_temp,
+            "min_temp": min_temp,
+            "max_temp": max_temp,
+            "entities": {"climate": eid},
+        }
+        vendor = "Heizung"
+        model = "Thermostat"
+
+        # Shelly BLU TRV enrichment
+        if "shellyblutrv" in obj_id.lower() or "trv" in obj_id.lower():
+            vendor = "Shelly"
+            model = "Shelly BLU TRV"
+            valve_st = state_map.get(f"sensor.{obj_id}_valve_position")
+            batt_st = state_map.get(f"sensor.{obj_id}_battery")
+            if valve_st:
+                extra["valve_pct"] = _safe_int(valve_st.get("state"))
+            if batt_st:
+                extra["battery_pct"] = _safe_int(batt_st.get("state"))
+
+        # Viessmann Vitocal / Heat pump enrichment (Water Heater + Outdoor/Flow Temp + Boost)
+        if "vitocal" in obj_id.lower() or "viessmann" in friendly.lower():
+            vendor = "Viessmann"
+            model = "E3 Vitocal 16"
+            ww_st = _find_matching_state(states, "water_heater", ("vitocal",)) or _find_matching_state(
+                states, "water_heater", ("warmwasser",)
+            )
+            ww_num = _find_matching_state(states, "number", ("vitocal", "ww_temperatur"))
+            ww_boost = _find_matching_state(
+                states, "button", ("vitocal", "aufladung")
+            ) or _find_matching_state(states, "button", ("vitocal", "einmalige", "aktivieren"))
+            ww_mode = _find_matching_state(states, "select", ("vitocal", "warmwasser_betriebsart"))
+            outdoor_st = _find_matching_state(states, "sensor", ("vitocal", "aussentemperatur"))
+            flow_st = _find_matching_state(states, "sensor", ("vitocal", "vorlauftemperatur"))
+            if ww_st or ww_num or ww_boost:
+                caps.append("water_heater")
+            if ww_st:
+                ww_attrs = ww_st.get("attributes") or {}
+                extra["ww_current_temp"] = _safe_float(ww_attrs.get("current_temperature"))
+                extra["ww_target_temp"] = _safe_float(ww_attrs.get("temperature"))
+                extra["entities"]["water_heater"] = ww_st["entity_id"]
+            if ww_num:
+                if extra.get("ww_target_temp") is None:
+                    extra["ww_target_temp"] = _safe_float(ww_num.get("state"))
+                extra["entities"]["ww_temperature"] = ww_num["entity_id"]
+            if ww_boost:
+                extra["entities"]["ww_boost"] = ww_boost["entity_id"]
+            if ww_mode:
+                extra["ww_mode"] = str(ww_mode.get("state") or "")
+                extra["ww_modes"] = [
+                    str(o) for o in ((ww_mode.get("attributes") or {}).get("options") or [])
+                ]
+                extra["entities"]["ww_mode"] = ww_mode["entity_id"]
+            if outdoor_st:
+                extra["outdoor_temp"] = _safe_float(outdoor_st.get("state"))
+            if flow_st:
+                extra["flow_temp"] = _safe_float(flow_st.get("state"))
+
+        room = (
+            areas.get(eid)
+            or infer_room_from_name(friendly, vendor=vendor, device_type="ha_climate")
+            or ("Heizungskeller" if vendor == "Viessmann" else "")
+        )
+
+        discovered.append(
+            Device(
+                id=f"ha_climate:{eid}",
+                ip="",
+                vendor=vendor,
+                type="ha_climate",
+                name=friendly,
+                room=room,
+                visible=True,
+                is_on=hvac_mode not in ("off", "unavailable", "unknown"),
+                model=model,
+                ha_entity_id=eid,
+                capabilities=sorted(set(caps)),
+                extra=extra,
+                online=st.get("state") not in ("unavailable",),
+            )
+        )
+
+    # 3. Powerstations (Bluetti Elite 200 V2, etc.) -> ha_powerstation
+    seen_ps: set[str] = set()
+    for st in states:
+        eid = str(st.get("entity_id") or "")
+        match = re.match(r"^switch\.([a-z0-9_]+)_ac$", eid)
+        if not match:
+            continue
+        prefix = match.group(1)
+        batt_st = state_map.get(f"sensor.{prefix}_battery_level")
+        if batt_st is None or prefix in seen_ps:
+            continue
+        seen_ps.add(prefix)
+
+        dc_eid = f"switch.{prefix}_dc"
+        mode_eid = f"select.{prefix}_working_mode"
+        ac_pwr_st = state_map.get(f"sensor.{prefix}_alternating_current_out_power")
+        dc_pwr_st = state_map.get(f"sensor.{prefix}_direct_current_out_power")
+        pv_pwr_st = state_map.get(f"sensor.{prefix}_photovoltaics_input_power")
+        grid_pwr_st = state_map.get(f"sensor.{prefix}_grid_input_power")
+        rem_st = state_map.get(f"sensor.{prefix}_battery_time_in_minutes")
+        day_st = _find_matching_state(states, "sensor", (prefix, "energie_tag"))
+
+        ac_on = st.get("state") == "on"
+        dc_on = (state_map.get(dc_eid) or {}).get("state") == "on"
+        ac_w = _safe_float((ac_pwr_st or {}).get("state")) or 0.0
+        dc_w = _safe_float((dc_pwr_st or {}).get("state")) or 0.0
+        pv_w = _safe_float((pv_pwr_st or {}).get("state")) or 0.0
+        grid_w = _safe_float((grid_pwr_st or {}).get("state")) or 0.0
+        soc_pct = _safe_int(batt_st.get("state"))
+        rem_min = _safe_int((rem_st or {}).get("state"))
+        day_wh = _safe_float((day_st or {}).get("state"))
+
+        mode_st = state_map.get(mode_eid) or {}
+        working_mode = str(mode_st.get("state") or "")
+        working_modes = [
+            str(o) for o in ((mode_st.get("attributes") or {}).get("options") or [])
+        ]
+
+        friendly_base = (
+            "Bluetti Elite 200 V2"
+            if "elite_200" in prefix
+            else prefix.replace("_", " ").strip().title()
+        )
+        room = areas.get(eid) or areas.get(batt_st["entity_id"]) or "Heizungskeller"
+
+        entities_map = {"ac": eid}
+        if dc_eid in state_map:
+            entities_map["dc"] = dc_eid
+        if mode_eid in state_map:
+            entities_map["working_mode"] = mode_eid
+
+        discovered.append(
+            Device(
+                id=f"ha_powerstation:{prefix}",
+                ip="",
+                vendor="Bluetti",
+                type="ha_powerstation",
+                name=friendly_base,
+                room=room,
+                visible=True,
+                is_on=ac_on or dc_on,
+                power_w=round(ac_w + dc_w, 1),
+                model="Elite 200 V2" if "elite_200" in prefix else "Powerstation",
+                ha_entity_id=eid,
+                capabilities=["powerstation"],
+                extra={
+                    "soc_pct": soc_pct,
+                    "ac_on": ac_on,
+                    "dc_on": dc_on,
+                    "ac_power_w": ac_w,
+                    "dc_power_w": dc_w,
+                    "pv_in_w": pv_w,
+                    "grid_in_w": grid_w,
+                    "remaining_min": rem_min,
+                    "day_wh": day_wh,
+                    "working_mode": working_mode,
+                    "working_modes": working_modes,
+                    "entities": entities_map,
+                },
+                online=batt_st.get("state") not in ("unavailable",),
+            )
+        )
+
+    return discovered
+
+
+def build_web_enrichments_from_states(
+    states: list[dict[str, Any]],
+    existing_devices: list[Device],
+) -> dict[str, tuple[list[str], dict[str, Any]]]:
+    """Attach HA ink levels (Epson) & Guest Wi-Fi controls (FRITZ!Box) onto existing web tiles."""
+    enrichments: dict[str, tuple[list[str], dict[str, Any]]] = {}
+
+    # 1. Epson Printer Ink Levels
+    ink_black = _find_matching_state(states, "sensor", ("epson", "black"))
+    ink_cyan = _find_matching_state(states, "sensor", ("epson", "cyan"))
+    ink_magenta = _find_matching_state(states, "sensor", ("epson", "magenta"))
+    ink_yellow = _find_matching_state(states, "sensor", ("epson", "yellow"))
+    printer_status = _find_matching_state(
+        states, "sensor", ("epson", "printer_status")
+    ) or _find_matching_state(states, "sensor", ("epson_et_",), ("ink",))
+    total_pages = _find_matching_state(states, "sensor", ("epson", "total_pages"))
+
+    if any(x is not None for x in (ink_black, ink_cyan, ink_magenta, ink_yellow)):
+        ink_extra: dict[str, Any] = {
+            "ink_black": _safe_int(ink_black.get("state")) if ink_black else None,
+            "ink_cyan": _safe_int(ink_cyan.get("state")) if ink_cyan else None,
+            "ink_magenta": _safe_int(ink_magenta.get("state")) if ink_magenta else None,
+            "ink_yellow": _safe_int(ink_yellow.get("state")) if ink_yellow else None,
+            "printer_status": str(printer_status.get("state") or "Bereit")
+            if printer_status
+            else "Bereit",
+            "total_pages": _safe_int(total_pages.get("state")) if total_pages else None,
+        }
+        for dev in existing_devices:
+            if "epson" in (dev.name or "").lower() or "epson" in (dev.vendor or "").lower():
+                enrichments[dev.id] = (["printer_ink"], ink_extra)
+                break
+
+    # 2. FRITZ!Box Guest Wi-Fi & Main Wi-Fi
+    guest_sw = _find_matching_state(states, "switch", ("fritz_box", "gast")) or _find_matching_state(
+        states, "switch", ("fritz", "guest")
+    )
+    wifi24_sw = _find_matching_state(states, "switch", ("fritz_box", "2_4ghz"))
+    wifi5_sw = _find_matching_state(states, "switch", ("fritz_box", "5ghz"))
+
+    if guest_sw is not None:
+        router_extra: dict[str, Any] = {
+            "guest_wifi_on": guest_sw.get("state") == "on",
+            "guest_wifi_entity": guest_sw["entity_id"],
+            "wifi_24_on": (wifi24_sw.get("state") == "on") if wifi24_sw else None,
+            "wifi_5_on": (wifi5_sw.get("state") == "on") if wifi5_sw else None,
+            "entities": {"guest_wifi": guest_sw["entity_id"]},
+        }
+        # Prefer the main router IP (ends with .1) or name "FRITZ!Box"
+        router_dev = next(
+            (
+                d
+                for d in existing_devices
+                if d.type == "http_web"
+                and (d.ip.endswith(".1") or "fritz!box" in (d.name or "").lower())
+            ),
+            None,
+        )
+        if router_dev is not None:
+            enrichments[router_dev.id] = (["router_guest_wifi"], router_extra)
+
+    return enrichments

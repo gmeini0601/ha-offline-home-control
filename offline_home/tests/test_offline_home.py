@@ -2258,6 +2258,342 @@ def test_hamburger_drawer_theme_and_font_size_assets(tmp_path: Path) -> None:
         assert 'html[data-font-size="small"]' in css
         assert 'html[data-font-size="medium"]' in css
         assert 'html[data-font-size="large"]' in css
+        assert 'id="detail-modal-backdrop"' in html
+
+
+@pytest.mark.asyncio
+async def test_phase1_govee_and_shelly_rich_controls_and_telemetry(tmp_path: Path) -> None:
+    from aiohttp import web
+    from app.controllers import extract_shelly_gen1_rich, extract_shelly_gen2_rich
+    from app.govee_lan import parse_govee_full_status_reply
+
+    # 1. Govee full status reply parsing
+    raw_govee = json.dumps(
+        {
+            "msg": {
+                "cmd": "devStatus",
+                "data": {
+                    "onOff": 1,
+                    "brightness": 72,
+                    "color": {"r": 25, "g": 100, "b": 255},
+                    "colorTemInKelvin": 0,
+                },
+            }
+        }
+    ).encode("utf-8")
+    gst = parse_govee_full_status_reply(raw_govee)
+    assert gst is not None
+    assert gst.is_on is True
+    assert gst.brightness == 72
+    assert gst.rgb == [25, 100, 255]
+
+    # 2. Shelly Gen1 RGBW2 & Gen2 rich telemetry extractors
+    g1_caps, g1_extra = extract_shelly_gen1_rich(
+        {
+            "mode": "color",
+            "lights": [
+                {
+                    "ison": True,
+                    "red": 255,
+                    "green": 40,
+                    "blue": 10,
+                    "white": 80,
+                    "gain": 65,
+                    "effect": 2,
+                    "timer_remaining": 1200,
+                }
+            ],
+            "meters": [{"power": 18.5, "total": 120000}],
+            "tmp": {"tC": 41.2},
+            "wifi_sta": {"rssi": -58},
+        },
+        model="SHRGBW2",
+    )
+    assert {"brightness", "rgb", "white_channel", "effects", "timer", "energy", "temperature"} <= set(g1_caps)
+    assert g1_extra["brightness"] == 65
+    assert g1_extra["rgb"] == [255, 40, 10]
+    assert g1_extra["white"] == 80
+    assert g1_extra["effect"] == 2
+    assert g1_extra["timer_remaining"] == 1200
+    assert g1_extra["energy_kwh"] == 2.0
+    assert g1_extra["temperature_c"] == 41.2
+
+    g2_caps, g2_extra = extract_shelly_gen2_rich(
+        {
+            "switch:0": {
+                "output": True,
+                "apower": 42.0,
+                "aenergy": {"total": 5432.1},
+                "temperature": {"tC": 38.6},
+            },
+            "wifi": {"rssi": -61},
+        }
+    )
+    assert {"timer", "energy", "temperature"} <= set(g2_caps)
+    assert g2_extra["energy_kwh"] == 5.43
+    assert g2_extra["temperature_c"] == 38.6
+
+    # 3. Live mock Shelly Gen1 RGBW2 control via POST /api/devices/{id}/control
+    received_queries: list[dict[str, str]] = []
+
+    async def handle_color(request: web.Request) -> web.Response:
+        received_queries.append(dict(request.query))
+        return web.json_response({"ison": True, "timer_remaining": int(request.query.get("timer", 0))})
+
+    mock_web = web.Application()
+    mock_web.router.add_get("/color/0", handle_color)
+    runner = web.AppRunner(mock_web)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    try:
+        settings = AppSettings(
+            data_dir=tmp_path,
+            devices_file=tmp_path / "devices.json",
+            subnet="192.168.178.0/24",
+            scan_timeout=0.5,
+            gen1_poll_interval=60,
+            fronius_poll_interval=60,
+            supervisor_token=None,
+            supervisor_api_base="http://supervisor/core/api",
+            arp_table_path=tmp_path / "arp",
+        )
+        app = create_app(settings)
+        app.state.runtime.store.load_sync()
+        await app.state.runtime.store.merge_scan_results(
+            [
+                Device(
+                    id="shelly-rgbw2-test",
+                    ip=f"127.0.0.1:{port}",
+                    type="shelly_gen1",
+                    name="Kellerbar LED RGBW",
+                    room="Partykeller",
+                    model="SHRGBW2",
+                    capabilities=["brightness", "rgb", "white_channel", "effects", "timer"],
+                    visible=True,
+                )
+            ]
+        )
+
+        import httpx
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            r1 = await client.post(
+                "/api/devices/shelly-rgbw2-test/control",
+                json={"action": "set_rgb", "rgb": [20, 100, 255], "brightness": 80},
+            )
+            assert r1.status_code == 200
+            assert r1.json()["device"]["extra"]["rgb"] == [20, 100, 255]
+            assert r1.json()["device"]["extra"]["brightness"] == 80
+
+            r2 = await client.post(
+                "/api/devices/shelly-rgbw2-test/control",
+                json={"action": "set_timer", "timer_seconds": 1800},
+            )
+            assert r2.status_code == 200
+            assert r2.json()["device"]["extra"]["timer_remaining"] == 1800
+            assert received_queries[0]["red"] == "20"
+            assert received_queries[0]["gain"] == "80"
+            assert received_queries[1]["timer"] == "1800"
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_phase2_and_phase3_ha_rich_discovery_controls_and_voice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.ha_rich import build_rich_ha_devices_from_states, build_web_enrichments_from_states
+    from app.voice import parse_voice_command_offline
+
+    sample_states = [
+        # Wattpilot 1
+        {"entity_id": "select.wattpilot_1_charging_mode", "state": "Eco", "attributes": {"options": ["Default", "Eco", "Next Trip"]}},
+        {"entity_id": "button.wattpilot_1_start_charging", "state": "unknown", "attributes": {}},
+        {"entity_id": "button.wattpilot_1_stop_charging", "state": "unknown", "attributes": {}},
+        {"entity_id": "number.wattpilot_1_max_charging_current", "state": "11", "attributes": {"min": 6, "max": 16}},
+        {"entity_id": "select.wattpilot_1_phase_switch", "state": "Auto", "attributes": {"options": ["Auto", "1 Phase", "3 Phases"]}},
+        {"entity_id": "switch.wattpilot_1_pv_surplus", "state": "on", "attributes": {}},
+        {"entity_id": "switch.wattpilot_1_boost", "state": "off", "attributes": {}},
+        {"entity_id": "sensor.wattpilot_1_charging_power", "state": "4100", "attributes": {"unit_of_measurement": "W"}},
+        {"entity_id": "sensor.wattpilot_1_carstate", "state": "Charging", "attributes": {}},
+        {"entity_id": "sensor.wattpilot_33053865_wattpilot_1_energie_heute", "state": "14.5", "attributes": {"unit_of_measurement": "kWh"}},
+        # Viessmann Vitocal 16 + Warmwasser
+        {"entity_id": "climate.e3_vitocal_heizung", "state": "auto", "attributes": {"friendly_name": "E3 Vitocal 16 Heizung", "current_temperature": 40.5, "temperature": 22, "hvac_modes": ["off", "auto"], "min_temp": 10, "max_temp": 30}},
+        {"entity_id": "water_heater.e3_vitocal_warmwasser", "state": "on", "attributes": {"current_temperature": 43, "temperature": 48}},
+        {"entity_id": "button.e3_vitocal_einmalige_aufladung_aktivieren", "state": "unknown", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_aussentemperatur", "state": "2.8", "attributes": {}},
+        # Shelly BLU TRV Partykeller
+        {"entity_id": "climate.shellyblutrv_f844773a2763", "state": "heat", "attributes": {"friendly_name": "Heizkörper Partykeller", "current_temperature": 19.7, "temperature": 20.0, "hvac_modes": ["heat"], "min_temp": 4, "max_temp": 30}},
+        {"entity_id": "sensor.shellyblutrv_f844773a2763_valve_position", "state": "15", "attributes": {}},
+        {"entity_id": "sensor.shellyblutrv_f844773a2763_battery", "state": "67", "attributes": {}},
+        # Bluetti Elite 200 V2
+        {"entity_id": "switch.elite_200_v22517001688174_ac", "state": "on", "attributes": {}},
+        {"entity_id": "switch.elite_200_v22517001688174_dc", "state": "off", "attributes": {}},
+        {"entity_id": "sensor.elite_200_v22517001688174_battery_level", "state": "83", "attributes": {}},
+        {"entity_id": "sensor.elite_200_v22517001688174_alternating_current_out_power", "state": "73", "attributes": {}},
+        {"entity_id": "select.elite_200_v22517001688174_working_mode", "state": "Time Control UPS", "attributes": {"options": ["PV Priority UPS", "Time Control UPS"]}},
+        # Epson ET-3750
+        {"entity_id": "sensor.epson25ff23_ink_level_black", "state": "96", "attributes": {}},
+        {"entity_id": "sensor.epson25ff23_ink_level_cyan", "state": "94", "attributes": {}},
+        {"entity_id": "sensor.epson25ff23_ink_level_magenta", "state": "60", "attributes": {}},
+        {"entity_id": "sensor.epson25ff23_ink_level_yellow", "state": "62", "attributes": {}},
+        {"entity_id": "sensor.epson25ff23_printer_status", "state": "Druckerstatus Verfügbar", "attributes": {}},
+        # FRITZ!Box Guest Wi-Fi
+        {"entity_id": "switch.fritz_box_6591_cable_vodafone_wi_fi_fritz_box_gastzugang", "state": "off", "attributes": {}},
+    ]
+
+    rich_devices = build_rich_ha_devices_from_states(
+        sample_states,
+        area_by_entity={"climate.shellyblutrv_f844773a2763": "Partykeller"},
+    )
+    by_type = {d.type: [x for x in rich_devices if x.type == d.type] for d in rich_devices}
+    assert len(by_type["ha_wallbox"]) == 1
+    wb = by_type["ha_wallbox"][0]
+    assert wb.is_on is True
+    assert wb.power_w == 4100.0
+    assert wb.extra["mode"] == "Eco"
+    assert wb.extra["day_kwh"] == 14.5
+
+    assert len(by_type["ha_climate"]) == 2
+    vitocal = next(d for d in by_type["ha_climate"] if "vitocal" in d.id)
+    assert "water_heater" in vitocal.capabilities
+    assert vitocal.extra["ww_current_temp"] == 43.0
+    assert vitocal.extra["outdoor_temp"] == 2.8
+
+    trv = next(d for d in by_type["ha_climate"] if "shellyblutrv" in d.id)
+    assert trv.room == "Partykeller"
+    assert trv.extra["valve_pct"] == 15
+    assert trv.extra["battery_pct"] == 67
+
+    assert len(by_type["ha_powerstation"]) == 1
+    ps = by_type["ha_powerstation"][0]
+    assert ps.extra["soc_pct"] == 83
+    assert ps.extra["ac_on"] is True
+
+    # Web enrichments for Epson + FRITZ!Box
+    epson_dev = Device(id="epson-1", ip="192.168.178.77", type="http_web", name="EPSON ET-3750", room="Partykeller")
+    fritz_dev = Device(id="fritz-1", ip="192.168.178.1", type="http_web", name="FRITZ!Box", room="Heizungskeller")
+    enrich = build_web_enrichments_from_states(sample_states, [epson_dev, fritz_dev])
+    assert enrich["epson-1"][0] == ["printer_ink"]
+    assert enrich["epson-1"][1]["ink_black"] == 96
+    assert enrich["fritz-1"][0] == ["router_guest_wifi"]
+    assert enrich["fritz-1"][1]["guest_wifi_on"] is False
+
+    # Apply web enrichments onto devices for voice tests
+    fritz_dev.capabilities = enrich["fritz-1"][0]
+    fritz_dev.extra = enrich["fritz-1"][1]
+    govee_dev = Device(
+        id="govee-1", ip="192.168.178.70", type="govee_lan",
+        name="Partykeller Wandbeleuchtung", room="Partykeller",
+        capabilities=["brightness", "rgb", "color_temp"], visible=True,
+    )
+    plug_dev = Device(
+        id="plug-1", ip="192.168.178.92", type="shelly_gen1",
+        name="Schuhtrockner", room="Eingang / Flur",
+        capabilities=["timer"], visible=True,
+    )
+    all_devs = rich_devices + [epson_dev, fritz_dev, govee_dev, plug_dev]
+
+    # Voice tests for Phase 1, 2 & 3
+    p_color = parse_voice_command_offline("Mach die Wandbeleuchtung im Partykeller blau auf 50 Prozent", all_devs)
+    assert p_color.intent == "switch"
+    assert p_color.actions[0].device_id == "govee-1"
+    assert p_color.actions[0].control == {"action": "set_rgb", "rgb": [20, 100, 255], "brightness": 50}
+
+    p_timer = parse_voice_command_offline("Schuhtrockner für 60 Minuten einschalten", all_devs)
+    assert p_timer.intent == "switch"
+    assert p_timer.actions[0].device_id == "plug-1"
+    assert p_timer.actions[0].control == {"action": "set_timer", "timer_seconds": 3600}
+
+    p_temp = parse_voice_command_offline("Heizung im Partykeller auf 21,5 Grad stellen", all_devs)
+    assert p_temp.intent == "switch"
+    assert p_temp.actions[0].device_id == trv.id
+    assert p_temp.actions[0].control == {"action": "climate_temperature", "temperature": 21.5}
+
+    p_boost = parse_voice_command_offline("Warmwasser Boost aktivieren", all_devs)
+    assert p_boost.intent == "switch"
+    assert p_boost.actions[0].control == {"action": "water_heater_boost"}
+
+    p_wb = parse_voice_command_offline("Wattpilot auf Eco stellen", all_devs)
+    assert p_wb.intent == "switch"
+    assert p_wb.actions[0].control == {"action": "wallbox_mode", "mode": "Eco"}
+
+    p_wifi = parse_voice_command_offline("Gast-WLAN einschalten", all_devs)
+    assert p_wifi.intent == "switch"
+    assert p_wifi.actions[0].control == {"action": "router_guest_wifi", "on": True}
+
+    # Test /api/devices/{id}/control dispatching HA service calls
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token="test-ha-token",
+        supervisor_api_base="http://127.0.0.1:1/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+    await app.state.runtime.store.merge_scan_results(all_devs)
+
+    service_calls: list[tuple[str, str, dict]] = []
+
+    async def _fake_call_service(session, domain: str, service: str, data: dict, *, timeout: float = 5.0) -> bool:
+        service_calls.append((domain, service, data))
+        return True
+
+    monkeypatch.setattr(app.state.runtime.ha_client, "call_service", _fake_call_service)
+
+    with TestClient(app) as client:
+        r_wb = client.post(
+            f"/api/devices/{wb.id}/control",
+            json={"action": "wallbox_current", "current_a": 10},
+        )
+        assert r_wb.status_code == 200
+        assert r_wb.json()["device"]["extra"]["max_current_a"] == 10
+
+        r_trv = client.post(
+            f"/api/devices/{trv.id}/control",
+            json={"action": "climate_temperature", "temperature": 21.5},
+        )
+        assert r_trv.status_code == 200
+        assert r_trv.json()["device"]["extra"]["target_temp"] == 21.5
+
+        r_ww = client.post(
+            f"/api/devices/{vitocal.id}/control",
+            json={"action": "water_heater_boost"},
+        )
+        assert r_ww.status_code == 200
+
+        r_ps = client.post(
+            f"/api/devices/{ps.id}/control",
+            json={"action": "powerstation_dc", "on": True},
+        )
+        assert r_ps.status_code == 200
+        assert r_ps.json()["device"]["extra"]["dc_on"] is True
+
+        r_wifi = client.post(
+            "/api/devices/fritz-1/control",
+            json={"action": "router_guest_wifi", "on": True},
+        )
+        assert r_wifi.status_code == 200
+        assert r_wifi.json()["device"]["extra"]["guest_wifi_on"] is True
+
+    assert service_calls == [
+        ("number", "set_value", {"entity_id": "number.wattpilot_1_max_charging_current", "value": 10}),
+        ("climate", "set_temperature", {"entity_id": "climate.shellyblutrv_f844773a2763", "temperature": 21.5}),
+        ("button", "press", {"entity_id": "button.e3_vitocal_einmalige_aufladung_aktivieren"}),
+        ("switch", "turn_on", {"entity_id": "switch.elite_200_v22517001688174_dc"}),
+        ("switch", "turn_on", {"entity_id": "switch.fritz_box_6591_cable_vodafone_wi_fi_fritz_box_gastzugang"}),
+    ]
+
 
 
 

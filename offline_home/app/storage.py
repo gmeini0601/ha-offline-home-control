@@ -10,7 +10,7 @@ import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -26,6 +26,9 @@ DeviceType = Literal[
     "http_web",
     "ha_entity",
     "ha_camera",
+    "ha_climate",
+    "ha_wallbox",
+    "ha_powerstation",
 ]
 SafetyMode = Literal["normal", "confirm", "readonly"]
 
@@ -79,6 +82,8 @@ class Device(BaseModel):
     ports: list[int] = Field(default_factory=list)
     switch_id: int = 0
     ha_entity_id: str | None = None
+    capabilities: list[str] = Field(default_factory=list)
+    extra: dict[str, Any] = Field(default_factory=dict)
     online: bool = True
     last_seen: str | None = None
     user_customized: dict[str, bool] = Field(
@@ -102,6 +107,26 @@ class ToggleRequest(BaseModel):
     """Optional payload for POST /api/devices/{id}/toggle."""
 
     on: bool | None = None
+
+
+class DeviceControlRequest(BaseModel):
+    """Unified payload for POST /api/devices/{id}/control across lights, timers, wallboxes, climate, etc."""
+
+    action: str
+    on: bool | None = None
+    brightness: int | None = None
+    rgb: list[int] | None = None
+    white: int | None = None
+    color_temp: int | None = None
+    effect: int | None = None
+    timer_seconds: int | None = None
+    temperature: float | None = None
+    ww_temperature: float | None = None
+    hvac_mode: str | None = None
+    mode: str | None = None
+    current_a: int | None = None
+    entity_id: str | None = None
+    value: Any = None
 
 
 class DeviceStore:
@@ -269,9 +294,11 @@ class DeviceStore:
         is_on: bool | None = None,
         power_w: float | None = None,
         online: bool | None = None,
+        capabilities: list[str] | None = None,
+        extra: dict[str, Any] | None = None,
         persist: bool = True,
     ) -> tuple[Device | None, bool]:
-        """Update live telemetry (is_on, power_w, online). Returns (device, changed)."""
+        """Update live telemetry (is_on, power_w, online, capabilities, extra). Returns (device, changed)."""
         async with self._lock:
             dev = self._devices.get(device_id)
             if dev is None:
@@ -291,6 +318,22 @@ class DeviceStore:
             if online is not None and dev.online != online:
                 dev.online = online
                 changed = True
+
+            if capabilities is not None:
+                merged_caps = sorted(set(dev.capabilities) | set(capabilities))
+                if merged_caps != dev.capabilities:
+                    dev.capabilities = merged_caps
+                    changed = True
+
+            if extra:
+                merged_extra = dict(dev.extra)
+                for key, val in extra.items():
+                    if val is None and key not in merged_extra:
+                        continue
+                    if merged_extra.get(key) != val:
+                        merged_extra[key] = val
+                        changed = True
+                dev.extra = merged_extra
 
             if online is True:
                 dev.last_seen = utc_now_iso()
@@ -418,7 +461,16 @@ class DeviceStore:
 
                 if existing.type == "http_web" and candidate.type != "http_web":
                     existing.type = candidate.type
-                elif candidate.type in ("shelly_gen1", "shelly_gen2", "govee_lan", "fronius"):
+                elif candidate.type in (
+                    "shelly_gen1",
+                    "shelly_gen2",
+                    "govee_lan",
+                    "fronius",
+                    "ha_camera",
+                    "ha_climate",
+                    "ha_wallbox",
+                    "ha_powerstation",
+                ):
                     existing.type = candidate.type
 
                 existing.ws_supported = (
@@ -436,6 +488,14 @@ class DeviceStore:
                     existing.ports = sorted(set(candidate.ports))
                 if candidate.ha_entity_id and not existing.ha_entity_id:
                     existing.ha_entity_id = candidate.ha_entity_id
+                if candidate.capabilities:
+                    existing.capabilities = sorted(
+                        set(existing.capabilities) | set(candidate.capabilities)
+                    )
+                if candidate.extra:
+                    merged_extra = dict(existing.extra)
+                    merged_extra.update(candidate.extra)
+                    existing.extra = merged_extra
                 if candidate.is_on is not None:
                     existing.is_on = candidate.is_on
                 if candidate.power_w is not None:

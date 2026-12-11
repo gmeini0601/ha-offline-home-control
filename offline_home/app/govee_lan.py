@@ -71,8 +71,18 @@ def parse_govee_scan_reply(
     )
 
 
-def parse_govee_status_reply(raw: bytes) -> bool | None:
-    """Parse a Govee UDP 4002 devStatus reply packet and return onOff boolean."""
+@dataclass
+class GoveeStatus:
+    """Rich live status returned by Govee UDP devStatus."""
+
+    is_on: bool
+    brightness: int | None = None
+    rgb: list[int] | None = None
+    color_temp: int | None = None
+
+
+def parse_govee_full_status_reply(raw: bytes) -> GoveeStatus | None:
+    """Parse a Govee UDP 4002 devStatus reply into rich GoveeStatus."""
     try:
         payload = json.loads(raw.decode("utf-8", errors="ignore"))
     except json.JSONDecodeError:
@@ -86,9 +96,50 @@ def parse_govee_status_reply(raw: bytes) -> bool | None:
     if not isinstance(data, dict) or "onOff" not in data:
         return None
     try:
-        return int(data["onOff"]) == 1
+        is_on = int(data["onOff"]) == 1
     except (TypeError, ValueError):
         return None
+
+    brightness: int | None = None
+    if "brightness" in data and data["brightness"] is not None:
+        try:
+            brightness = max(1, min(100, int(data["brightness"])))
+        except (TypeError, ValueError):
+            pass
+
+    rgb: list[int] | None = None
+    color = data.get("color")
+    if isinstance(color, dict):
+        try:
+            r = max(0, min(255, int(color.get("r", 0))))
+            g = max(0, min(255, int(color.get("g", 0))))
+            b = max(0, min(255, int(color.get("b", 0))))
+            if r or g or b:
+                rgb = [r, g, b]
+        except (TypeError, ValueError):
+            pass
+
+    color_temp: int | None = None
+    if data.get("colorTemInKelvin"):
+        try:
+            ct = int(data["colorTemInKelvin"])
+            if 1500 <= ct <= 10000:
+                color_temp = ct
+        except (TypeError, ValueError):
+            pass
+
+    return GoveeStatus(
+        is_on=is_on,
+        brightness=brightness,
+        rgb=rgb,
+        color_temp=color_temp,
+    )
+
+
+def parse_govee_status_reply(raw: bytes) -> bool | None:
+    """Parse a Govee UDP 4002 devStatus reply packet and return onOff boolean."""
+    st = parse_govee_full_status_reply(raw)
+    return st.is_on if st is not None else None
 
 
 def _subnet_broadcast(subnet: str) -> str | None:
@@ -215,18 +266,17 @@ async def scan_govee_lan(
     return devices
 
 
-async def send_govee_turn(
+async def _send_govee_udp(
     ip: str,
-    on: bool,
+    cmd: str,
+    data: dict,
     *,
     control_port: int = GOVEE_CONTROL_PORT,
 ) -> None:
-    """Turn a Govee LAN device ON or OFF locally via UDP port 4003."""
     payload = json.dumps(
-        {"msg": {"cmd": "turn", "data": {"value": 1 if on else 0}}},
+        {"msg": {"cmd": cmd, "data": data}},
         separators=(",", ":"),
     ).encode("utf-8")
-
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
     try:
         sock.sendto(payload, (ip, control_port))
@@ -234,14 +284,82 @@ async def send_govee_turn(
         sock.close()
 
 
-async def poll_govee_statuses(
+async def send_govee_turn(
+    ip: str,
+    on: bool,
+    *,
+    control_port: int = GOVEE_CONTROL_PORT,
+) -> None:
+    """Turn a Govee LAN device ON or OFF locally via UDP port 4003."""
+    await _send_govee_udp(
+        ip, "turn", {"value": 1 if on else 0}, control_port=control_port
+    )
+
+
+async def send_govee_brightness(
+    ip: str,
+    brightness: int,
+    *,
+    control_port: int = GOVEE_CONTROL_PORT,
+) -> None:
+    """Set Govee LAN brightness (1..100%) locally via UDP port 4003."""
+    clamped = max(1, min(100, int(brightness)))
+    await _send_govee_udp(
+        ip, "brightness", {"value": clamped}, control_port=control_port
+    )
+
+
+async def send_govee_color(
+    ip: str,
+    r: int,
+    g: int,
+    b: int,
+    *,
+    control_port: int = GOVEE_CONTROL_PORT,
+) -> None:
+    """Set Govee LAN RGB color locally via UDP port 4003."""
+    await _send_govee_udp(
+        ip,
+        "colorwc",
+        {
+            "color": {
+                "r": max(0, min(255, int(r))),
+                "g": max(0, min(255, int(g))),
+                "b": max(0, min(255, int(b))),
+            },
+            "colorTemInKelvin": 0,
+        },
+        control_port=control_port,
+    )
+
+
+async def send_govee_color_temp(
+    ip: str,
+    kelvin: int,
+    *,
+    control_port: int = GOVEE_CONTROL_PORT,
+) -> None:
+    """Set Govee LAN color temperature (2000..9000 K) locally via UDP port 4003."""
+    clamped = max(2000, min(9000, int(kelvin)))
+    await _send_govee_udp(
+        ip,
+        "colorwc",
+        {
+            "color": {"r": 0, "g": 0, "b": 0},
+            "colorTemInKelvin": clamped,
+        },
+        control_port=control_port,
+    )
+
+
+async def poll_govee_details(
     ips: list[str],
     *,
     timeout: float = 1.0,
     listen_port: int = GOVEE_LISTEN_PORT,
     control_port: int = GOVEE_CONTROL_PORT,
-) -> dict[str, bool]:
-    """Query devStatus on UDP 4003 for all known Govee IPs and collect replies on UDP 4002."""
+) -> dict[str, GoveeStatus]:
+    """Query devStatus on UDP 4003 and collect full GoveeStatus replies on UDP 4002."""
     if not ips:
         return {}
     try:
@@ -252,7 +370,7 @@ async def poll_govee_statuses(
     send_sock = _open_udp_sender()
     loop = asyncio.get_running_loop()
     expected = set(ips)
-    results: dict[str, bool] = {}
+    results: dict[str, GoveeStatus] = {}
     all_done = asyncio.Event()
 
     class _StatusProto(asyncio.DatagramProtocol):
@@ -260,7 +378,7 @@ async def poll_govee_statuses(
             sender_ip = addr[0]
             if sender_ip not in expected:
                 return
-            st = parse_govee_status_reply(data)
+            st = parse_govee_full_status_reply(data)
             if st is not None:
                 results[sender_ip] = st
                 if len(results) >= len(expected):
@@ -289,3 +407,17 @@ async def poll_govee_statuses(
         send_sock.close()
 
     return results
+
+
+async def poll_govee_statuses(
+    ips: list[str],
+    *,
+    timeout: float = 1.0,
+    listen_port: int = GOVEE_LISTEN_PORT,
+    control_port: int = GOVEE_CONTROL_PORT,
+) -> dict[str, bool]:
+    """Query devStatus on UDP 4003 for all known Govee IPs and return ip -> onOff boolean."""
+    details = await poll_govee_details(
+        ips, timeout=timeout, listen_port=listen_port, control_port=control_port
+    )
+    return {ip: st.is_on for ip, st in details.items()}

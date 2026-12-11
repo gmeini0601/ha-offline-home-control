@@ -137,13 +137,14 @@ def _format_watts_de(watts: float | None) -> str:
 
 @dataclass
 class PlannedAction:
-    """Single switch action planned by the voice engine."""
+    """Single switch or rich control action planned by the voice engine."""
 
     device_id: str
     device_name: str
     room: str
     on: bool | None  # True=ON, False=OFF, None=toggle
     safety_mode: str = "normal"
+    control: dict[str, Any] | None = None
 
 
 @dataclass
@@ -156,6 +157,38 @@ class VoicePlan:
     actions: list[PlannedAction] = field(default_factory=list)
     skipped_readonly: list[str] = field(default_factory=list)
     require_confirm: bool = False
+
+
+_COLOR_PRESETS_DE: dict[str, tuple[str, Any]] = {
+    "rot": ("rgb", [255, 30, 30]),
+    "gruen": ("rgb", [20, 230, 60]),
+    "blau": ("rgb", [20, 100, 255]),
+    "gelb": ("rgb", [255, 215, 0]),
+    "orange": ("rgb", [255, 115, 0]),
+    "lila": ("rgb", [165, 45, 255]),
+    "violett": ("rgb", [150, 40, 255]),
+    "pink": ("rgb", [255, 45, 150]),
+    "rosa": ("rgb", [255, 105, 180]),
+    "tuerkis": ("rgb", [0, 225, 225]),
+    "cyan": ("rgb", [0, 225, 225]),
+    "warmweiss": ("ct", 2700),
+    "neutralweiss": ("ct", 4000),
+    "kaltweiss": ("ct", 6000),
+    "tageslicht": ("ct", 6000),
+    "weiss": ("ct", 4000),
+}
+_BRIGHTNESS_RE = re.compile(r"\b(\d{1,3})\s*(?:%|prozent)\b", re.IGNORECASE)
+_TIMER_RE = re.compile(
+    r"\b(?:f[uü]r\s+)?(\d{1,3})\s*(minuten?|min\.?|stunden?|std\.?|sekunden?|sek\.?)\b",
+    re.IGNORECASE,
+)
+_TEMP_RE = re.compile(r"\b(\d{1,2}(?:[.,]\d)?)\s*(?:grad|°\s*c?)\b", re.IGNORECASE)
+_GUEST_WIFI_RE = re.compile(r"\b(gast[\s-]?wlan|gastzugang|guest[\s-]?wifi)\b", re.IGNORECASE)
+_WW_BOOST_RE = re.compile(
+    r"\b(warmwasser.*(?:boost|auflad|einmalig)|(?:boost|einmalig\w*\s+auflad\w*).*warmwasser)\b",
+    re.IGNORECASE,
+)
+_WALLBOX_RE = re.compile(r"\b(wattpilot|wallbox|ladestation|e-?auto\s+laden)\b", re.IGNORECASE)
 
 
 def _detect_action(text: str) -> SwitchAction | None:
@@ -329,6 +362,147 @@ def parse_voice_command_offline(
     if not raw:
         return VoicePlan(intent="unknown", source="offline", reply="Bitte gib einen Befehl ein.")
 
+    # 0A) FRITZ!Box Guest Wi-Fi ("Gast-WLAN einschalten / ausschalten")
+    if _GUEST_WIFI_RE.search(raw):
+        act_wifi = _detect_action(raw)
+        router = next(
+            (d for d in devices if "router_guest_wifi" in d.capabilities), None
+        )
+        if router and act_wifi in ("on", "off"):
+            want_on = act_wifi == "on"
+            return VoicePlan(
+                intent="switch",
+                source="offline",
+                reply=f"Gast-WLAN {'eingeschaltet' if want_on else 'ausgeschaltet'}.",
+                actions=[
+                    PlannedAction(
+                        device_id=router.id,
+                        device_name=router.name,
+                        room=router.room,
+                        on=want_on,
+                        safety_mode=router.safety_mode,
+                        control={"action": "router_guest_wifi", "on": want_on},
+                    )
+                ],
+            )
+
+    # 0B) Viessmann Warmwasser Boost ("Warmwasser Boost aktivieren")
+    if _WW_BOOST_RE.search(raw):
+        ww_dev = next(
+            (d for d in devices if d.type == "ha_climate" and "water_heater" in d.capabilities),
+            None,
+        )
+        if ww_dev:
+            return VoicePlan(
+                intent="switch",
+                source="offline",
+                reply=f"Einmalige Warmwasser-Aufladung für {ww_dev.name} gestartet.",
+                actions=[
+                    PlannedAction(
+                        device_id=ww_dev.id,
+                        device_name=ww_dev.name,
+                        room=ww_dev.room,
+                        on=True,
+                        safety_mode=ww_dev.safety_mode,
+                        control={"action": "water_heater_boost"},
+                    )
+                ],
+            )
+
+    # 0C) Wallbox commands ("Wattpilot auf Eco stellen", "Wattpilot laden starten/stoppen")
+    if _WALLBOX_RE.search(raw):
+        wallboxes = [d for d in devices if d.visible and d.type == "ha_wallbox"]
+        if wallboxes:
+            norm_raw = _normalize(raw)
+            matched_wb = _match_devices_by_name(
+                norm_raw, {t for t in norm_raw.split() if len(t) >= 2}, wallboxes
+            ) or wallboxes[:1]
+            wb_ctrl: dict[str, Any] | None = None
+            wb_reply = ""
+            if re.search(r"\b(eco|pv|ueberschuss|überschuss)\b", raw, re.IGNORECASE):
+                wb_ctrl = {"action": "wallbox_mode", "mode": "Eco"}
+                wb_reply = f"{matched_wb[0].name} auf Eco-Modus gestellt."
+            elif re.search(r"\b(next\s*trip|nächste\s*fahrt|naechste\s*fahrt)\b", raw, re.IGNORECASE):
+                wb_ctrl = {"action": "wallbox_mode", "mode": "Next Trip"}
+                wb_reply = f"{matched_wb[0].name} auf Next-Trip-Modus gestellt."
+            elif re.search(r"\b(default|standard|normal)\b", raw, re.IGNORECASE):
+                wb_ctrl = {"action": "wallbox_mode", "mode": "Default"}
+                wb_reply = f"{matched_wb[0].name} auf Standard-Modus gestellt."
+            elif _detect_action(raw) == "off":
+                wb_ctrl = {"action": "wallbox_stop"}
+                wb_reply = f"Laden an {matched_wb[0].name} gestoppt."
+            elif _detect_action(raw) == "on":
+                wb_ctrl = {"action": "wallbox_start"}
+                wb_reply = f"Laden an {matched_wb[0].name} gestartet."
+            if wb_ctrl:
+                return VoicePlan(
+                    intent="switch",
+                    source="offline",
+                    reply=wb_reply,
+                    actions=[
+                        PlannedAction(
+                            device_id=wb.id,
+                            device_name=wb.name,
+                            room=wb.room,
+                            on=wb_ctrl["action"] != "wallbox_stop",
+                            safety_mode=wb.safety_mode,
+                            control=wb_ctrl,
+                        )
+                        for wb in matched_wb
+                    ],
+                )
+
+    # 0D) Climate / TRV temperature ("Heizung im Partykeller auf 21 Grad stellen")
+    temp_m = _TEMP_RE.search(raw)
+    if temp_m:
+        temp_val = round(float(temp_m.group(1).replace(",", ".")), 1)
+        climates = [d for d in devices if d.visible and d.type == "ha_climate"]
+        if climates and 5.0 <= temp_val <= 60.0:
+            norm_raw = _normalize(raw)
+            tokens = {t for t in norm_raw.split() if t not in _STOPWORDS and len(t) >= 3}
+            is_ww = "warmwasser" in norm_raw
+            if is_ww:
+                ww_targets = [d for d in climates if "water_heater" in d.capabilities]
+                if ww_targets:
+                    return VoicePlan(
+                        intent="switch",
+                        source="offline",
+                        reply=f"Warmwasser auf {temp_val:.0f} °C eingestellt.",
+                        actions=[
+                            PlannedAction(
+                                device_id=ww_targets[0].id,
+                                device_name=ww_targets[0].name,
+                                room=ww_targets[0].room,
+                                on=True,
+                                safety_mode=ww_targets[0].safety_mode,
+                                control={"action": "water_heater_temperature", "ww_temperature": temp_val},
+                            )
+                        ],
+                    )
+            matched_rooms = _match_rooms(norm_raw, tokens, climates)
+            if matched_rooms:
+                c_targets = [d for d in climates if d.room.strip() in set(matched_rooms)]
+            else:
+                c_targets = _match_devices_by_name(norm_raw, tokens, climates) or climates[:1]
+            if c_targets and 5.0 <= temp_val <= 30.0:
+                names = ", ".join(d.name for d in c_targets)
+                return VoicePlan(
+                    intent="switch",
+                    source="offline",
+                    reply=f"{names} auf {temp_val:g} °C eingestellt.",
+                    actions=[
+                        PlannedAction(
+                            device_id=d.id,
+                            device_name=d.name,
+                            room=d.room,
+                            on=True,
+                            safety_mode=d.safety_mode,
+                            control={"action": "climate_temperature", "temperature": temp_val},
+                        )
+                        for d in c_targets
+                    ],
+                )
+
     # 1) Energy / PV queries
     if _ENERGY_QUERY_RE.search(raw) and _detect_action(raw) is None:
         return _answer_energy_query(energy, devices)
@@ -337,7 +511,32 @@ def parse_voice_command_offline(
     if _STATUS_QUERY_RE.search(raw) and _detect_action(raw) is None:
         return _answer_status_query(raw, devices)
 
+    # Detect optional color / brightness / timer modifiers before normal switch parsing
+    norm_full = _normalize(raw)
+    color_choice: tuple[str, Any] | None = None
+    color_word = ""
+    for cname, cspec in _COLOR_PRESETS_DE.items():
+        if re.search(rf"\b{cname}\b", norm_full):
+            color_choice = cspec
+            color_word = cname
+            break
+    bright_m = _BRIGHTNESS_RE.search(raw)
+    brightness_val = max(1, min(100, int(bright_m.group(1)))) if bright_m else None
+    timer_m = _TIMER_RE.search(raw)
+    timer_secs: int | None = None
+    if timer_m:
+        qty = int(timer_m.group(1))
+        unit_l = timer_m.group(2).lower()
+        if unit_l.startswith(("std", "stunde")):
+            timer_secs = qty * 3600
+        elif unit_l.startswith(("sek",)):
+            timer_secs = qty
+        else:
+            timer_secs = qty * 60
+
     action = _detect_action(raw)
+    if action is None and (color_choice is not None or brightness_val is not None or timer_secs is not None):
+        action = "on"
     if action is None:
         return VoicePlan(
             intent="unknown",
@@ -356,8 +555,10 @@ def parse_voice_command_offline(
         main_text = raw[: excl_match.start()].strip()
 
     main_norm = _normalize(main_text)
+    extra_skip = set(_COLOR_PRESETS_DE.keys()) | {"prozent", "minuten", "minute", "min", "stunden", "stunde", "std", "sekunden", "sek", "fuer", "auf", "dimmen", "stellen", "farbe"}
     meaningful_tokens = {
-        t for t in main_norm.split() if t not in _STOPWORDS and len(t) >= 2
+        t for t in main_norm.split()
+        if t not in _STOPWORDS and t not in extra_skip and not t.isdigit() and len(t) >= 2
     }
     wants_lights_only = bool(_LIGHT_QUERY_RE.search(main_text))
 
@@ -437,6 +638,21 @@ def parse_voice_command_offline(
             continue
         if dev.safety_mode == "confirm":
             has_confirm_device = True
+        ctrl_payload: dict[str, Any] | None = None
+        if timer_secs is not None and desired_on is True:
+            ctrl_payload = {"action": "set_timer", "timer_seconds": timer_secs}
+        elif color_choice is not None:
+            ctype, cval = color_choice
+            if ctype == "rgb":
+                ctrl_payload = {"action": "set_rgb", "rgb": cval}
+                if brightness_val is not None:
+                    ctrl_payload["brightness"] = brightness_val
+            else:
+                ctrl_payload = {"action": "set_color_temp", "color_temp": cval}
+                if brightness_val is not None:
+                    ctrl_payload["brightness"] = brightness_val
+        elif brightness_val is not None:
+            ctrl_payload = {"action": "set_brightness", "brightness": brightness_val}
         actions.append(
             PlannedAction(
                 device_id=dev.id,
@@ -444,6 +660,7 @@ def parse_voice_command_offline(
                 room=dev.room,
                 on=desired_on,
                 safety_mode=dev.safety_mode,
+                control=ctrl_payload,
             )
         )
 
@@ -455,10 +672,32 @@ def parse_voice_command_offline(
             skipped_readonly=skipped_readonly,
         )
 
+    custom_reply = ""
+    if timer_secs is not None and desired_on is True:
+        mins = max(1, round(timer_secs / 60))
+        custom_reply = (
+            f"{actions[0].device_name} für {mins} Min eingeschaltet."
+            if len(actions) == 1
+            else f"{len(actions)} Geräte für {mins} Min eingeschaltet."
+        )
+    elif color_choice is not None or brightness_val is not None:
+        parts = []
+        if color_word:
+            parts.append(color_word.replace("ue", "ü").replace("weiss", "weiß"))
+        if brightness_val is not None:
+            parts.append(f"{brightness_val} %")
+        desc = " · ".join(parts)
+        custom_reply = (
+            f"{actions[0].device_name} eingestellt ({desc})."
+            if len(actions) == 1
+            else f"{len(actions)} Lichter eingestellt ({desc})."
+        )
+
     require_confirm = has_confirm_device or (is_global_mass and len(actions) > 4)
     return VoicePlan(
         intent="switch",
         source="offline",
+        reply=custom_reply,
         actions=actions,
         skipped_readonly=skipped_readonly,
         require_confirm=require_confirm,

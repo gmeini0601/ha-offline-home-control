@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.6.0
+
+- **Zusatzfunktionen & Detail-Steuerungs-Sheets für alle Gerätetypen (Phasen 1–3 komplett!):**
+  - **2-Ebenen-Bedienung:** Ein normaler Tipp auf Licht-/Schalterkacheln schaltet weiterhin sofort An/Aus. Das neue **Regler-Icon** oben rechts auf jeder Kachel (oder langes Drücken) öffnet ein maßgeschneidertes Detail-Sheet – auch im Familien-Modus ohne PIN!
+  - **Phase 1 (100 % lokal & offline):**
+    - **Farb- & Dimm-Lichter (Govee H61A2, Shelly RGBW2, Shelly Duo RGBW GU10):** Helligkeits-Slider, 12 Farb-Presets + freier Farbwähler, Farbtemperatur (Kelvin), Weiß-Kanal, Lichteffekte + Live-Farbpunkt & Helligkeit direkt auf der Kachel.
+    - **Shelly Steckdosen & Relais:** Lokaler **Auto-Aus-Timer** (`15 / 30 / 60 Min / 2 Std`) direkt im Shelly-Chip (inkl. Restzeit-Badge `⏱`), Gesamtverbrauch (kWh), Gerätetemperatur (°C) & WLAN-Signal.
+    - **Fronius Wechselrichter:** Solar-Detail-Sheet mit PV-Erzeugung, BYD-Akku-SoC, Hausverbrauch, Netz, Tagesertrag & Autarkie + Button zur Web-UI.
+  - **Phase 2 (Wallboxen & Heizung über HA-Bridge):**
+    - **Fronius Wattpilot 1 & 2 (`ha_wallbox`):** Start/Stopp/Sofortladen, Lademodus (`Standard` / `Eco` / `Next Trip`), Ladestrom-Slider (`6–16 A`), Phasenwahl (`Auto` / `1P` / `3P`), PV-Überschuss & Boost, Tages-/Gesamt-kWh.
+    - **Viessmann E3 Vitocal 16 & Shelly BLU TRV (`ha_climate`):** Große `−` / `+` Temperatur-Regler (`0,5 °C`), Ist-/Soll-Temperatur, Ventilöffnung/Batterie (TRV), Außen-/Vorlauftemperatur sowie **Warmwasser-Temperatur & „🔥 Einmalige Aufladung (Boost)“**.
+  - **Phase 3 (Komfort-Extras):**
+    - **Bluetti Elite 200 V2 (`ha_powerstation`):** Akkustand-Balken (SoC), AC-/DC-Ausgänge schalten, Restlaufzeit & USV-Modus.
+    - **EPSON ET-3750 (`printer_ink`):** CMYK-Tintenstände direkt als farbige Balken & Mini-Punkte auf der Kachel.
+    - **FRITZ!Box (`router_guest_wifi`):** Gast-WLAN direkt umschaltbar.
+  - **Erweiterte Sprachbefehle (lokal offline):** Versteht jetzt auch Farben & Helligkeit (*„Wandbeleuchtung blau auf 50 Prozent“*), Timer (*„Schuhtrockner für 60 Minuten einschalten“*), Temperaturen (*„Heizung im Partykeller auf 21 Grad“*), *„Warmwasser Boost“*, *„Wattpilot auf Eco“* und *„Gast-WLAN an/aus“*.
+
 ## 1.5.1
 
 - **PWA- & Browser-Cache-Fix (keine veralteten Stylesheets mehr nach Updates):**

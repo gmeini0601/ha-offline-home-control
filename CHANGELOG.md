@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0
+
+- Komplett-Integration aller Zusatzfunktionen (Phasen 1–3) mit Detail-Steuerungs-Sheets & Live-Kachel-Indikatoren: Govee & Shelly RGBW/Duo Lichtsteuerung (Helligkeit, RGB, Kelvin, Effekte), lokale Shelly Auto-Aus-Timer & kWh/Temperatur, Fronius Energie-Detail, Fronius Wattpilot Wallboxen, Viessmann Vitocal + Shelly BLU TRV Heizung/Warmwasser-Boost, Bluetti Powerstation, Epson CMYK-Tintenstände, FRITZ!Box Gast-WLAN sowie erweiterte deutsche Sprachbefehle.
+
 ## 1.5.1
 
 - Fix für veraltetes CSS/JS in der PWA und im direkten Chrome-Zugriff (`http://192.168.178.195:8099`): automatisches `?v=<version>`-Cache-Busting, `no-cache`-Revalidierung und Network-First Service Worker.

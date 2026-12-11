@@ -5,15 +5,23 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import Any
 
 import aiohttp
 import websockets
 from fastapi import WebSocket
 
-from .govee_lan import poll_govee_statuses, send_govee_turn
+from .govee_lan import (
+    poll_govee_details,
+    send_govee_brightness,
+    send_govee_color,
+    send_govee_color_temp,
+    send_govee_turn,
+)
 from .ha_client import HomeAssistantClient
-from .storage import Device, DeviceStore, utc_now_iso
+from .ha_rich import build_rich_ha_devices_from_states, build_web_enrichments_from_states
+from .storage import Device, DeviceControlRequest, DeviceStore, utc_now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +29,7 @@ logger = logging.getLogger(__name__)
 def extract_fronius_energy(
     payload: dict[str, Any], *, source_ip: str = "", source_name: str = ""
 ) -> dict[str, Any] | None:
-    """Extract local Fronius energy telemetry (PV, load, grid, battery, SOC) from GetPowerFlowRealtimeData."""
+    """Extract local Fronius energy telemetry (PV, load, grid, battery, SOC, day/total kWh) from GetPowerFlowRealtimeData."""
     data_block = payload.get("Body", {}).get("Data")
     if not isinstance(data_block, dict):
         return None
@@ -42,6 +50,9 @@ def extract_fronius_energy(
     load_w = round(abs(raw_load), 1) if raw_load is not None else None
     grid_w = _opt_float(site.get("P_Grid"))
     battery_w = _opt_float(site.get("P_Akku"))
+    autonomy_pct = _opt_float(site.get("rel_Autonomy"))
+    e_day = _opt_float(site.get("E_Day"))
+    e_total = _opt_float(site.get("E_Total"))
 
     battery_soc: float | None = None
     inverters = data_block.get("Inverters")
@@ -62,6 +73,9 @@ def extract_fronius_energy(
         "grid_w": grid_w,  # > 0 Netzbezug (Import), < 0 Einspeisung (Export)
         "battery_w": battery_w,  # < 0 Laden, > 0 Entladen
         "battery_soc": battery_soc,
+        "autonomy_pct": round(autonomy_pct, 0) if autonomy_pct is not None else None,
+        "day_kwh": round(e_day / 1000.0, 2) if e_day is not None else None,
+        "total_kwh": round(e_total / 1000.0, 1) if e_total is not None else None,
         "source_ip": source_ip,
         "source_name": source_name,
         "updated_at": utc_now_iso(),
@@ -220,6 +234,209 @@ def extract_shelly_gen1_telemetry(
                 pass
 
     return is_on, power_w
+
+
+def extract_shelly_gen1_rich(
+    payload: dict[str, Any],
+    *,
+    model: str | None = None,
+    switch_id: int = 0,
+) -> tuple[list[str], dict[str, Any]]:
+    """Extract capabilities and rich live state from a Shelly Gen1 /status payload."""
+    caps: set[str] = {"timer"}
+    extra: dict[str, Any] = {}
+    model_l = (model or "").lower()
+
+    lights = payload.get("lights")
+    relays = payload.get("relays")
+    mode = str(payload.get("mode") or "").lower()
+
+    if isinstance(lights, list) and len(lights) > switch_id and isinstance(lights[switch_id], dict):
+        light = lights[switch_id]
+        caps.add("brightness")
+        if mode:
+            extra["mode"] = mode
+        elif light.get("mode"):
+            extra["mode"] = str(light["mode"]).lower()
+
+        # RGBW2 uses 'gain' in color mode and 'brightness' in white mode; Bulb uses both
+        if extra.get("mode") == "color" and light.get("gain") is not None:
+            try:
+                extra["brightness"] = max(0, min(100, int(light["gain"])))
+            except (TypeError, ValueError):
+                pass
+        elif light.get("brightness") is not None:
+            try:
+                extra["brightness"] = max(0, min(100, int(light["brightness"])))
+            except (TypeError, ValueError):
+                pass
+        elif light.get("gain") is not None:
+            try:
+                extra["brightness"] = max(0, min(100, int(light["gain"])))
+            except (TypeError, ValueError):
+                pass
+
+        if all(k in light for k in ("red", "green", "blue")):
+            caps.add("rgb")
+            try:
+                extra["rgb"] = [
+                    max(0, min(255, int(light["red"]))),
+                    max(0, min(255, int(light["green"]))),
+                    max(0, min(255, int(light["blue"]))),
+                ]
+            except (TypeError, ValueError):
+                pass
+
+        if "white" in light:
+            caps.add("white_channel")
+            try:
+                extra["white"] = max(0, min(255, int(light["white"])))
+            except (TypeError, ValueError):
+                pass
+
+        if "temp" in light or any(k in model_l for k in ("shcb", "bulb", "duo")):
+            caps.add("color_temp")
+            if light.get("temp") is not None:
+                try:
+                    extra["color_temp"] = int(light["temp"])
+                except (TypeError, ValueError):
+                    pass
+
+        if "effect" in light or any(k in model_l for k in ("rgbw2", "shcb", "bulb")):
+            caps.add("effects")
+            if light.get("effect") is not None:
+                try:
+                    extra["effect"] = int(light["effect"])
+                except (TypeError, ValueError):
+                    pass
+
+        if light.get("timer_remaining") is not None:
+            try:
+                extra["timer_remaining"] = max(0, int(light["timer_remaining"]))
+            except (TypeError, ValueError):
+                pass
+
+    if isinstance(relays, list) and len(relays) > switch_id and isinstance(relays[switch_id], dict):
+        relay = relays[switch_id]
+        if relay.get("timer_remaining") is not None:
+            try:
+                extra["timer_remaining"] = max(0, int(relay["timer_remaining"]))
+            except (TypeError, ValueError):
+                pass
+
+    meters = payload.get("meters")
+    if isinstance(meters, list) and len(meters) > switch_id and isinstance(meters[switch_id], dict):
+        total_wmin = meters[switch_id].get("total")
+        if total_wmin is not None:
+            try:
+                # Shelly Gen1 meters[0].total is in Watt-minutes -> convert to kWh
+                extra["energy_kwh"] = round(float(total_wmin) / 60000.0, 2)
+                caps.add("energy")
+            except (TypeError, ValueError):
+                pass
+
+    tmp = payload.get("tmp")
+    if isinstance(tmp, dict) and tmp.get("tC") is not None:
+        try:
+            extra["temperature_c"] = round(float(tmp["tC"]), 1)
+            caps.add("temperature")
+        except (TypeError, ValueError):
+            pass
+    elif payload.get("temperature") is not None:
+        try:
+            extra["temperature_c"] = round(float(payload["temperature"]), 1)
+            caps.add("temperature")
+        except (TypeError, ValueError):
+            pass
+
+    wifi = payload.get("wifi_sta")
+    if isinstance(wifi, dict) and wifi.get("rssi") is not None:
+        try:
+            extra["rssi"] = int(wifi["rssi"])
+        except (TypeError, ValueError):
+            pass
+
+    return sorted(caps), extra
+
+
+def extract_shelly_gen2_rich(
+    payload: dict[str, Any], switch_id: int = 0
+) -> tuple[list[str], dict[str, Any]]:
+    """Extract capabilities and rich telemetry from a Shelly Gen2/3/4 status or NotifyStatus dict."""
+    caps: set[str] = {"timer"}
+    extra: dict[str, Any] = {}
+
+    for key_prefix, _ in GEN2_COMPONENT_PREFIXES:
+        block = payload.get(f"{key_prefix}:{switch_id}")
+        if not isinstance(block, dict):
+            continue
+        if key_prefix in ("light", "rgbw", "rgb", "cct"):
+            caps.add("brightness")
+            if block.get("brightness") is not None:
+                try:
+                    extra["brightness"] = max(0, min(100, int(block["brightness"])))
+                except (TypeError, ValueError):
+                    pass
+        if key_prefix in ("rgbw", "rgb"):
+            caps.add("rgb")
+            rgb = block.get("rgb")
+            if isinstance(rgb, list) and len(rgb) == 3:
+                try:
+                    extra["rgb"] = [int(rgb[0]), int(rgb[1]), int(rgb[2])]
+                except (TypeError, ValueError):
+                    pass
+        if key_prefix == "rgbw":
+            caps.add("white_channel")
+            if block.get("white") is not None:
+                try:
+                    extra["white"] = max(0, min(255, int(block["white"])))
+                except (TypeError, ValueError):
+                    pass
+        if key_prefix == "cct":
+            caps.add("color_temp")
+            if block.get("ct") is not None:
+                try:
+                    extra["color_temp"] = int(block["ct"])
+                except (TypeError, ValueError):
+                    pass
+
+        aenergy = block.get("aenergy")
+        if isinstance(aenergy, dict) and aenergy.get("total") is not None:
+            try:
+                extra["energy_kwh"] = round(float(aenergy["total"]) / 1000.0, 2)
+                caps.add("energy")
+            except (TypeError, ValueError):
+                pass
+
+        temp = block.get("temperature")
+        if isinstance(temp, dict) and temp.get("tC") is not None:
+            try:
+                extra["temperature_c"] = round(float(temp["tC"]), 1)
+                caps.add("temperature")
+            except (TypeError, ValueError):
+                pass
+
+        if block.get("timer_started_at") and block.get("timer_duration"):
+            try:
+                rem = int(
+                    (float(block["timer_started_at"]) + float(block["timer_duration"]))
+                    - time.time()
+                )
+                extra["timer_remaining"] = max(0, rem)
+            except (TypeError, ValueError):
+                pass
+        elif "timer_duration" in block and not block.get("timer_duration"):
+            extra["timer_remaining"] = 0
+        break
+
+    wifi = payload.get("wifi")
+    if isinstance(wifi, dict) and wifi.get("rssi") is not None:
+        try:
+            extra["rssi"] = int(wifi["rssi"])
+        except (TypeError, ValueError):
+            pass
+
+    return sorted(caps), extra
 
 
 class ClientWSManager:
@@ -459,12 +676,15 @@ class _ShellyGen2Connection:
             is_on, power_w = extract_shelly_gen2_telemetry(
                 telemetry_block, self.switch_id
             )
-            if is_on is not None or power_w is not None:
+            caps, extra = extract_shelly_gen2_rich(telemetry_block, self.switch_id)
+            if is_on is not None or power_w is not None or extra:
                 dev, changed = await self.store.update_runtime_state(
                     self.device_id,
                     is_on=is_on,
                     power_w=power_w,
                     online=True,
+                    capabilities=caps,
+                    extra=extra or None,
                     persist=True,
                 )
                 if dev and changed:
@@ -474,7 +694,7 @@ class _ShellyGen2Connection:
 
 
 class DeviceControllerManager:
-    """Coordinates Shelly Gen2 WS connections, Shelly Gen1/Fronius polling, and toggling."""
+    """Coordinates Shelly Gen2 WS connections, Shelly Gen1/Fronius/Govee/HA polling, and rich controls."""
 
     def __init__(
         self,
@@ -484,12 +704,14 @@ class DeviceControllerManager:
         *,
         gen1_poll_interval: int = 3,
         fronius_poll_interval: int = 5,
+        ha_rich_poll_interval: int = 15,
     ) -> None:
         self.store = store
         self.ws_bridge = ws_bridge
         self.ha_client = ha_client
         self.gen1_poll_interval = gen1_poll_interval
         self.fronius_poll_interval = fronius_poll_interval
+        self.ha_rich_poll_interval = ha_rich_poll_interval
 
         self._gen2_conns: dict[str, _ShellyGen2Connection] = {}
         self._gen1_endpoints: dict[str, str] = {}
@@ -499,6 +721,7 @@ class DeviceControllerManager:
         self._gen1_task: asyncio.Task[None] | None = None
         self._fronius_task: asyncio.Task[None] | None = None
         self._govee_task: asyncio.Task[None] | None = None
+        self._ha_rich_task: asyncio.Task[None] | None = None
         self._running = False
         self.latest_energy: dict[str, Any] | None = None
 
@@ -517,10 +740,14 @@ class DeviceControllerManager:
         self._govee_task = asyncio.create_task(
             self._govee_poll_loop(), name="govee-lan-poller"
         )
+        if self.ha_client.enabled:
+            self._ha_rich_task = asyncio.create_task(
+                self._ha_rich_poll_loop(), name="ha-rich-poller"
+            )
 
     async def stop(self) -> None:
         self._running = False
-        for task in (self._gen1_task, self._fronius_task, self._govee_task):
+        for task in (self._gen1_task, self._fronius_task, self._govee_task, self._ha_rich_task):
             if task is not None:
                 task.cancel()
                 try:
@@ -530,6 +757,7 @@ class DeviceControllerManager:
         self._gen1_task = None
         self._fronius_task = None
         self._govee_task = None
+        self._ha_rich_task = None
 
         await asyncio.gather(
             *(conn.stop() for conn in self._gen2_conns.values()),
@@ -608,11 +836,16 @@ class DeviceControllerManager:
                     return
                 self._gen1_last_status[device.id] = data
                 is_on, power_w = extract_shelly_gen1_telemetry(data, device.switch_id)
+                caps, extra = extract_shelly_gen1_rich(
+                    data, model=device.model, switch_id=device.switch_id
+                )
                 updated, changed = await self.store.update_runtime_state(
                     device.id,
                     is_on=is_on,
                     power_w=power_w,
                     online=True,
+                    capabilities=caps,
+                    extra=extra or None,
                     persist=True,
                 )
                 if updated and changed:
@@ -629,7 +862,7 @@ class DeviceControllerManager:
                 )
 
     async def _fronius_poll_loop(self) -> None:
-        """Poll Fronius inverters for live PV Watt telemetry."""
+        """Poll Fronius inverters for live PV Watt & detailed solar telemetry."""
         while self._running:
             try:
                 devices = await self.store.list_devices()
@@ -680,10 +913,22 @@ class DeviceControllerManager:
                             {"type": "energy_update", "energy": energy}
                         )
 
+                    fronius_extra = {
+                        "pv_w": energy.get("pv_w"),
+                        "load_w": energy.get("load_w"),
+                        "grid_w": energy.get("grid_w"),
+                        "battery_w": energy.get("battery_w"),
+                        "battery_soc": energy.get("battery_soc"),
+                        "autonomy_pct": energy.get("autonomy_pct"),
+                        "day_kwh": energy.get("day_kwh"),
+                        "total_kwh": energy.get("total_kwh"),
+                    }
                     updated, changed = await self.store.update_runtime_state(
                         device.id,
                         power_w=energy["pv_w"],
                         online=True,
+                        capabilities=["solar_detail"],
+                        extra=fronius_extra,
                         persist=True,
                     )
                     if updated and changed:
@@ -697,7 +942,7 @@ class DeviceControllerManager:
             pass
 
     async def _govee_poll_loop(self) -> None:
-        """Poll local Govee LAN devices every 6s via UDP 4003/4002 for live ON/OFF status."""
+        """Poll local Govee LAN devices every 6s via UDP 4003/4002 for live status, brightness & color."""
         while self._running:
             try:
                 devices = await self.store.list_devices()
@@ -705,15 +950,25 @@ class DeviceControllerManager:
                     dev for dev in devices if dev.type == "govee_lan" and dev.ip
                 ]
                 if govee_devices:
-                    statuses = await poll_govee_statuses(
+                    details = await poll_govee_details(
                         [d.ip for d in govee_devices], timeout=1.0
                     )
                     for dev in govee_devices:
-                        if dev.ip in statuses:
+                        st = details.get(dev.ip)
+                        if st is not None:
+                            extra: dict[str, Any] = {}
+                            if st.brightness is not None:
+                                extra["brightness"] = st.brightness
+                            if st.rgb is not None:
+                                extra["rgb"] = st.rgb
+                            if st.color_temp is not None:
+                                extra["color_temp"] = st.color_temp
                             updated, changed = await self.store.update_runtime_state(
                                 dev.id,
-                                is_on=statuses[dev.ip],
+                                is_on=st.is_on,
                                 online=True,
+                                capabilities=["brightness", "rgb", "color_temp"],
+                                extra=extra or None,
                                 persist=True,
                             )
                             if updated and changed:
@@ -729,6 +984,92 @@ class DeviceControllerManager:
                 logger.debug("Fehler im Govee-LAN-Polling: %s", exc)
 
             await asyncio.sleep(6)
+
+    async def refresh_ha_rich_devices(self, *, merge_new: bool = False) -> None:
+        """Fetch live HA states to update Wallboxes, Climate/TRVs, Powerstations, Epson ink & FRITZ!Box Guest Wi-Fi."""
+        if not self.ha_client.enabled:
+            return
+        session = self._http_session
+        owns = False
+        if session is None:
+            session = aiohttp.ClientSession()
+            owns = True
+        try:
+            states = await self.ha_client.fetch_all_states(session, timeout=5.0)
+            if not states:
+                return
+
+            areas: dict[str, str] = {}
+            if merge_new:
+                areas = await self.ha_client.fetch_entity_areas(session, timeout=5.0)
+
+            rich_devices = build_rich_ha_devices_from_states(states, area_by_entity=areas)
+            if merge_new and rich_devices:
+                all_devs, _, new_cnt = await self.store.merge_scan_results(rich_devices)
+                if new_cnt > 0:
+                    rooms = await self.store.list_rooms()
+                    await self.ws_bridge.broadcast(
+                        {
+                            "type": "devices_sync",
+                            "devices": [d.model_dump(mode="json") for d in all_devs],
+                            "rooms": rooms,
+                            "new_count": new_cnt,
+                        }
+                    )
+            else:
+                for cand in rich_devices:
+                    existing = await self.store.get_device(cand.id)
+                    if existing is None:
+                        continue
+                    updated, changed = await self.store.update_runtime_state(
+                        cand.id,
+                        is_on=cand.is_on,
+                        power_w=cand.power_w,
+                        online=cand.online,
+                        capabilities=cand.capabilities,
+                        extra=cand.extra,
+                        persist=True,
+                    )
+                    if updated and changed:
+                        await self.ws_bridge.broadcast(
+                            {"type": "device_update", "device": updated.model_dump(mode="json")}
+                        )
+
+            # Enrich existing web devices (Epson ink levels, FRITZ!Box Guest Wi-Fi)
+            current_devices = await self.store.list_devices()
+            enrichments = build_web_enrichments_from_states(states, current_devices)
+            for dev_id, (caps, extra) in enrichments.items():
+                updated, changed = await self.store.update_runtime_state(
+                    dev_id,
+                    capabilities=caps,
+                    extra=extra,
+                    persist=True,
+                )
+                if updated and changed:
+                    await self.ws_bridge.broadcast(
+                        {"type": "device_update", "device": updated.model_dump(mode="json")}
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Fehler im HA-Rich-Polling: %s", exc)
+        finally:
+            if owns:
+                await session.close()
+
+    async def _ha_rich_poll_loop(self) -> None:
+        """Periodically sync live telemetry for HA Wallboxes, Climate/TRVs, Powerstations, Printer & Router."""
+        await asyncio.sleep(2.5)
+        first = True
+        while self._running:
+            try:
+                await self.refresh_ha_rich_devices(merge_new=first)
+                first = False
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("HA-Rich-Loop Fehler: %s", exc)
+            await asyncio.sleep(self.ha_rich_poll_interval)
 
     async def toggle_device(
         self, device: Device, *, on: bool | None = None
@@ -937,6 +1278,466 @@ class DeviceControllerManager:
 
         updated, _ = await self.store.update_runtime_state(
             device.id, is_on=new_state, online=True, persist=True
+        )
+        assert updated is not None
+        await self.ws_bridge.broadcast(
+            {"type": "device_update", "device": updated.model_dump(mode="json")}
+        )
+        return updated
+
+    async def control_device(
+        self, device: Device, req: DeviceControlRequest
+    ) -> Device:
+        """Execute a rich control action (brightness, color, timer, wallbox, climate, powerstation, router)."""
+        if device.safety_mode == "readonly":
+            raise PermissionError(
+                f"Gerät '{device.name}' ist im Nur-Messen-Modus (Schaltschutz)."
+            )
+
+        action = (req.action or "").strip().lower()
+        if action in ("turn", "toggle"):
+            return await self.toggle_device(device, on=req.on)
+
+        if device.type == "govee_lan":
+            return await self._control_govee_lan(device, req)
+        if device.type == "shelly_gen1":
+            return await self._control_shelly_gen1(device, req)
+        if device.type == "shelly_gen2":
+            return await self._control_shelly_gen2(device, req)
+        if device.type in ("ha_wallbox", "ha_climate", "ha_powerstation") or action == "router_guest_wifi":
+            return await self._control_ha_rich(device, req)
+
+        raise ValueError(
+            f"Aktion '{req.action}' wird von Gerätetyp '{device.type}' nicht unterstützt."
+        )
+
+    async def _control_govee_lan(
+        self, device: Device, req: DeviceControlRequest
+    ) -> Device:
+        if not device.ip:
+            raise RuntimeError(f"Govee-Gerät '{device.name}' hat keine IP-Adresse.")
+
+        action = req.action.strip().lower()
+        extra_patch: dict[str, Any] = {}
+        new_is_on: bool | None = device.is_on
+
+        if action == "set_brightness" and req.brightness is not None:
+            val = max(1, min(100, int(req.brightness)))
+            if not device.is_on:
+                await send_govee_turn(device.ip, True)
+            await send_govee_brightness(device.ip, val)
+            extra_patch["brightness"] = val
+            new_is_on = True
+        elif action == "set_rgb" and req.rgb and len(req.rgb) == 3:
+            r, g, b = (max(0, min(255, int(c))) for c in req.rgb)
+            if not device.is_on:
+                await send_govee_turn(device.ip, True)
+            await send_govee_color(device.ip, r, g, b)
+            extra_patch["rgb"] = [r, g, b]
+            extra_patch["color_temp"] = None
+            new_is_on = True
+            if req.brightness is not None:
+                val = max(1, min(100, int(req.brightness)))
+                await send_govee_brightness(device.ip, val)
+                extra_patch["brightness"] = val
+        elif action == "set_color_temp" and req.color_temp is not None:
+            kelvin = max(2000, min(9000, int(req.color_temp)))
+            if not device.is_on:
+                await send_govee_turn(device.ip, True)
+            await send_govee_color_temp(device.ip, kelvin)
+            extra_patch["color_temp"] = kelvin
+            extra_patch["rgb"] = None
+            new_is_on = True
+            if req.brightness is not None:
+                val = max(1, min(100, int(req.brightness)))
+                await send_govee_brightness(device.ip, val)
+                extra_patch["brightness"] = val
+        else:
+            raise ValueError(f"Unbekannte Govee-Aktion: '{req.action}'")
+
+        updated, _ = await self.store.update_runtime_state(
+            device.id,
+            is_on=new_is_on,
+            online=True,
+            capabilities=["brightness", "rgb", "color_temp"],
+            extra=extra_patch,
+            persist=True,
+        )
+        assert updated is not None
+        await self.ws_bridge.broadcast(
+            {"type": "device_update", "device": updated.model_dump(mode="json")}
+        )
+        return updated
+
+    async def _control_shelly_gen1(
+        self, device: Device, req: DeviceControlRequest
+    ) -> Device:
+        action = req.action.strip().lower()
+        params: dict[str, str] = {}
+        extra_patch: dict[str, Any] = {}
+        model_l = (device.model or "").lower()
+        is_rgbw2 = "rgbw2" in model_l or "shrgbw2" in model_l
+
+        if action == "set_brightness" and req.brightness is not None:
+            val = max(1, min(100, int(req.brightness)))
+            params["turn"] = "on"
+            if is_rgbw2 or device.extra.get("mode") == "color":
+                params["gain"] = str(val)
+            else:
+                params["brightness"] = str(val)
+                params["gain"] = str(val)
+            extra_patch["brightness"] = val
+        elif action == "set_rgb" and req.rgb and len(req.rgb) == 3:
+            r, g, b = (max(0, min(255, int(c))) for c in req.rgb)
+            params["turn"] = "on"
+            if not is_rgbw2:
+                params["mode"] = "color"
+            params["red"] = str(r)
+            params["green"] = str(g)
+            params["blue"] = str(b)
+            if req.brightness is not None:
+                val = max(1, min(100, int(req.brightness)))
+                params["gain"] = str(val)
+                extra_patch["brightness"] = val
+            extra_patch["rgb"] = [r, g, b]
+            extra_patch["mode"] = "color"
+        elif action == "set_white" and req.white is not None:
+            w = max(0, min(255, int(req.white)))
+            params["turn"] = "on"
+            params["white"] = str(w)
+            extra_patch["white"] = w
+        elif action == "set_color_temp" and req.color_temp is not None:
+            kelvin = max(2700, min(6500, int(req.color_temp)))
+            params["turn"] = "on"
+            params["mode"] = "white"
+            params["temp"] = str(kelvin)
+            if req.brightness is not None:
+                val = max(1, min(100, int(req.brightness)))
+                params["brightness"] = str(val)
+                extra_patch["brightness"] = val
+            extra_patch["color_temp"] = kelvin
+            extra_patch["mode"] = "white"
+        elif action == "set_effect" and req.effect is not None:
+            eff = max(0, min(6, int(req.effect)))
+            params["turn"] = "on"
+            params["effect"] = str(eff)
+            extra_patch["effect"] = eff
+        elif action == "set_timer" and req.timer_seconds is not None:
+            secs = max(0, min(86400, int(req.timer_seconds)))
+            params["turn"] = "on"
+            params["timer"] = str(secs)
+            extra_patch["timer_remaining"] = secs
+        else:
+            raise ValueError(f"Unbekannte Shelly-Gen1-Aktion: '{req.action}'")
+
+        endpoints = detect_shelly_gen1_endpoints(
+            status_payload=self._gen1_last_status.get(device.id),
+            model=device.model,
+            cached=self._gen1_endpoints.get(device.id),
+        )
+        session = self._http_session
+        owns = False
+        if session is None:
+            session = aiohttp.ClientSession()
+            owns = True
+
+        try:
+            is_on: bool | None = None
+            last_status = 0
+            for ep in endpoints:
+                url = f"http://{device.ip}/{ep}/{device.switch_id}"
+                async with session.get(
+                    url, params=params, timeout=aiohttp.ClientTimeout(total=3.0)
+                ) as resp:
+                    last_status = resp.status
+                    if resp.status == 404:
+                        continue
+                    if resp.status != 200:
+                        raise RuntimeError(f"Shelly Gen1 antwortete mit HTTP {resp.status}")
+                    self._gen1_endpoints[device.id] = ep
+                    data = await resp.json(content_type=None)
+                    if isinstance(data, dict):
+                        if "ison" in data:
+                            is_on = bool(data["ison"])
+                        if "timer_remaining" in data:
+                            try:
+                                extra_patch["timer_remaining"] = max(0, int(data["timer_remaining"]))
+                            except (TypeError, ValueError):
+                                pass
+                    if is_on is None:
+                        is_on = True
+                    break
+
+            if is_on is None:
+                raise RuntimeError(
+                    f"Shelly Gen1 antwortete mit HTTP {last_status or 404}"
+                )
+        finally:
+            if owns:
+                await session.close()
+
+        updated, _ = await self.store.update_runtime_state(
+            device.id,
+            is_on=is_on,
+            online=True,
+            extra=extra_patch,
+            persist=True,
+        )
+        assert updated is not None
+        await self.ws_bridge.broadcast(
+            {"type": "device_update", "device": updated.model_dump(mode="json")}
+        )
+        return updated
+
+    async def _control_shelly_gen2(
+        self, device: Device, req: DeviceControlRequest
+    ) -> Device:
+        action = req.action.strip().lower()
+        conn = self._gen2_conns.get(device.id)
+        comp = (conn.component if conn else None) or self._gen2_components.get(device.id) or "Switch"
+        rpc_params: dict[str, Any] = {"id": device.switch_id}
+        extra_patch: dict[str, Any] = {}
+
+        if action == "set_timer" and req.timer_seconds is not None:
+            secs = max(0, min(86400, int(req.timer_seconds)))
+            rpc_params["on"] = True
+            if secs > 0:
+                rpc_params["toggle_after"] = secs
+            extra_patch["timer_remaining"] = secs
+        elif action == "set_brightness" and req.brightness is not None:
+            val = max(1, min(100, int(req.brightness)))
+            rpc_params["on"] = True
+            rpc_params["brightness"] = val
+            extra_patch["brightness"] = val
+        elif action == "set_rgb" and req.rgb and len(req.rgb) == 3:
+            rgb = [max(0, min(255, int(c))) for c in req.rgb]
+            rpc_params["on"] = True
+            rpc_params["rgb"] = rgb
+            extra_patch["rgb"] = rgb
+        elif action == "set_color_temp" and req.color_temp is not None:
+            kelvin = max(2700, min(6500, int(req.color_temp)))
+            rpc_params["on"] = True
+            rpc_params["ct"] = kelvin
+            extra_patch["color_temp"] = kelvin
+        else:
+            raise ValueError(f"Unbekannte Shelly-Gen2-Aktion: '{req.action}'")
+
+        session = self._http_session
+        owns = False
+        if session is None:
+            session = aiohttp.ClientSession()
+            owns = True
+        try:
+            url = f"http://{device.ip}/rpc/{comp}.Set"
+            async with session.post(
+                url, json=rpc_params, timeout=aiohttp.ClientTimeout(total=3.0)
+            ) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"Shelly Gen2 RPC antwortete mit HTTP {resp.status}")
+        finally:
+            if owns:
+                await session.close()
+
+        updated, _ = await self.store.update_runtime_state(
+            device.id,
+            is_on=True,
+            online=True,
+            extra=extra_patch,
+            persist=True,
+        )
+        assert updated is not None
+        await self.ws_bridge.broadcast(
+            {"type": "device_update", "device": updated.model_dump(mode="json")}
+        )
+        return updated
+
+    async def _control_ha_rich(
+        self, device: Device, req: DeviceControlRequest
+    ) -> Device:
+        if not self.ha_client.enabled:
+            raise RuntimeError("Home-Assistant-API nicht verfügbar.")
+
+        action = req.action.strip().lower()
+        entities = device.extra.get("entities") or {}
+        extra_patch: dict[str, Any] = {}
+        new_is_on: bool | None = None
+
+        domain = ""
+        service = ""
+        payload: dict[str, Any] = {}
+
+        if action == "wallbox_start":
+            eid = entities.get("start")
+            if not eid:
+                raise ValueError("Start-Entity für Wallbox fehlt.")
+            domain, service, payload = "button", "press", {"entity_id": eid}
+            new_is_on = True
+        elif action == "wallbox_stop":
+            eid = entities.get("stop")
+            if not eid:
+                raise ValueError("Stopp-Entity für Wallbox fehlt.")
+            domain, service, payload = "button", "press", {"entity_id": eid}
+            new_is_on = False
+        elif action == "wallbox_force":
+            eid = entities.get("force")
+            if not eid:
+                raise ValueError("Sofortladen-Entity für Wallbox fehlt.")
+            domain, service, payload = "button", "press", {"entity_id": eid}
+            new_is_on = True
+        elif action == "wallbox_mode" and req.mode:
+            eid = entities.get("charging_mode") or device.ha_entity_id
+            domain, service, payload = (
+                "select",
+                "select_option",
+                {"entity_id": eid, "option": req.mode},
+            )
+            extra_patch["mode"] = req.mode
+        elif action == "wallbox_phase" and req.mode:
+            eid = entities.get("phase_switch")
+            if not eid:
+                raise ValueError("Phasenwahl-Entity fehlt.")
+            domain, service, payload = (
+                "select",
+                "select_option",
+                {"entity_id": eid, "option": req.mode},
+            )
+            extra_patch["phase_mode"] = req.mode
+        elif action == "wallbox_current" and req.current_a is not None:
+            eid = entities.get("max_current")
+            if not eid:
+                raise ValueError("Ladestrom-Entity fehlt.")
+            amps = max(6, min(32, int(req.current_a)))
+            domain, service, payload = (
+                "number",
+                "set_value",
+                {"entity_id": eid, "value": amps},
+            )
+            extra_patch["max_current_a"] = amps
+        elif action == "wallbox_pv_surplus" and req.on is not None:
+            eid = entities.get("pv_surplus")
+            if not eid:
+                raise ValueError("PV-Überschuss-Entity fehlt.")
+            domain = "switch"
+            service = "turn_on" if req.on else "turn_off"
+            payload = {"entity_id": eid}
+            extra_patch["pv_surplus"] = req.on
+        elif action == "wallbox_boost" and req.on is not None:
+            eid = entities.get("boost")
+            if not eid:
+                raise ValueError("Boost-Entity fehlt.")
+            domain = "switch"
+            service = "turn_on" if req.on else "turn_off"
+            payload = {"entity_id": eid}
+            extra_patch["boost"] = req.on
+        elif action == "climate_temperature" and req.temperature is not None:
+            eid = entities.get("climate") or device.ha_entity_id
+            temp = round(float(req.temperature), 1)
+            domain, service, payload = (
+                "climate",
+                "set_temperature",
+                {"entity_id": eid, "temperature": temp},
+            )
+            extra_patch["target_temp"] = temp
+        elif action == "climate_mode" and req.hvac_mode:
+            eid = entities.get("climate") or device.ha_entity_id
+            domain, service, payload = (
+                "climate",
+                "set_hvac_mode",
+                {"entity_id": eid, "hvac_mode": req.hvac_mode},
+            )
+            extra_patch["hvac_mode"] = req.hvac_mode
+            new_is_on = req.hvac_mode != "off"
+        elif action == "water_heater_temperature" and req.ww_temperature is not None:
+            temp = round(float(req.ww_temperature), 1)
+            if entities.get("water_heater"):
+                domain, service, payload = (
+                    "water_heater",
+                    "set_temperature",
+                    {"entity_id": entities["water_heater"], "temperature": temp},
+                )
+            elif entities.get("ww_temperature"):
+                domain, service, payload = (
+                    "number",
+                    "set_value",
+                    {"entity_id": entities["ww_temperature"], "value": temp},
+                )
+            else:
+                raise ValueError("Warmwasser-Entity fehlt.")
+            extra_patch["ww_target_temp"] = temp
+        elif action == "water_heater_boost":
+            eid = entities.get("ww_boost")
+            if not eid:
+                raise ValueError("Warmwasser-Boost-Entity fehlt.")
+            domain, service, payload = "button", "press", {"entity_id": eid}
+        elif action == "water_heater_mode" and req.mode:
+            eid = entities.get("ww_mode")
+            if not eid:
+                raise ValueError("Warmwasser-Modus-Entity fehlt.")
+            domain, service, payload = (
+                "select",
+                "select_option",
+                {"entity_id": eid, "option": req.mode},
+            )
+            extra_patch["ww_mode"] = req.mode
+        elif action == "powerstation_ac" and req.on is not None:
+            eid = entities.get("ac") or device.ha_entity_id
+            domain = "switch"
+            service = "turn_on" if req.on else "turn_off"
+            payload = {"entity_id": eid}
+            extra_patch["ac_on"] = req.on
+            new_is_on = req.on or bool(device.extra.get("dc_on"))
+        elif action == "powerstation_dc" and req.on is not None:
+            eid = entities.get("dc")
+            if not eid:
+                raise ValueError("DC-Ausgang-Entity fehlt.")
+            domain = "switch"
+            service = "turn_on" if req.on else "turn_off"
+            payload = {"entity_id": eid}
+            extra_patch["dc_on"] = req.on
+            new_is_on = req.on or bool(device.extra.get("ac_on"))
+        elif action == "powerstation_mode" and req.mode:
+            eid = entities.get("working_mode")
+            if not eid:
+                raise ValueError("Betriebsmodus-Entity fehlt.")
+            domain, service, payload = (
+                "select",
+                "select_option",
+                {"entity_id": eid, "option": req.mode},
+            )
+            extra_patch["working_mode"] = req.mode
+        elif action == "router_guest_wifi" and req.on is not None:
+            eid = entities.get("guest_wifi") or device.extra.get("guest_wifi_entity")
+            if not eid:
+                raise ValueError("Gast-WLAN-Entity fehlt.")
+            domain = "switch"
+            service = "turn_on" if req.on else "turn_off"
+            payload = {"entity_id": eid}
+            extra_patch["guest_wifi_on"] = req.on
+        else:
+            raise ValueError(f"Unbekannte HA-Steuerungsaktion: '{req.action}'")
+
+        session = self._http_session
+        owns = False
+        if session is None:
+            session = aiohttp.ClientSession()
+            owns = True
+        try:
+            ok = await self.ha_client.call_service(session, domain, service, payload)
+        finally:
+            if owns:
+                await session.close()
+
+        if not ok:
+            raise RuntimeError(
+                f"Home-Assistant-Dienst {domain}.{service} konnte nicht ausgeführt werden."
+            )
+
+        updated, _ = await self.store.update_runtime_state(
+            device.id,
+            is_on=new_is_on,
+            online=True,
+            extra=extra_patch or None,
+            persist=True,
         )
         assert updated is not None
         await self.ws_bridge.broadcast(

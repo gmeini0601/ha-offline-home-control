@@ -25,7 +25,7 @@ from .ha_ws import HAEventMonitor, build_doorbell_payload, proxy_camera_webrtc
 from .recorder import CameraRecorderManager
 from .scanner import collect_resync_enrichments, scan_network
 from .shelly_cloud import fetch_shelly_cloud_rooms
-from .storage import DeviceStore, DeviceUpdate, ToggleRequest
+from .storage import DeviceControlRequest, DeviceStore, DeviceUpdate, ToggleRequest
 from .voice import (
     parse_voice_command_gemini,
     parse_voice_command_offline,
@@ -484,6 +484,36 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
         return {"device": updated.model_dump(mode="json")}
 
+    @application.post("/api/devices/{device_id}/control")
+    async def control_device(
+        device_id: str,
+        body: DeviceControlRequest,
+    ) -> dict[str, Any]:
+        device = await runtime.store.get_device(device_id)
+        if device is None:
+            raise HTTPException(status_code=404, detail="Gerät nicht gefunden.")
+
+        try:
+            updated = await runtime.controllers.control_device(device, body)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Steuerung '%s' für %s (%s) fehlgeschlagen: %s",
+                body.action,
+                device.name,
+                device.ip,
+                exc,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail=f"Steuerung fehlgeschlagen: {exc}",
+            ) from exc
+
+        return {"device": updated.model_dump(mode="json")}
+
     @application.post("/api/rooms/turn-off")
     async def turn_off_room(body: RoomTurnOffRequest) -> dict[str, Any]:
         target_room = body.room.strip()
@@ -620,12 +650,18 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 return
             prev_state = dev.is_on
             try:
-                updated = await runtime.controllers.toggle_device(dev, on=act.on)
+                if act.control:
+                    updated = await runtime.controllers.control_device(
+                        dev, DeviceControlRequest(**act.control)
+                    )
+                else:
+                    updated = await runtime.controllers.toggle_device(dev, on=act.on)
                 executed.append(updated.model_dump(mode="json"))
-                if isinstance(prev_state, bool):
-                    undo_actions.append({"id": dev.id, "on": prev_state})
-                elif isinstance(updated.is_on, bool):
-                    undo_actions.append({"id": dev.id, "on": not updated.is_on})
+                if not act.control:
+                    if isinstance(prev_state, bool):
+                        undo_actions.append({"id": dev.id, "on": prev_state})
+                    elif isinstance(updated.is_on, bool):
+                        undo_actions.append({"id": dev.id, "on": not updated.is_on})
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Sprachbefehl für %s fehlgeschlagen: %s", dev.name, exc)
                 failed.append(dev.name)

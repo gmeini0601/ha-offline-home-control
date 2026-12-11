@@ -14,6 +14,7 @@ import aiohttp
 from .dns_lookup import reverse_dns_lookup
 from .govee_lan import scan_govee_lan
 from .ha_client import HAMatch, HAMetadataIndex, HomeAssistantClient
+from .ha_rich import build_rich_ha_devices_from_states, build_web_enrichments_from_states
 from .room_inference import infer_room_from_name
 from .storage import Device, DeviceType, is_default_device_name
 from .vendors import lookup_vendor, normalize_mac, read_arp_table
@@ -464,9 +465,14 @@ async def scan_network(
             if ha_client and ha_client.enabled
             else asyncio.sleep(0, result=[])
         )
+        ha_areas_task = (
+            ha_client.fetch_entity_areas(session)
+            if ha_client and ha_client.enabled
+            else asyncio.sleep(0, result={})
+        )
         govee_task = scan_govee_lan(subnet=subnet, timeout=max(timeout, 1.8))
-        probes_raw, ha_index, ha_cameras, govee_found = await asyncio.gather(
-            probe_task, ha_task, cameras_task, govee_task
+        probes_raw, ha_index, ha_cameras, ha_areas, govee_found = await asyncio.gather(
+            probe_task, ha_task, cameras_task, ha_areas_task, govee_task
         )
 
     arp_map = read_arp_table(arp_path)
@@ -496,6 +502,11 @@ async def scan_network(
             (ha_match.room if ha_match and ha_match.room else "")
             or infer_room_from_name(name, vendor=vendor, device_type=probe.device_type)
         )
+        init_caps: list[str] = []
+        if probe.device_type == "fronius":
+            init_caps = ["solar_detail"]
+        elif probe.device_type in ("shelly_gen1", "shelly_gen2"):
+            init_caps = ["timer"]
 
         discovered_by_ip[probe.ip] = len(discovered)
         discovered.append(
@@ -518,6 +529,7 @@ async def scan_network(
                 gen=probe.gen,
                 ports=probe.open_ports,
                 ha_entity_id=ha_match.entity_id if ha_match else None,
+                capabilities=init_caps,
                 online=True,
             )
         )
@@ -551,6 +563,7 @@ async def scan_network(
             firmware=gdev.firmware,
             ports=[4003],
             ha_entity_id=ha_match.entity_id if ha_match else None,
+            capabilities=["brightness", "rgb", "color_temp"],
             online=True,
         )
         if gdev.ip in discovered_by_ip:
@@ -561,11 +574,30 @@ async def scan_network(
     if ha_cameras:
         discovered.extend(ha_cameras)
 
+    ha_states_list = list(ha_index.states_by_entity.values())
+    rich_ha_devices = (
+        build_rich_ha_devices_from_states(ha_states_list, area_by_entity=ha_areas)
+        if ha_states_list
+        else []
+    )
+    if rich_ha_devices:
+        discovered.extend(rich_ha_devices)
+
+    if ha_states_list:
+        web_enrich = build_web_enrichments_from_states(ha_states_list, discovered)
+        if web_enrich:
+            for dev in discovered:
+                if dev.id in web_enrich:
+                    caps, extra = web_enrich[dev.id]
+                    dev.capabilities = sorted(set(dev.capabilities) | set(caps))
+                    dev.extra.update(extra)
+
     logger.info(
-        "Netzwerk-Scan abgeschlossen: %d aktive Geräte erkannt (inkl. %d Govee LAN, %d HA-Kameras).",
+        "Netzwerk-Scan abgeschlossen: %d aktive Geräte erkannt (inkl. %d Govee LAN, %d HA-Kameras, %d HA-Zusatzgeräte).",
         len(discovered),
         len(govee_found),
         len(ha_cameras),
+        len(rich_ha_devices),
     )
     return discovered
 

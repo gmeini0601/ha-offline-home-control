@@ -194,6 +194,17 @@
 
   const elToastContainer = document.getElementById("toast-container");
 
+  // Universal Rich Detail Control Modal Refs
+  const elDetailBackdrop = document.getElementById("detail-modal-backdrop");
+  const elDetailTitle = document.getElementById("detail-modal-title");
+  const elDetailSubtitle = document.getElementById("detail-modal-subtitle");
+  const elDetailCloseBtn = document.getElementById("detail-close-btn");
+  const elDetailBody = document.getElementById("detail-modal-body");
+
+  let activeDetailDeviceId = null;
+  let longPressTimer = null;
+  let longPressTriggered = false;
+
   const TYPE_LABELS = {
     shelly_gen2: "Shelly (Gen2/3/4 · WebSocket)",
     shelly_gen1: "Shelly (Gen1 · Lokal HTTP)",
@@ -202,6 +213,9 @@
     http_web: "Lokale Weboberfläche",
     ha_entity: "Home Assistant Entität",
     ha_camera: "Home Assistant Kamera (Live WebRTC)",
+    ha_wallbox: "Fronius Wattpilot Wallbox",
+    ha_climate: "Heizung / Thermostat",
+    ha_powerstation: "Powerstation (Bluetti)",
   };
 
   function isSwitchable(device) {
@@ -215,6 +229,37 @@
 
   function isCamera(device) {
     return device.type === "ha_camera";
+  }
+
+  function hasCapability(device, cap) {
+    return Array.isArray(device.capabilities) && device.capabilities.includes(cap);
+  }
+
+  function hasRichControls(device) {
+    if (isCamera(device)) return false;
+    if (Array.isArray(device.capabilities) && device.capabilities.length > 0) {
+      return true;
+    }
+    return (
+      device.type === "govee_lan" ||
+      device.type === "shelly_gen1" ||
+      device.type === "shelly_gen2" ||
+      device.type === "fronius" ||
+      device.type === "ha_wallbox" ||
+      device.type === "ha_climate" ||
+      device.type === "ha_powerstation"
+    );
+  }
+
+  function opensDetailDirectly(device) {
+    return (
+      device.type === "fronius" ||
+      device.type === "ha_wallbox" ||
+      device.type === "ha_climate" ||
+      device.type === "ha_powerstation" ||
+      hasCapability(device, "printer_ink") ||
+      hasCapability(device, "router_guest_wifi")
+    );
   }
 
   function hapticTap() {
@@ -305,6 +350,28 @@
       </svg>`;
     }
 
+    if (device.type === "ha_wallbox") {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="3" width="12" height="18" rx="2"/>
+        <path d="M10 8l-2 4h3l-1 4"/>
+        <path d="M16 7h2a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/>
+      </svg>`;
+    }
+
+    if (device.type === "ha_climate") {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0Z"/>
+      </svg>`;
+    }
+
+    if (device.type === "ha_powerstation") {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="7" width="18" height="11" rx="2"/>
+        <path d="M22 11v3"/>
+        <path d="M11.5 9.5 9 13h2.5l-1 3 3-4H11l.5-2.5Z" fill="currentColor" stroke="none"/>
+      </svg>`;
+    }
+
     if (device.type === "fronius") {
       return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="12" r="4"/>
@@ -315,6 +382,8 @@
     if (isSwitchable(device)) {
       if (
         device.type === "govee_lan" ||
+        hasCapability(device, "rgb") ||
+        hasCapability(device, "brightness") ||
         name.includes("licht") ||
         name.includes("lampe") ||
         name.includes("spot") ||
@@ -339,7 +408,14 @@
       </svg>`;
     }
 
-    if (vendor.includes("bambu") || name.includes("drucker") || name.includes("printer")) {
+    if (
+      vendor.includes("bambu") ||
+      vendor.includes("epson") ||
+      name.includes("epson") ||
+      name.includes("drucker") ||
+      name.includes("printer") ||
+      hasCapability(device, "printer_ink")
+    ) {
       return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M6 9V3h12v6"/>
         <rect x="4" y="9" width="16" height="8" rx="2"/>
@@ -1147,7 +1223,11 @@
         const switchable = isSwitchable(device);
         const camera = isCamera(device);
         const isOnline = device.online !== false;
-        const isOn = switchable && isOnline && device.is_on === true;
+        const extra = device.extra || {};
+        const isOn =
+          (switchable || device.type === "ha_wallbox" || device.type === "ha_powerstation") &&
+          isOnline &&
+          device.is_on === true;
         const isBusy = state.busyIds.has(device.id);
         const isFav = Boolean(device.favorite);
         const safetyMode = device.safety_mode || "normal";
@@ -1156,6 +1236,9 @@
         if (isOn) tileClasses.push("is-on");
         if (camera) tileClasses.push("type-camera");
         else if (device.type === "fronius") tileClasses.push("type-fronius");
+        else if (device.type === "ha_wallbox") tileClasses.push("type-wallbox");
+        else if (device.type === "ha_climate") tileClasses.push("type-climate");
+        else if (device.type === "ha_powerstation") tileClasses.push("type-powerstation");
         else if (!switchable) tileClasses.push("type-web");
         if (!isOnline) tileClasses.push("is-offline");
         if (isBusy) tileClasses.push("is-busy");
@@ -1167,21 +1250,85 @@
           device.ip ||
           "Lokal";
 
+        let statePrefixHtml = "";
         let stateLabel = "";
+        let rightBadgeHtml = "";
+
         if (camera) {
           stateLabel = isOnline ? "Live-Ansicht" : "Offline";
+        } else if (device.type === "ha_wallbox") {
+          const wbMode = extra.mode || "Standard";
+          const carSt = (extra.car_state || "").toLowerCase();
+          stateLabel = !isOnline
+            ? "Offline"
+            : isOn || carSt === "charging"
+              ? `${wbMode} · Lädt`
+              : `${wbMode} · Bereit`;
+          if (typeof extra.day_kwh === "number" && extra.day_kwh > 0) {
+            rightBadgeHtml = `<span class="tile-power">${extra.day_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh</span>`;
+          }
+        } else if (device.type === "ha_climate") {
+          const curT = typeof extra.current_temp === "number" ? extra.current_temp : null;
+          const tgtT = typeof extra.target_temp === "number" ? extra.target_temp : null;
+          if (hasCapability(device, "water_heater") && typeof extra.ww_current_temp === "number") {
+            stateLabel = `WW ${extra.ww_current_temp.toLocaleString("de-DE", { maximumFractionDigits: 0 })} °C`;
+            if (typeof extra.outdoor_temp === "number") {
+              rightBadgeHtml = `<span class="tile-power">${extra.outdoor_temp.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C</span>`;
+            }
+          } else if (curT !== null && tgtT !== null) {
+            stateLabel = `${curT.toLocaleString("de-DE", { maximumFractionDigits: 1 })} → ${tgtT.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C`;
+          } else if (tgtT !== null) {
+            stateLabel = `Ziel ${tgtT.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C`;
+          } else {
+            stateLabel = extra.hvac_mode || "Bereit";
+          }
+        } else if (device.type === "ha_powerstation") {
+          const soc = typeof extra.soc_pct === "number" ? `${extra.soc_pct} %` : "—";
+          stateLabel = `🔋 ${soc}${extra.ac_on ? " · AC" : ""}${extra.dc_on ? " · DC" : ""}`;
+        } else if (hasCapability(device, "printer_ink")) {
+          stateLabel = extra.printer_status ? String(extra.printer_status).replace("Druckerstatus ", "") : "Drucker";
+          const inks = [
+            { val: extra.ink_black, col: "#334155" },
+            { val: extra.ink_cyan, col: "#06b6d4" },
+            { val: extra.ink_magenta, col: "#ec4899" },
+            { val: extra.ink_yellow, col: "#eab308" },
+          ].filter((x) => typeof x.val === "number");
+          if (inks.length) {
+            rightBadgeHtml = `<span class="tile-ink-dots" title="Tintenstände C/M/Y/K">${inks
+              .map(
+                (i) =>
+                  `<span class="ink-dot" style="background:${i.col};opacity:${Math.max(0.25, i.val / 100)}"></span>`
+              )
+              .join("")}</span>`;
+          }
+        } else if (hasCapability(device, "router_guest_wifi")) {
+          stateLabel = extra.guest_wifi_on ? "Gast-WLAN: An" : "Gast-WLAN: Aus";
         } else if (switchable) {
           if (!isOnline) {
             stateLabel = "Offline";
           } else if (device.is_on === true) {
-            stateLabel = "An";
+            const bright =
+              typeof extra.brightness === "number" &&
+              (hasCapability(device, "brightness") || device.type === "govee_lan")
+                ? ` · ${extra.brightness} %`
+                : "";
+            stateLabel = `An${bright}`;
+            if (Array.isArray(extra.rgb) && extra.rgb.length === 3) {
+              const [r, g, b] = extra.rgb;
+              statePrefixHtml = `<span class="tile-color-dot" style="background:rgb(${r},${g},${b})" aria-hidden="true"></span>`;
+            }
           } else if (device.is_on === false) {
             stateLabel = "Aus";
           } else {
             stateLabel = "Bereit";
           }
+          if (isOnline && typeof extra.timer_remaining === "number" && extra.timer_remaining > 0) {
+            const mins = Math.max(1, Math.ceil(extra.timer_remaining / 60));
+            rightBadgeHtml = `<span class="tile-timer-badge">⏱ ${mins}m</span>`;
+          }
         } else if (device.type === "fronius") {
-          stateLabel = "Solar-UI ↗";
+          const soc = typeof extra.battery_soc === "number" ? ` · Akku ${Math.round(extra.battery_soc)} %` : "";
+          stateLabel = `Solar${soc}`;
         } else {
           stateLabel = "Weboberfläche ↗";
         }
@@ -1197,14 +1344,35 @@
 
         const powerText = formatPower(device.power_w);
         const showPower =
+          !rightBadgeHtml &&
           powerText !== null &&
           isOnline &&
-          (device.type === "fronius" || isOn || Number(device.power_w) > 0);
+          (device.type === "fronius" ||
+            device.type === "ha_powerstation" ||
+            isOn ||
+            Number(device.power_w) > 0);
 
         const newBadge =
           !state.familyMode && device.is_new
             ? `<span class="new-tag">Neu</span>`
             : "";
+
+        const detailButtonHtml = hasRichControls(device)
+          ? `<button
+                type="button"
+                class="detail-btn"
+                data-detail-id="${escapeHtml(device.id)}"
+                aria-label="Details & Funktionen für ${escapeHtml(device.name)}"
+                title="Funktionen & Details öffnen"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+                  <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+                  <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+                  <line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/>
+                </svg>
+              </button>`
+          : "";
 
         const favButtonHtml = state.familyMode
           ? ""
@@ -1247,6 +1415,7 @@
             <div class="tile-icon" aria-hidden="true">${getDeviceIconSvg(device)}</div>
             <div class="tile-top-actions">
               ${newBadge}
+              ${detailButtonHtml}
               ${favButtonHtml}
               ${editButtonHtml}
             </div>
@@ -1258,8 +1427,8 @@
           </div>
 
           <div class="tile-bottom">
-            <span class="tile-state">${escapeHtml(stateLabel)} ${safetyBadge}</span>
-            ${showPower ? `<span class="tile-power">${escapeHtml(powerText)}</span>` : ""}
+            <span class="tile-state">${statePrefixHtml}${escapeHtml(stateLabel)} ${safetyBadge}</span>
+            ${rightBadgeHtml || (showPower ? `<span class="tile-power">${escapeHtml(powerText)}</span>` : "")}
           </div>
         </article>`;
       })
@@ -1278,6 +1447,14 @@
       if (roomCmp !== 0) return roomCmp;
       return (a.name || "").localeCompare(b.name || "", "de");
     });
+    if (
+      activeDetailDeviceId === updatedDevice.id &&
+      elDetailBackdrop &&
+      !elDetailBackdrop.classList.contains("hidden") &&
+      !(document.activeElement && document.activeElement.type === "range")
+    ) {
+      renderDetailModal(updatedDevice);
+    }
   }
 
   // API Calls (strict relative paths)
@@ -3310,7 +3487,730 @@
     });
   }
 
+  // =========================================================================
+  // Universal Rich Device Detail Control Sheet (Phases 1, 2 & 3)
+  // =========================================================================
+
+  const LIGHT_COLOR_PRESETS = [
+    { label: "Warmweiß", type: "ct", ct: 2700, css: "#ffcb8a" },
+    { label: "Neutral", type: "ct", ct: 4000, css: "#fff4e0" },
+    { label: "Tageslicht", type: "ct", ct: 6000, css: "#dcecff" },
+    { label: "Rot", type: "rgb", rgb: [255, 30, 30], css: "#ff2a2a" },
+    { label: "Orange", type: "rgb", rgb: [255, 115, 0], css: "#ff7300" },
+    { label: "Gelb", type: "rgb", rgb: [255, 215, 0], css: "#ffd700" },
+    { label: "Grün", type: "rgb", rgb: [20, 225, 65], css: "#14e141" },
+    { label: "Türkis", type: "rgb", rgb: [0, 220, 220], css: "#00dcdc" },
+    { label: "Blau", type: "rgb", rgb: [25, 100, 255], css: "#1964ff" },
+    { label: "Lila", type: "rgb", rgb: [165, 45, 255], css: "#a52dff" },
+    { label: "Pink", type: "rgb", rgb: [255, 45, 150], css: "#ff2d96" },
+    { label: "Weiß", type: "rgb", rgb: [255, 255, 255], css: "#ffffff" },
+  ];
+
+  const SHELLY_EFFECT_LABELS = [
+    { id: 0, label: "Aus" },
+    { id: 1, label: "Meteor" },
+    { id: 2, label: "Übergang" },
+    { id: 3, label: "Blitz" },
+    { id: 4, label: "Atem" },
+  ];
+
+  function rgbToHex(rgb) {
+    if (!Array.isArray(rgb) || rgb.length !== 3) return "#ffd572";
+    return (
+      "#" +
+      rgb
+        .map((c) => Math.max(0, Math.min(255, Number(c) || 0)).toString(16).padStart(2, "0"))
+        .join("")
+    );
+  }
+
+  function hexToRgb(hex) {
+    const clean = String(hex || "").replace("#", "");
+    if (clean.length !== 6) return [255, 213, 114];
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+
+  function formatMinutesDe(totalMin) {
+    if (typeof totalMin !== "number" || Number.isNaN(totalMin) || totalMin <= 0) return "—";
+    const h = Math.floor(totalMin / 60);
+    const m = Math.round(totalMin % 60);
+    return h > 0 ? `${h} Std ${m} Min` : `${m} Min`;
+  }
+
+  async function sendDeviceControl(deviceId, payload, { toastMsg = "" } = {}) {
+    try {
+      const resp = await fetch(`./api/devices/${encodeURIComponent(deviceId)}/control`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      if (data.device) {
+        upsertDevice(data.device);
+        renderDevices();
+        if (activeDetailDeviceId === data.device.id) {
+          renderDetailModal(data.device);
+        }
+      }
+      if (toastMsg) showToast(toastMsg, "success");
+      hapticTap();
+    } catch (err) {
+      showToast(`Steuerung fehlgeschlagen: ${err.message}`, "error");
+    }
+  }
+
+  function openDetailModal(device) {
+    if (!elDetailBackdrop || !device) return;
+    activeDetailDeviceId = device.id;
+    renderDetailModal(device);
+    elDetailBackdrop.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+  }
+
+  function closeDetailModal() {
+    if (!elDetailBackdrop) return;
+    activeDetailDeviceId = null;
+    elDetailBackdrop.classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+
+  function renderDetailModal(device) {
+    if (!elDetailTitle || !elDetailSubtitle || !elDetailBody) return;
+    const extra = device.extra || {};
+    const readonly = device.safety_mode === "readonly";
+    elDetailTitle.textContent = device.name;
+    const parts = [
+      device.room ? device.room : null,
+      TYPE_LABELS[device.type] || device.type,
+      device.ip ? device.ip : null,
+    ].filter(Boolean);
+    elDetailSubtitle.textContent = parts.join(" · ");
+
+    const sections = [];
+
+    // 1) Switch / Light Power + Light Controls (Govee, Shelly RGBW2, Shelly Bulb, Gen2)
+    if (isSwitchable(device)) {
+      const isOn = device.is_on === true;
+      sections.push(`
+        <button type="button" class="detail-power-btn ${isOn ? "is-on" : ""}" data-ctrl-action="turn" data-ctrl-on="${!isOn}" ${readonly ? "disabled" : ""}>
+          <span>${isOn ? "● Eingeschaltet — Tippen zum Ausschalten" : "○ Ausgeschaltet — Tippen zum Einschalten"}</span>
+        </button>
+      `);
+
+      // Brightness Slider
+      if (hasCapability(device, "brightness") || device.type === "govee_lan") {
+        const bright = typeof extra.brightness === "number" ? extra.brightness : 100;
+        sections.push(`
+          <div class="detail-section">
+            <div class="detail-section-head">
+              <span class="detail-section-title">Helligkeit</span>
+              <span class="detail-section-val" id="detail-brightness-val">${bright} %</span>
+            </div>
+            <input type="range" class="detail-range" min="1" max="100" step="1" value="${bright}" data-ctrl-range="brightness" ${readonly ? "disabled" : ""}>
+          </div>
+        `);
+      }
+
+      // Color Swatches & Picker
+      if (hasCapability(device, "rgb") || device.type === "govee_lan") {
+        const curHex = rgbToHex(extra.rgb);
+        const supportsCt = hasCapability(device, "color_temp") || device.type === "govee_lan";
+        const swatches = LIGHT_COLOR_PRESETS.filter((p) => p.type === "rgb" || supportsCt)
+          .map((p) => {
+            const attr =
+              p.type === "ct"
+                ? `data-ctrl-action="set_color_temp" data-ctrl-ct="${p.ct}"`
+                : `data-ctrl-action="set_rgb" data-ctrl-rgb="${p.rgb.join(",")}"`;
+            return `<button type="button" class="color-swatch" style="background:${p.css}" title="${escapeHtml(p.label)}" aria-label="${escapeHtml(p.label)}" ${attr} ${readonly ? "disabled" : ""}></button>`;
+          })
+          .join("");
+        sections.push(`
+          <div class="detail-section">
+            <div class="detail-section-head">
+              <span class="detail-section-title">Farbe &amp; Lichtstimmung</span>
+            </div>
+            <div class="color-swatch-grid">${swatches}</div>
+            <label class="color-picker-row">
+              <span>Freie Farbe wählen</span>
+              <input type="color" class="color-picker-input" value="${curHex}" data-ctrl-color-picker="1" ${readonly ? "disabled" : ""}>
+            </label>
+          </div>
+        `);
+      }
+
+      // Color Temperature Slider (Kelvin)
+      if (hasCapability(device, "color_temp") || device.type === "govee_lan") {
+        const minK = device.type === "govee_lan" ? 2000 : 3000;
+        const maxK = device.type === "govee_lan" ? 6500 : 6500;
+        const curK = typeof extra.color_temp === "number" ? extra.color_temp : 3200;
+        sections.push(`
+          <div class="detail-section">
+            <div class="detail-section-head">
+              <span class="detail-section-title">Farbtemperatur</span>
+              <span class="detail-section-val" id="detail-kelvin-val">${curK} K</span>
+            </div>
+            <input type="range" class="detail-range range-kelvin" min="${minK}" max="${maxK}" step="100" value="${Math.max(minK, Math.min(maxK, curK))}" data-ctrl-range="color_temp" ${readonly ? "disabled" : ""}>
+          </div>
+        `);
+      }
+
+      // White Channel Slider (Shelly RGBW2)
+      if (hasCapability(device, "white_channel")) {
+        const whiteVal = typeof extra.white === "number" ? extra.white : 0;
+        const whitePct = Math.round((whiteVal / 255) * 100);
+        sections.push(`
+          <div class="detail-section">
+            <div class="detail-section-head">
+              <span class="detail-section-title">Weiß-Kanal (RGBW)</span>
+              <span class="detail-section-val" id="detail-white-val">${whitePct} %</span>
+            </div>
+            <input type="range" class="detail-range" min="0" max="255" step="5" value="${whiteVal}" data-ctrl-range="white" ${readonly ? "disabled" : ""}>
+          </div>
+        `);
+      }
+
+      // Effects (Shelly RGBW2 & Bulb)
+      if (hasCapability(device, "effects")) {
+        const curEff = typeof extra.effect === "number" ? extra.effect : 0;
+        sections.push(`
+          <div class="detail-section">
+            <div class="detail-section-head">
+              <span class="detail-section-title">Lichteffekte</span>
+            </div>
+            <div class="detail-pill-row">
+              ${SHELLY_EFFECT_LABELS.map(
+                (ef) =>
+                  `<button type="button" class="detail-pill ${curEff === ef.id ? "active" : ""}" data-ctrl-action="set_effect" data-ctrl-effect="${ef.id}" ${readonly ? "disabled" : ""}>${escapeHtml(ef.label)}</button>`
+              ).join("")}
+            </div>
+          </div>
+        `);
+      }
+
+      // Local Auto-Off Timer (Shelly Gen1 & Gen2/3/4)
+      if (
+        hasCapability(device, "timer") &&
+        (device.type === "shelly_gen1" || device.type === "shelly_gen2")
+      ) {
+        const rem = typeof extra.timer_remaining === "number" && extra.timer_remaining > 0 ? extra.timer_remaining : 0;
+        const remLabel = rem > 0 ? `Aktiv: noch ${Math.ceil(rem / 60)} Min` : "Aus";
+        sections.push(`
+          <div class="detail-section">
+            <div class="detail-section-head">
+              <span class="detail-section-title">Auto-Aus-Timer (lokal im Shelly)</span>
+              <span class="detail-section-val">${escapeHtml(remLabel)}</span>
+            </div>
+            <div class="detail-pill-row">
+              <button type="button" class="detail-pill" data-ctrl-action="set_timer" data-ctrl-timer="900" ${readonly ? "disabled" : ""}>15 Min</button>
+              <button type="button" class="detail-pill" data-ctrl-action="set_timer" data-ctrl-timer="1800" ${readonly ? "disabled" : ""}>30 Min</button>
+              <button type="button" class="detail-pill" data-ctrl-action="set_timer" data-ctrl-timer="3600" ${readonly ? "disabled" : ""}>60 Min</button>
+              <button type="button" class="detail-pill" data-ctrl-action="set_timer" data-ctrl-timer="7200" ${readonly ? "disabled" : ""}>2 Std</button>
+              ${rem > 0 ? `<button type="button" class="detail-pill danger" data-ctrl-action="set_timer" data-ctrl-timer="0" ${readonly ? "disabled" : ""}>Timer aus</button>` : ""}
+            </div>
+          </div>
+        `);
+      }
+
+      // Live Telemetry KPIs (Power, Energy kWh, Temperature, RSSI)
+      const kpis = [];
+      if (device.power_w !== null && device.power_w !== undefined) {
+        kpis.push({ label: "Aktuelle Leistung", val: formatPower(device.power_w) || "0 W" });
+      }
+      if (typeof extra.energy_kwh === "number") {
+        kpis.push({
+          label: "Gesamtverbrauch",
+          val: `${extra.energy_kwh.toLocaleString("de-DE", { maximumFractionDigits: 2 })} kWh`,
+        });
+      }
+      if (typeof extra.temperature_c === "number") {
+        kpis.push({
+          label: "Gerätetemperatur",
+          val: `${extra.temperature_c.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C`,
+        });
+      }
+      if (typeof extra.rssi === "number") {
+        kpis.push({ label: "WLAN-Signal", val: `${extra.rssi} dBm` });
+      }
+      if (kpis.length) {
+        sections.push(`
+          <div class="detail-kpi-grid">
+            ${kpis
+              .map(
+                (k) => `<div class="detail-kpi"><span class="detail-kpi-label">${escapeHtml(k.label)}</span><span class="detail-kpi-val">${escapeHtml(k.val)}</span></div>`
+              )
+              .join("")}
+          </div>
+        `);
+      }
+    }
+
+    // 2) Fronius Solar Detail Sheet
+    if (device.type === "fronius") {
+      const kpis = [
+        { label: "PV-Erzeugung", val: formatPower(extra.pv_w ?? device.power_w ?? 0) || "0 W" },
+      ];
+      if (typeof extra.load_w === "number") {
+        kpis.push({ label: "Hausverbrauch", val: formatPower(extra.load_w) });
+      }
+      if (typeof extra.grid_w === "number") {
+        kpis.push({
+          label: extra.grid_w < 0 ? "Einspeisung" : "Netzbezug",
+          val: formatPower(Math.abs(extra.grid_w)),
+        });
+      }
+      if (typeof extra.battery_soc === "number") {
+        const battFlow =
+          typeof extra.battery_w === "number" && Math.abs(extra.battery_w) > 10
+            ? ` (${extra.battery_w < 0 ? "Lädt " : "Entlädt "}${formatPower(Math.abs(extra.battery_w))})`
+            : "";
+        kpis.push({ label: "BYD Speicher", val: `${Math.round(extra.battery_soc)} %${battFlow}` });
+      }
+      if (typeof extra.day_kwh === "number") {
+        kpis.push({
+          label: "Tagesertrag",
+          val: `${extra.day_kwh.toLocaleString("de-DE", { maximumFractionDigits: 2 })} kWh`,
+        });
+      }
+      if (typeof extra.autonomy_pct === "number") {
+        kpis.push({ label: "Autarkiegrad", val: `${Math.round(extra.autonomy_pct)} %` });
+      }
+      sections.push(`
+        <div class="detail-kpi-grid">
+          ${kpis
+            .map(
+              (k) => `<div class="detail-kpi"><span class="detail-kpi-label">${escapeHtml(k.label)}</span><span class="detail-kpi-val">${escapeHtml(k.val)}</span></div>`
+            )
+            .join("")}
+        </div>
+      `);
+    }
+
+    // 3) Fronius Wattpilot Wallbox Sheet
+    if (device.type === "ha_wallbox") {
+      const kpis = [
+        { label: "Status", val: extra.car_state || "Bereit" },
+        { label: "Ladeleistung", val: formatPower(device.power_w ?? 0) || "0 W" },
+      ];
+      if (typeof extra.day_kwh === "number") {
+        kpis.push({
+          label: "Heute geladen",
+          val: `${extra.day_kwh.toLocaleString("de-DE", { maximumFractionDigits: 2 })} kWh`,
+        });
+      }
+      if (typeof extra.total_kwh === "number") {
+        kpis.push({
+          label: "Gesamt geladen",
+          val: `${extra.total_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh`,
+        });
+      }
+      sections.push(`
+        <div class="detail-kpi-grid">
+          ${kpis.map((k) => `<div class="detail-kpi"><span class="detail-kpi-label">${escapeHtml(k.label)}</span><span class="detail-kpi-val">${escapeHtml(k.val)}</span></div>`).join("")}
+        </div>
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">Ladevorgang</span>
+          </div>
+          <div class="detail-pill-row">
+            <button type="button" class="detail-pill success" data-ctrl-action="wallbox_start">▶ Starten</button>
+            <button type="button" class="detail-pill danger" data-ctrl-action="wallbox_stop">■ Stoppen</button>
+            <button type="button" class="detail-pill" data-ctrl-action="wallbox_force">⚡ Sofortladen</button>
+          </div>
+        </div>
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">Lademodus</span>
+            <span class="detail-section-val">${escapeHtml(extra.mode || "Default")}</span>
+          </div>
+          <div class="detail-pill-row">
+            ${(extra.modes || ["Default", "Eco", "Next Trip"])
+              .map(
+                (m) =>
+                  `<button type="button" class="detail-pill ${extra.mode === m ? "active" : ""}" data-ctrl-action="wallbox_mode" data-ctrl-mode="${escapeHtml(m)}">${escapeHtml(m === "Default" ? "Standard" : m)}</button>`
+              )
+              .join("")}
+          </div>
+        </div>
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">Max. Ladestrom</span>
+            <span class="detail-section-val" id="detail-current-val">${extra.max_current_a ?? 16} A</span>
+          </div>
+          <input type="range" class="detail-range" min="${extra.min_current_a ?? 6}" max="${extra.max_current_limit_a ?? 16}" step="1" value="${extra.max_current_a ?? 16}" data-ctrl-range="wallbox_current">
+        </div>
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">Phasenwahl &amp; Optionen</span>
+          </div>
+          <div class="detail-pill-row">
+            ${(extra.phase_modes || ["Auto", "1 Phase", "3 Phases"])
+              .map(
+                (p) =>
+                  `<button type="button" class="detail-pill ${extra.phase_mode === p ? "active" : ""}" data-ctrl-action="wallbox_phase" data-ctrl-mode="${escapeHtml(p)}">${escapeHtml(p === "3 Phases" ? "3 Phasen" : p === "1 Phase" ? "1 Phase" : "Auto")}</button>`
+              )
+              .join("")}
+          </div>
+          <div class="detail-switch-row">
+            <div class="detail-switch-info">
+              <span class="detail-switch-title">PV-Überschussladen</span>
+              <span class="detail-switch-sub">Nutzt überschüssigen Solarstrom</span>
+            </div>
+            <button type="button" class="detail-pill ${extra.pv_surplus ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="wallbox_pv_surplus" data-ctrl-on="${!extra.pv_surplus}">
+              ${extra.pv_surplus ? "An" : "Aus"}
+            </button>
+          </div>
+          <div class="detail-switch-row">
+            <div class="detail-switch-info">
+              <span class="detail-switch-title">Lade-Boost</span>
+              <span class="detail-switch-sub">Schnellladen mit Speicher-Unterstützung</span>
+            </div>
+            <button type="button" class="detail-pill ${extra.boost ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="wallbox_boost" data-ctrl-on="${!extra.boost}">
+              ${extra.boost ? "An" : "Aus"}
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    // 4) Climate / Viessmann Vitocal / Shelly BLU TRV Sheet
+    if (device.type === "ha_climate") {
+      const targetT = typeof extra.target_temp === "number" ? extra.target_temp : 20.0;
+      const curT = typeof extra.current_temp === "number" ? extra.current_temp : null;
+      const minT = typeof extra.min_temp === "number" ? extra.min_temp : 5.0;
+      const maxT = typeof extra.max_temp === "number" ? extra.max_temp : 30.0;
+      const nextDown = Math.max(minT, Math.round((targetT - 0.5) * 10) / 10);
+      const nextUp = Math.min(maxT, Math.round((targetT + 0.5) * 10) / 10);
+
+      sections.push(`
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">Soll-Temperatur</span>
+            <span class="detail-section-val">${escapeHtml(extra.hvac_mode || "heat")}</span>
+          </div>
+          <div class="temp-stepper">
+            <button type="button" class="temp-step-btn" data-ctrl-action="climate_temperature" data-ctrl-temp="${nextDown}" aria-label="Temperatur senken">−</button>
+            <div class="temp-step-center">
+              <div class="temp-step-target">${targetT.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C</div>
+              <div class="temp-step-current">${curT !== null ? `Aktuell: ${curT.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C` : "Temperatur regeln"}</div>
+            </div>
+            <button type="button" class="temp-step-btn" data-ctrl-action="climate_temperature" data-ctrl-temp="${nextUp}" aria-label="Temperatur erhöhen">+</button>
+          </div>
+          ${
+            Array.isArray(extra.hvac_modes) && extra.hvac_modes.length > 1
+              ? `<div class="detail-pill-row">
+                  ${extra.hvac_modes
+                    .map(
+                      (m) =>
+                        `<button type="button" class="detail-pill ${extra.hvac_mode === m ? "active" : ""}" data-ctrl-action="climate_mode" data-ctrl-hvac="${escapeHtml(m)}">${escapeHtml(m === "auto" ? "Automatik" : m === "heat" ? "Heizen" : m === "off" ? "Aus" : m)}</button>`
+                    )
+                    .join("")}
+                </div>`
+              : ""
+          }
+        </div>
+      `);
+
+      // Viessmann Water Heater + Boost
+      if (hasCapability(device, "water_heater")) {
+        const wwTarget = typeof extra.ww_target_temp === "number" ? extra.ww_target_temp : 48;
+        const wwCur = typeof extra.ww_current_temp === "number" ? extra.ww_current_temp : null;
+        sections.push(`
+          <div class="detail-section">
+            <div class="detail-section-head">
+              <span class="detail-section-title">Warmwasser</span>
+              <span class="detail-section-val">${wwCur !== null ? `Ist: ${wwCur} °C` : ""}</span>
+            </div>
+            <div class="temp-stepper">
+              <button type="button" class="temp-step-btn" data-ctrl-action="water_heater_temperature" data-ctrl-ww="${Math.max(30, wwTarget - 1)}" aria-label="Warmwasser kälter">−</button>
+              <div class="temp-step-center">
+                <div class="temp-step-target">${wwTarget.toLocaleString("de-DE", { maximumFractionDigits: 0 })} °C</div>
+                <div class="temp-step-current">Warmwasser-Ziel</div>
+              </div>
+              <button type="button" class="temp-step-btn" data-ctrl-action="water_heater_temperature" data-ctrl-ww="${Math.min(60, wwTarget + 1)}" aria-label="Warmwasser wärmer">+</button>
+            </div>
+            ${
+              extra.entities && extra.entities.ww_boost
+                ? `<button type="button" class="detail-pill success" data-ctrl-action="water_heater_boost">🔥 Einmalige Warmwasser-Aufladung (Boost)</button>`
+                : ""
+            }
+          </div>
+        `);
+      }
+
+      const climateKpis = [];
+      if (typeof extra.outdoor_temp === "number") {
+        climateKpis.push({ label: "Außentemperatur", val: `${extra.outdoor_temp.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C` });
+      }
+      if (typeof extra.flow_temp === "number") {
+        climateKpis.push({ label: "Vorlauftemperatur", val: `${extra.flow_temp.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C` });
+      }
+      if (typeof extra.valve_pct === "number") {
+        climateKpis.push({ label: "Ventilöffnung", val: `${extra.valve_pct} %` });
+      }
+      if (typeof extra.battery_pct === "number") {
+        climateKpis.push({ label: "Batterie", val: `${extra.battery_pct} %` });
+      }
+      if (climateKpis.length) {
+        sections.push(`
+          <div class="detail-kpi-grid">
+            ${climateKpis.map((k) => `<div class="detail-kpi"><span class="detail-kpi-label">${escapeHtml(k.label)}</span><span class="detail-kpi-val">${escapeHtml(k.val)}</span></div>`).join("")}
+          </div>
+        `);
+      }
+    }
+
+    // 5) Bluetti Powerstation Sheet
+    if (device.type === "ha_powerstation") {
+      const soc = typeof extra.soc_pct === "number" ? extra.soc_pct : 0;
+      const socColor = soc >= 50 ? "#22c55e" : soc >= 20 ? "#f59e0b" : "#ef4444";
+      sections.push(`
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">Akkustand (SoC)</span>
+            <span class="detail-section-val">${soc} %</span>
+          </div>
+          <div class="ink-track">
+            <div class="ink-fill" style="width:${Math.max(0, Math.min(100, soc))}%;background:${socColor}"></div>
+          </div>
+          <div class="detail-kpi-grid">
+            <div class="detail-kpi"><span class="detail-kpi-label">AC-Ausgang</span><span class="detail-kpi-val">${formatPower(extra.ac_power_w ?? 0)}</span></div>
+            <div class="detail-kpi"><span class="detail-kpi-label">DC-Ausgang</span><span class="detail-kpi-val">${formatPower(extra.dc_power_w ?? 0)}</span></div>
+            <div class="detail-kpi"><span class="detail-kpi-label">PV / Netz Eingang</span><span class="detail-kpi-val">${formatPower((extra.pv_in_w ?? 0) + (extra.grid_in_w ?? 0))}</span></div>
+            <div class="detail-kpi"><span class="detail-kpi-label">Restlaufzeit</span><span class="detail-kpi-val">${formatMinutesDe(extra.remaining_min)}</span></div>
+          </div>
+        </div>
+        <div class="detail-section">
+          <div class="detail-section-head"><span class="detail-section-title">Ausgänge schalten</span></div>
+          <div class="detail-switch-row">
+            <div class="detail-switch-info">
+              <span class="detail-switch-title">AC-Steckdosen (230 V)</span>
+              <span class="detail-switch-sub">Aktuell ${formatPower(extra.ac_power_w ?? 0)}</span>
+            </div>
+            <button type="button" class="detail-pill ${extra.ac_on ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="powerstation_ac" data-ctrl-on="${!extra.ac_on}">${extra.ac_on ? "An" : "Aus"}</button>
+          </div>
+          <div class="detail-switch-row">
+            <div class="detail-switch-info">
+              <span class="detail-switch-title">DC-Ausgänge (12 V / USB)</span>
+              <span class="detail-switch-sub">Aktuell ${formatPower(extra.dc_power_w ?? 0)}</span>
+            </div>
+            <button type="button" class="detail-pill ${extra.dc_on ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="powerstation_dc" data-ctrl-on="${!extra.dc_on}">${extra.dc_on ? "An" : "Aus"}</button>
+          </div>
+          ${
+            Array.isArray(extra.working_modes) && extra.working_modes.length
+              ? `<div class="detail-section-title" style="margin-top:4px">USV-Modus</div>
+                 <div class="detail-pill-row">
+                   ${extra.working_modes
+                     .map(
+                       (m) =>
+                         `<button type="button" class="detail-pill ${extra.working_mode === m ? "active" : ""}" data-ctrl-action="powerstation_mode" data-ctrl-mode="${escapeHtml(m)}">${escapeHtml(m)}</button>`
+                     )
+                     .join("")}
+                 </div>`
+              : ""
+          }
+        </div>
+      `);
+    }
+
+    // 6) Epson Printer Ink Sheet
+    if (hasCapability(device, "printer_ink")) {
+      const inks = [
+        { name: "Schwarz (Black)", val: extra.ink_black, col: "#475569" },
+        { name: "Cyan", val: extra.ink_cyan, col: "#06b6d4" },
+        { name: "Magenta", val: extra.ink_magenta, col: "#ec4899" },
+        { name: "Gelb (Yellow)", val: extra.ink_yellow, col: "#eab308" },
+      ].filter((x) => typeof x.val === "number");
+      sections.push(`
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">Tintenstände</span>
+            <span class="detail-section-val">${escapeHtml(extra.printer_status || "Bereit")}</span>
+          </div>
+          <div class="ink-bar-list">
+            ${inks
+              .map(
+                (i) => `
+                  <div class="ink-row">
+                    <div class="ink-row-head"><span>${escapeHtml(i.name)}</span><span>${i.val} %</span></div>
+                    <div class="ink-track"><div class="ink-fill" style="width:${Math.max(0, Math.min(100, i.val))}%;background:${i.col}"></div></div>
+                  </div>
+                `
+              )
+              .join("")}
+          </div>
+          ${
+            typeof extra.total_pages === "number"
+              ? `<div class="detail-kpi" style="margin-top:6px"><span class="detail-kpi-label">Gedruckte Seiten gesamt</span><span class="detail-kpi-val">${extra.total_pages.toLocaleString("de-DE")}</span></div>`
+              : ""
+          }
+        </div>
+      `);
+    }
+
+    // 7) FRITZ!Box Router Guest Wi-Fi Sheet
+    if (hasCapability(device, "router_guest_wifi")) {
+      sections.push(`
+        <div class="detail-section">
+          <div class="detail-section-head"><span class="detail-section-title">WLAN-Steuerung</span></div>
+          <div class="detail-switch-row">
+            <div class="detail-switch-info">
+              <span class="detail-switch-title">FRITZ!Box Gast-WLAN</span>
+              <span class="detail-switch-sub">${extra.guest_wifi_on ? "Derzeit eingeschaltet" : "Derzeit ausgeschaltet"}</span>
+            </div>
+            <button type="button" class="detail-pill ${extra.guest_wifi_on ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="router_guest_wifi" data-ctrl-on="${!extra.guest_wifi_on}">
+              ${extra.guest_wifi_on ? "An" : "Aus"}
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    // Optional Direct Local Web-UI Button
+    if (device.web_url) {
+      sections.push(`
+        <a class="detail-link-btn" href="${escapeHtml(device.web_url)}" target="_blank" rel="noopener noreferrer">
+          Lokale Weboberfläche öffnen ↗
+        </a>
+      `);
+    }
+
+    elDetailBody.innerHTML = sections.join("");
+  }
+
+  if (elDetailCloseBtn) {
+    elDetailCloseBtn.addEventListener("click", closeDetailModal);
+  }
+  if (elDetailBackdrop) {
+    elDetailBackdrop.addEventListener("click", (event) => {
+      if (event.target === elDetailBackdrop) closeDetailModal();
+    });
+  }
+  if (elDetailBody) {
+    elDetailBody.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-ctrl-action]");
+      if (!btn || !activeDetailDeviceId) return;
+      const action = btn.dataset.ctrlAction;
+      const payload = { action };
+      let toastMsg = "";
+
+      if (btn.dataset.ctrlOn !== undefined) {
+        payload.on = btn.dataset.ctrlOn === "true";
+      }
+      if (btn.dataset.ctrlRgb) {
+        payload.rgb = btn.dataset.ctrlRgb.split(",").map((v) => Number(v));
+      }
+      if (btn.dataset.ctrlCt) {
+        payload.color_temp = Number(btn.dataset.ctrlCt);
+      }
+      if (btn.dataset.ctrlEffect !== undefined) {
+        payload.effect = Number(btn.dataset.ctrlEffect);
+      }
+      if (btn.dataset.ctrlTimer !== undefined) {
+        payload.timer_seconds = Number(btn.dataset.ctrlTimer);
+        toastMsg =
+          payload.timer_seconds > 0
+            ? `Timer gesetzt (${Math.round(payload.timer_seconds / 60)} Min)`
+            : "Timer deaktiviert";
+      }
+      if (btn.dataset.ctrlMode) {
+        payload.mode = btn.dataset.ctrlMode;
+      }
+      if (btn.dataset.ctrlTemp) {
+        payload.temperature = Number(btn.dataset.ctrlTemp);
+      }
+      if (btn.dataset.ctrlWw) {
+        payload.ww_temperature = Number(btn.dataset.ctrlWw);
+      }
+      if (btn.dataset.ctrlHvac) {
+        payload.hvac_mode = btn.dataset.ctrlHvac;
+      }
+      if (action === "water_heater_boost") {
+        toastMsg = "Warmwasser-Boost gestartet";
+      } else if (action === "wallbox_start") {
+        toastMsg = "Ladevorgang gestartet";
+      } else if (action === "wallbox_stop") {
+        toastMsg = "Ladevorgang gestoppt";
+      } else if (action === "wallbox_force") {
+        toastMsg = "Sofortladen aktiviert";
+      }
+
+      sendDeviceControl(activeDetailDeviceId, payload, { toastMsg });
+    });
+
+    // Live label preview while dragging sliders
+    elDetailBody.addEventListener("input", (event) => {
+      const range = event.target.closest("[data-ctrl-range]");
+      if (!range) return;
+      const kind = range.dataset.ctrlRange;
+      if (kind === "brightness") {
+        const el = document.getElementById("detail-brightness-val");
+        if (el) el.textContent = `${range.value} %`;
+      } else if (kind === "color_temp") {
+        const el = document.getElementById("detail-kelvin-val");
+        if (el) el.textContent = `${range.value} K`;
+      } else if (kind === "white") {
+        const el = document.getElementById("detail-white-val");
+        if (el) el.textContent = `${Math.round((Number(range.value) / 255) * 100)} %`;
+      } else if (kind === "wallbox_current") {
+        const el = document.getElementById("detail-current-val");
+        if (el) el.textContent = `${range.value} A`;
+      }
+    });
+
+    // Send command on release of sliders or color picker
+    elDetailBody.addEventListener("change", (event) => {
+      if (!activeDetailDeviceId) return;
+      const range = event.target.closest("[data-ctrl-range]");
+      if (range) {
+        const kind = range.dataset.ctrlRange;
+        if (kind === "brightness") {
+          sendDeviceControl(activeDetailDeviceId, {
+            action: "set_brightness",
+            brightness: Number(range.value),
+          });
+        } else if (kind === "color_temp") {
+          sendDeviceControl(activeDetailDeviceId, {
+            action: "set_color_temp",
+            color_temp: Number(range.value),
+          });
+        } else if (kind === "white") {
+          sendDeviceControl(activeDetailDeviceId, {
+            action: "set_white",
+            white: Number(range.value),
+          });
+        } else if (kind === "wallbox_current") {
+          sendDeviceControl(activeDetailDeviceId, {
+            action: "wallbox_current",
+            current_a: Number(range.value),
+          });
+        }
+        return;
+      }
+
+      const picker = event.target.closest("[data-ctrl-color-picker]");
+      if (picker) {
+        sendDeviceControl(activeDetailDeviceId, {
+          action: "set_rgb",
+          rgb: hexToRgb(picker.value),
+        });
+      }
+    });
+  }
+
   function handleTileInteraction(target) {
+    const detailBtn = target.closest(".detail-btn");
+    if (detailBtn) {
+      const dev = state.devices.find((d) => d.id === detailBtn.dataset.detailId);
+      if (dev) openDetailModal(dev);
+      return;
+    }
     const favBtn = target.closest(".fav-btn");
     if (favBtn) {
       if (!state.familyMode) {
@@ -3333,6 +4233,8 @@
 
     if (isCamera(device)) {
       openCameraModal(device, { isDoorbell: false });
+    } else if (opensDetailDirectly(device)) {
+      openDetailModal(device);
     } else if (isSwitchable(device)) {
       requestToggleDevice(device);
     } else if (device.web_url) {
@@ -3342,14 +4244,59 @@
     }
   }
 
+  // Long-press on rich switch/light tiles opens Detail Control Sheet
+  elDeviceGrid.addEventListener("pointerdown", (event) => {
+    if (
+      event.target.closest(".detail-btn") ||
+      event.target.closest(".fav-btn") ||
+      event.target.closest(".edit-btn")
+    ) {
+      return;
+    }
+    const tile = event.target.closest(".device-tile");
+    if (!tile) return;
+    const device = state.devices.find((d) => d.id === tile.dataset.deviceId);
+    if (!device || !hasRichControls(device)) return;
+
+    longPressTriggered = false;
+    window.clearTimeout(longPressTimer);
+    longPressTimer = window.setTimeout(() => {
+      longPressTriggered = true;
+      hapticTap();
+      openDetailModal(device);
+    }, 460);
+  });
+
+  const cancelLongPress = () => {
+    if (longPressTimer) {
+      window.clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  };
+  elDeviceGrid.addEventListener("pointerup", cancelLongPress);
+  elDeviceGrid.addEventListener("pointerleave", cancelLongPress);
+  elDeviceGrid.addEventListener("pointermove", cancelLongPress);
+  elDeviceGrid.addEventListener("pointercancel", cancelLongPress);
+
   elDeviceGrid.addEventListener("click", (event) => {
+    if (longPressTriggered) {
+      longPressTriggered = false;
+      return;
+    }
     handleTileInteraction(event.target);
   });
 
   elDeviceGrid.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" && event.key !== " ") return;
     const tile = event.target.closest(".device-tile");
-    if (!tile || event.target.closest(".edit-btn") || event.target.closest(".fav-btn")) return;
+    if (
+      !tile ||
+      event.target.closest(".detail-btn") ||
+      event.target.closest(".edit-btn") ||
+      event.target.closest(".fav-btn")
+    ) {
+      return;
+    }
     event.preventDefault();
     handleTileInteraction(tile);
   });
@@ -3576,6 +4523,8 @@
     if (event.key !== "Escape") return;
     if (!elConfirmBackdrop.classList.contains("hidden")) {
       closeConfirmModal();
+    } else if (elDetailBackdrop && !elDetailBackdrop.classList.contains("hidden")) {
+      closeDetailModal();
     } else if (elNavDrawerBackdrop && !elNavDrawerBackdrop.classList.contains("hidden")) {
       closeNavDrawer();
     } else if (elRecordingsBackdrop && !elRecordingsBackdrop.classList.contains("hidden")) {
