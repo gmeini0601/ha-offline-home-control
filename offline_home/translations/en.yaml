@@ -8,6 +8,12 @@ configuration:
   gen1_poll_interval:
     name: "Shelly Gen1 Poll Interval (seconds)"
     description: "How frequently Shelly Gen1 devices are polled locally (1–60 seconds)."
+  shelly_cloud_server:
+    name: "Shelly Cloud Server (optional)"
+    description: "Server URI from the Shelly Smart Control app (e.g. https://shelly-42-eu.shelly.cloud) for importing rooms."
+  shelly_cloud_key:
+    name: "Shelly Cloud Auth Key (optional)"
+    description: "Personal Authorization Cloud Key from the Shelly app (User Settings → Authorization Cloud Key)."
   log_level:
     name: "Log Level"
     description: "Verbosity of the system logs (debug, info, warning, error)."

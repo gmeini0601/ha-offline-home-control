@@ -733,3 +733,202 @@ def test_resync_names_endpoint_updates_defaults_and_preserves_custom(tmp_path: P
             assert by_id["c8:2e:18:44:44:44"]["room"] == "Garten"
 
 
+def test_smart_room_inference_rules() -> None:
+    from app.room_inference import infer_room_from_name
+
+    assert infer_room_from_name("kellerbar theke") == "Kellerbar"
+    assert infer_room_from_name("Licht Partykeller") == "Partykeller"
+    assert infer_room_from_name("Shelly flureg spot") == "Flur EG"
+    assert infer_room_from_name("Steckdose Schuhtrockner") == "Keller / HWR"
+    assert infer_room_from_name("Gästezimmer Lampe") == "Gästezimmer"
+    assert infer_room_from_name("Haustüre Außenlicht") == "Eingang / Flur"
+    assert infer_room_from_name("Wattpilot Home 11 J") == "Garage / Carport"
+    assert infer_room_from_name("Fronius Symo GEN24") == "Technikraum"
+    assert infer_room_from_name("Unbekanntes Gerät", device_type="fronius") == "Technikraum"
+    assert infer_room_from_name("Unbekanntes Modul") == ""
+
+
+@pytest.mark.asyncio
+async def test_shelly_cloud_room_import_preserves_manual_rooms(tmp_path: Path) -> None:
+    async def handle_device_list(request: web.Request) -> web.Response:
+        form = await request.post()
+        assert form.get("auth_key") == "secret-cloud-key"
+        return web.json_response(
+            {
+                "isok": True,
+                "data": {
+                    "devices": {
+                        "c82e18aa1122": {
+                            "id": "c82e18aa1122",
+                            "name": "Kellerbar Zapfanlage",
+                            "room_id": 101,
+                        },
+                        "aa3344": {
+                            "id": "aa3344",
+                            "name": "Flur EG Decke",
+                            "room_id": 202,
+                        },
+                        "c82e18ff9988": {
+                            "id": "c82e18ff9988",
+                            "name": "Manueller Raum Test",
+                            "room_id": 101,
+                        },
+                    }
+                },
+            }
+        )
+
+    async def handle_room_list(request: web.Request) -> web.Response:
+        form = await request.post()
+        assert form.get("auth_key") == "secret-cloud-key"
+        return web.json_response(
+            {
+                "isok": True,
+                "data": {
+                    "rooms": {
+                        "101": {"id": 101, "name": "Kellerbar"},
+                        "202": {"id": 202, "name": "Flur EG"},
+                    }
+                },
+            }
+        )
+
+    mock_cloud = web.Application()
+    mock_cloud.router.add_post("/interface/device/list", handle_device_list)
+    mock_cloud.router.add_post("/interface/room/list", handle_room_list)
+
+    runner = web.AppRunner(mock_cloud)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    try:
+        settings = AppSettings(
+            data_dir=tmp_path,
+            devices_file=tmp_path / "devices.json",
+            subnet="192.168.178.0/24",
+            scan_timeout=0.5,
+            gen1_poll_interval=60,
+            fronius_poll_interval=60,
+            supervisor_token=None,
+            supervisor_api_base="http://supervisor/core/api",
+            arp_table_path=tmp_path / "arp",
+            shelly_cloud_server=f"http://127.0.0.1:{port}",
+            shelly_cloud_key="secret-cloud-key",
+        )
+        app = create_app(settings)
+
+        seeded = [
+            Device(
+                id="c8:2e:18:aa:11:22",
+                ip="192.168.178.41",
+                mac="c8:2e:18:aa:11:22",
+                vendor="Shelly",
+                type="shelly_gen2",
+                name="Shelly Plus 1PM (41)",
+                room="",
+                visible=True,
+                ws_supported=True,
+            ),
+            Device(
+                id="3c:61:05:aa:33:44",
+                ip="192.168.178.42",
+                mac="3c:61:05:aa:33:44",
+                vendor="Shelly",
+                type="shelly_gen1",
+                name="Shelly SHSW-1 (42)",
+                room="",
+                visible=True,
+                ws_supported=False,
+            ),
+            Device(
+                id="c8:2e:18:ff:99:88",
+                ip="192.168.178.43",
+                mac="c8:2e:18:ff:99:88",
+                vendor="Shelly",
+                type="shelly_gen2",
+                name="Werkbank",
+                room="Werkstatt",
+                visible=True,
+                ws_supported=True,
+            ),
+        ]
+
+        import httpx
+
+        app.state.runtime.store.load_sync()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            with patch("app.main.scan_network", new=AsyncMock(return_value=seeded)):
+                assert (await client.post("/api/scan")).status_code == 200
+
+            # Lock device 3 room as user-customized
+            assert (
+                await client.put(
+                    "/api/devices/c8:2e:18:ff:99:88",
+                    json={"room": "Werkstatt"},
+                )
+            ).status_code == 200
+
+            resp = await client.post("/api/devices/import-shelly-cloud")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["matched_count"] == 3
+            assert body["updated_count"] == 2
+            by_id = {d["id"]: d for d in body["devices"]}
+
+            assert by_id["c8:2e:18:aa:11:22"]["room"] == "Kellerbar"
+            assert by_id["c8:2e:18:aa:11:22"]["name"] == "Kellerbar Zapfanlage"
+            # Gen1 matched by 6-hex suffix
+            assert by_id["3c:61:05:aa:33:44"]["room"] == "Flur EG"
+            # User-customized room strictly preserved!
+            assert by_id["c8:2e:18:ff:99:88"]["room"] == "Werkstatt"
+    finally:
+        await runner.cleanup()
+
+
+def test_pwa_manifest_service_worker_and_icons(tmp_path: Path) -> None:
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+
+    with TestClient(app) as client:
+        index_html = client.get("/").text
+        assert './manifest.webmanifest' in index_html
+        assert './static/icons/icon-192.png' in index_html
+        assert 'apple-touch-icon' in index_html
+        assert 'family-mode-btn' in index_html
+        assert 'shelly-cloud-btn' in index_html
+
+        manifest_resp = client.get("/manifest.webmanifest")
+        assert manifest_resp.status_code == 200
+        manifest = manifest_resp.json()
+        assert manifest["name"] == "Offline Home"
+        assert manifest["short_name"] == "Offline Home"
+        assert manifest["display"] == "standalone"
+        assert manifest["start_url"] == "./"
+        assert manifest["background_color"] == "#0f172a"
+        assert manifest["theme_color"] == "#0f172a"
+
+        sw_resp = client.get("/sw.js")
+        assert sw_resp.status_code == 200
+        assert "/api/" in sw_resp.text
+        assert "/ws" in sw_resp.text
+
+        for icon_path in ("/static/icons/icon-192.png", "/static/icons/icon-512.png"):
+            icon_resp = client.get(icon_path)
+            assert icon_resp.status_code == 200
+            assert icon_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+

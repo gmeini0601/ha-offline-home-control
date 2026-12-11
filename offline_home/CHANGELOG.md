@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.3
+
+- **Automatische Raumzuordnung (ohne Überschreiben manuell gesetzter Räume):**
+  - **Shelly Cloud Raum-Import:** Neue optionale Add-on-Optionen `shelly_cloud_server` & `shelly_cloud_key`, Endpunkt `POST /api/devices/import-shelly-cloud` und Frontend-Button **„Räume aus Shelly Cloud laden“** (`/interface/device/list` & `/interface/room/list`)
+  - **Home Assistant Areas:** Supervisor-Template prüft zusätzlich zu `device_attr(..., "area_id")` auch alle verknüpften Entities via `device_entities(...)` / `area_name(entity_id)`
+  - **Intelligente Namens-Erkennung (Fallback):** Automatische Raumableitung aus Gerätenamen (u. a. Kellerbar, Partykeller, Flur EG, Schuhtrockner → Keller / HWR, Gästezimmer, Haustüre → Eingang / Flur, Wattpilot → Garage / Carport, Fronius → Technikraum)
+- **Installierbare PWA & Familien-Modus (`?family=1`):**
+  - Lokales `manifest.webmanifest`, generierte PNG-App-Icons (`192×192`, `512×512`), Apple-Touch-Icon und Mobile-Web-App-Meta-Tags
+  - Lokaler Service Worker (`sw.js`) cached die App-Shell für sofortigen Offline-Start und leitet `/api/`- und `/ws`-Anfragen direkt ins lokale Netzwerk durch
+  - **Familien-Modus:** Aktivierung per `./?family=1` oder über den Umschalter **„Familien-Ansicht“** im Header (`localStorage`); blendet Verwaltungs-Buttons, „Neu gefunden“/„Ausgeblendet“-Filter, rote „NEU“-Badges und Stift-Bearbeitungsicons sauber aus
+
 ## 1.0.2
 
 - Mehrstufige automatische Namens- und Raumzuordnung beim Netzwerk-Scan (`POST /api/scan`) ohne Überschreiben manueller Änderungen:

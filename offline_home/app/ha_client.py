@@ -21,7 +21,19 @@ logger = logging.getLogger(__name__)
 _HA_METADATA_TEMPLATE = """{%- set ns = namespace(items=[]) -%}
 {%- for st in states -%}
   {%- set did = device_id(st.entity_id) -%}
-  {%- set area = area_name(st.entity_id) or (area_name(did) if did else '') -%}
+  {%- set dev_area_id = device_attr(did, 'area_id') if did else '' -%}
+  {%- set area_ns = namespace(name=(area_name(dev_area_id) if dev_area_id else '') or (area_name(did) if did else '') or area_name(st.entity_id) or '') -%}
+  {%- if not area_ns.name and did -%}
+    {%- for ent_id in device_entities(did) -%}
+      {%- if not area_ns.name -%}
+        {%- set ent_area = area_name(ent_id) -%}
+        {%- if ent_area -%}
+          {%- set area_ns.name = ent_area -%}
+        {%- endif -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {%- set area = area_ns.name -%}
   {%- set attr_ip = st.attributes.get('ip') or st.attributes.get('ip_address') or st.attributes.get('host') or '' -%}
   {%- set attr_mac = st.attributes.get('mac') or st.attributes.get('mac_address') or '' -%}
   {%- if did or area or attr_ip or attr_mac -%}
@@ -43,6 +55,7 @@ _HA_METADATA_TEMPLATE = """{%- set ns = namespace(items=[]) -%}
       "friendly_name": st.attributes.get("friendly_name", st.name),
       "state": st.state,
       "area": area or "",
+      "area_id": dev_area_id or "",
       "name_by_user": (device_attr(did, "name_by_user") or "") if did else "",
       "device_name": (device_attr(did, "name") or "") if did else "",
       "config_url": (device_attr(did, "configuration_url") or "") if did else "",

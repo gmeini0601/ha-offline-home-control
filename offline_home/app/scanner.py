@@ -13,6 +13,7 @@ import aiohttp
 
 from .dns_lookup import reverse_dns_lookup
 from .ha_client import HAMatch, HAMetadataIndex, HomeAssistantClient
+from .room_inference import infer_room_from_name
 from .storage import Device, DeviceType, is_default_device_name
 from .vendors import lookup_vendor, normalize_mac, read_arp_table
 
@@ -481,7 +482,10 @@ async def scan_network(
 
         device_id = mac if mac else probe.ip
         name = _derive_default_name(probe, vendor, ha_match)
-        room = ha_match.room if ha_match else ""
+        room = (
+            (ha_match.room if ha_match and ha_match.room else "")
+            or infer_room_from_name(name, vendor=vendor, device_type=probe.device_type)
+        )
 
         discovered.append(
             Device(
@@ -575,9 +579,20 @@ async def collect_resync_enrichments(
             shelly_name=shelly_name,
             ptr_name=ptr_name,
         )
+        effective_name = best_name or dev.name
+        resolved_room = (
+            (ha_match.room if ha_match and ha_match.room else "")
+            or (
+                infer_room_from_name(
+                    effective_name, vendor=vendor, device_type=dev.type
+                )
+                if not dev.room
+                else ""
+            )
+        )
         enrichments[dev.id] = {
             "name": best_name,
-            "room": ha_match.room if ha_match and ha_match.room else None,
+            "room": resolved_room or None,
             "mac": mac,
             "vendor": vendor,
             "ha_entity_id": ha_match.entity_id if ha_match else None,

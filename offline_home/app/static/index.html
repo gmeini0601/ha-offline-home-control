@@ -3,11 +3,16 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#111318">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Offline Home">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>Offline Home Control</title>
+  <title>Offline Home</title>
+  <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./static/favicon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="./static/icons/icon-192.png">
+  <link rel="apple-touch-icon" sizes="192x192" href="./static/icons/icon-192.png">
   <link rel="stylesheet" href="./static/styles.css">
 </head>
 <body>
@@ -30,23 +35,43 @@
         </div>
       </div>
 
-      <button
-        type="button"
-        id="scan-btn"
-        class="scan-btn"
-        aria-label="Netzwerk scannen"
-      >
-        <span class="scan-btn-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 2a10 10 0 1 0 10 10"/>
-            <path d="M12 6a6 6 0 1 0 6 6"/>
-            <circle cx="12" cy="12" r="2" fill="currentColor"/>
-            <path d="M12 12l6.5-6.5"/>
-          </svg>
-        </span>
-        <span class="scan-btn-label" id="scan-btn-label">Netzwerk scannen</span>
-        <span class="scan-badge hidden" id="scan-new-badge" title="Neu gefundene Geräte">0</span>
-      </button>
+      <div class="top-actions">
+        <button
+          type="button"
+          id="family-mode-btn"
+          class="family-toggle-btn"
+          aria-pressed="false"
+          title="Familien-Ansicht umschalten (blendet Verwaltungsfunktionen aus)"
+        >
+          <span class="family-toggle-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+              <circle cx="9" cy="7" r="4"/>
+              <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+            </svg>
+          </span>
+          <span class="family-toggle-label">Familien-Ansicht</span>
+        </button>
+
+        <button
+          type="button"
+          id="scan-btn"
+          class="scan-btn admin-only"
+          aria-label="Netzwerk scannen"
+        >
+          <span class="scan-btn-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a10 10 0 1 0 10 10"/>
+              <path d="M12 6a6 6 0 1 0 6 6"/>
+              <circle cx="12" cy="12" r="2" fill="currentColor"/>
+              <path d="M12 12l6.5-6.5"/>
+            </svg>
+          </span>
+          <span class="scan-btn-label" id="scan-btn-label">Netzwerk scannen</span>
+          <span class="scan-badge hidden" id="scan-new-badge" title="Neu gefundene Geräte">0</span>
+        </button>
+      </div>
     </header>
 
     <!-- Horizontally Scrollable Room Filter Pills -->
@@ -59,7 +84,7 @@
       <!-- Context summary & quick action bar -->
       <div class="context-bar hidden" id="context-bar">
         <div class="context-summary" id="context-summary"></div>
-        <div class="context-actions">
+        <div class="context-actions admin-only" id="context-actions">
           <button
             type="button"
             id="resync-names-btn"
@@ -75,6 +100,21 @@
               </svg>
             </span>
             <span id="resync-names-label">Namen aus HA/Shelly neu abgleichen</span>
+          </button>
+          <button
+            type="button"
+            id="shelly-cloud-btn"
+            class="cloud-btn"
+            title="Räume einmalig über die Shelly Cloud API importieren und lokal speichern"
+          >
+            <span class="cloud-btn-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+                <path d="M12 12v5"/>
+                <path d="m9.5 14.5 2.5 2.5 2.5-2.5"/>
+              </svg>
+            </span>
+            <span id="shelly-cloud-label">Räume aus Shelly Cloud laden</span>
           </button>
           <button
             type="button"
@@ -101,7 +141,7 @@
         <p id="empty-description">
           Starte einen Netzwerk-Scan, um lokale Shelly-Geräte, Fronius-Wechselrichter und Weboberflächen im Subnetz automatisch zu erkennen.
         </p>
-        <button type="button" id="empty-scan-btn" class="primary-btn">
+        <button type="button" id="empty-scan-btn" class="primary-btn admin-only">
           Jetzt Netzwerk scannen
         </button>
       </section>

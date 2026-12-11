@@ -23,6 +23,8 @@ class AppSettings:
     arp_table_path: Path
     dns_server: str = "192.168.178.1"
     dns_port: int = 53
+    shelly_cloud_server: str = ""
+    shelly_cloud_key: str = ""
 
 
 def load_settings() -> AppSettings:
@@ -88,6 +90,17 @@ def load_settings() -> AppSettings:
     except (TypeError, ValueError):
         dns_port = 53
 
+    shelly_cloud_server = str(
+        os.environ.get("SHELLY_CLOUD_SERVER")
+        or options.get("shelly_cloud_server")
+        or ""
+    ).strip()
+    shelly_cloud_key = str(
+        os.environ.get("SHELLY_CLOUD_KEY")
+        or options.get("shelly_cloud_key")
+        or ""
+    ).strip()
+
     return AppSettings(
         data_dir=data_dir,
         devices_file=data_dir / "devices.json",
@@ -100,4 +113,6 @@ def load_settings() -> AppSettings:
         arp_table_path=arp_table_path,
         dns_server=dns_server,
         dns_port=dns_port,
+        shelly_cloud_server=shelly_cloud_server,
+        shelly_cloud_key=shelly_cloud_key,
     )

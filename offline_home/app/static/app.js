@@ -3,12 +3,16 @@
 (() => {
   "use strict";
 
+  const FAMILY_STORAGE_KEY = "ohc_family_mode";
+
   const state = {
     devices: [],
     rooms: [],
     activeFilter: "all", // "all" | "new" | "hidden" | "room:<name>"
     scanning: false,
     resyncing: false,
+    cloudImporting: false,
+    familyMode: false,
     wsConnected: false,
     busyIds: new Set(),
     editingDeviceId: null,
@@ -22,6 +26,7 @@
   // DOM References
   const elConnectionDot = document.getElementById("connection-dot");
   const elConnectionLabel = document.getElementById("connection-label");
+  const elFamilyModeBtn = document.getElementById("family-mode-btn");
   const elScanBtn = document.getElementById("scan-btn");
   const elScanBtnLabel = document.getElementById("scan-btn-label");
   const elScanNewBadge = document.getElementById("scan-new-badge");
@@ -30,6 +35,8 @@
   const elContextSummary = document.getElementById("context-summary");
   const elResyncNamesBtn = document.getElementById("resync-names-btn");
   const elResyncNamesLabel = document.getElementById("resync-names-label");
+  const elShellyCloudBtn = document.getElementById("shelly-cloud-btn");
+  const elShellyCloudLabel = document.getElementById("shelly-cloud-label");
   const elMarkSeenBtn = document.getElementById("mark-seen-btn");
   const elDeviceGrid = document.getElementById("device-grid");
   const elEmptyState = document.getElementById("empty-state");
@@ -222,11 +229,73 @@
     return state.devices.filter((d) => d.visible);
   }
 
+  function initFamilyMode() {
+    const params = new URLSearchParams(window.location.search);
+    const paramVal = params.get("family");
+    if (paramVal === "1" || paramVal === "true") {
+      state.familyMode = true;
+      try {
+        window.localStorage.setItem(FAMILY_STORAGE_KEY, "1");
+      } catch (_err) {
+        // Ignore storage restrictions
+      }
+    } else if (paramVal === "0" || paramVal === "false") {
+      state.familyMode = false;
+      try {
+        window.localStorage.setItem(FAMILY_STORAGE_KEY, "0");
+      } catch (_err) {
+        // Ignore storage restrictions
+      }
+    } else {
+      try {
+        state.familyMode = window.localStorage.getItem(FAMILY_STORAGE_KEY) === "1";
+      } catch (_err) {
+        state.familyMode = false;
+      }
+    }
+    applyFamilyModeUi();
+  }
+
+  function applyFamilyModeUi() {
+    document.body.classList.toggle("family-mode", state.familyMode);
+    if (elFamilyModeBtn) {
+      elFamilyModeBtn.classList.toggle("active", state.familyMode);
+      elFamilyModeBtn.setAttribute("aria-pressed", String(state.familyMode));
+    }
+    if (state.familyMode) {
+      if (state.activeFilter === "new" || state.activeFilter === "hidden") {
+        state.activeFilter = "all";
+      }
+      if (!elModalBackdrop.classList.contains("hidden")) {
+        closeEditModal();
+      }
+    }
+  }
+
+  function toggleFamilyMode() {
+    state.familyMode = !state.familyMode;
+    try {
+      window.localStorage.setItem(FAMILY_STORAGE_KEY, state.familyMode ? "1" : "0");
+    } catch (_err) {
+      // Ignore storage restrictions
+    }
+    applyFamilyModeUi();
+    renderDevices();
+    showToast(
+      state.familyMode ? "Familien-Ansicht aktiviert" : "Verwaltungs-Ansicht aktiviert",
+      "info"
+    );
+  }
+
   function renderFilterPills() {
     const visibleCount = state.devices.filter((d) => d.visible).length;
     const newCount = state.devices.filter((d) => d.is_new && d.visible).length;
     const hiddenCount = state.devices.filter((d) => !d.visible).length;
     const rooms = computeRooms();
+
+    if (state.familyMode && (state.activeFilter === "new" || state.activeFilter === "hidden")) {
+      state.activeFilter = "all";
+    }
 
     // If active room no longer exists, fall back to "all"
     if (state.activeFilter.startsWith("room:")) {
@@ -238,15 +307,21 @@
 
     const pills = [
       { id: "all", label: "Alle", count: visibleCount, highlight: false },
-      { id: "new", label: "Neu gefunden", count: newCount, highlight: newCount > 0 },
-      { id: "hidden", label: "Ausgeblendet", count: hiddenCount, highlight: false },
+    ];
+    if (!state.familyMode) {
+      pills.push(
+        { id: "new", label: "Neu gefunden", count: newCount, highlight: newCount > 0 },
+        { id: "hidden", label: "Ausgeblendet", count: hiddenCount, highlight: false }
+      );
+    }
+    pills.push(
       ...rooms.map((room) => ({
         id: `room:${room}`,
         label: room,
         count: state.devices.filter((d) => d.visible && (d.room || "").trim() === room).length,
         highlight: false,
-      })),
-    ];
+      }))
+    );
 
     elFilterPills.innerHTML = pills
       .map((pill) => {
@@ -267,19 +342,28 @@
   }
 
   function updateResyncUi() {
-    elResyncNamesBtn.disabled = state.resyncing || state.scanning;
+    const locked = state.resyncing || state.scanning || state.cloudImporting;
+    elResyncNamesBtn.disabled = locked;
     elResyncNamesBtn.classList.toggle("syncing", state.resyncing);
     elResyncNamesLabel.textContent = state.resyncing
       ? "Gleiche ab…"
       : "Namen aus HA/Shelly neu abgleichen";
+
+    if (elShellyCloudBtn) {
+      elShellyCloudBtn.disabled = locked;
+      elShellyCloudBtn.classList.toggle("syncing", state.cloudImporting);
+      elShellyCloudLabel.textContent = state.cloudImporting
+        ? "Lade Räume…"
+        : "Räume aus Shelly Cloud laden";
+    }
   }
 
   function renderContextBar(filteredDevices) {
     const newCount = state.devices.filter((d) => d.is_new && d.visible).length;
-    const showMarkSeen = state.activeFilter === "new" && newCount > 0;
+    const showMarkSeen = !state.familyMode && state.activeFilter === "new" && newCount > 0;
     const hasAnyDevices = state.devices.length > 0;
 
-    if (filteredDevices.length === 0 && !showMarkSeen && !hasAnyDevices) {
+    if (filteredDevices.length === 0 && !showMarkSeen && (state.familyMode || !hasAnyDevices)) {
       elContextBar.classList.add("hidden");
       return;
     }
@@ -309,7 +393,10 @@
     }
 
     elContextSummary.textContent = parts.join(" · ");
-    elResyncNamesBtn.classList.toggle("hidden", !hasAnyDevices);
+    elResyncNamesBtn.classList.toggle("hidden", state.familyMode || !hasAnyDevices);
+    if (elShellyCloudBtn) {
+      elShellyCloudBtn.classList.toggle("hidden", state.familyMode || !hasAnyDevices);
+    }
     updateResyncUi();
     elMarkSeenBtn.classList.toggle("hidden", !showMarkSeen);
     elContextBar.classList.remove("hidden");
@@ -328,14 +415,15 @@
 
       if (state.devices.length === 0) {
         elEmptyTitle.textContent = "Noch keine Geräte gefunden";
-        elEmptyDesc.textContent =
-          "Starte einen Netzwerk-Scan, um lokale Shelly-Geräte, Fronius-Wechselrichter und Weboberflächen im Subnetz automatisch zu erkennen.";
-        elEmptyScanBtn.classList.remove("hidden");
+        elEmptyDesc.textContent = state.familyMode
+          ? "Derzeit sind noch keine aktiven Geräte eingerichtet."
+          : "Starte einen Netzwerk-Scan, um lokale Shelly-Geräte, Fronius-Wechselrichter und Weboberflächen im Subnetz automatisch zu erkennen.";
+        elEmptyScanBtn.classList.toggle("hidden", state.familyMode);
       } else if (state.activeFilter === "new") {
         elEmptyTitle.textContent = "Keine neuen Geräte";
         elEmptyDesc.textContent =
           "Alle zuletzt gefundenen Geräte wurden bereits angesehen oder bearbeitet.";
-        elEmptyScanBtn.classList.remove("hidden");
+        elEmptyScanBtn.classList.toggle("hidden", state.familyMode);
       } else if (state.activeFilter === "hidden") {
         elEmptyTitle.textContent = "Keine ausgeblendeten Geräte";
         elEmptyDesc.textContent =
@@ -343,9 +431,10 @@
         elEmptyScanBtn.classList.add("hidden");
       } else {
         elEmptyTitle.textContent = "Keine Geräte in dieser Ansicht";
-        elEmptyDesc.textContent =
-          "Wähle einen anderen Raum oder starte einen neuen Netzwerk-Scan.";
-        elEmptyScanBtn.classList.remove("hidden");
+        elEmptyDesc.textContent = state.familyMode
+          ? "Wähle einen anderen Raum oben in der Leiste."
+          : "Wähle einen anderen Raum oder starte einen neuen Netzwerk-Scan.";
+        elEmptyScanBtn.classList.toggle("hidden", state.familyMode);
       }
       return;
     }
@@ -395,7 +484,25 @@
           isOnline &&
           (device.type === "fronius" || isOn || Number(device.power_w) > 0);
 
-        const newBadge = device.is_new ? `<span class="new-tag">Neu</span>` : "";
+        const newBadge =
+          !state.familyMode && device.is_new
+            ? `<span class="new-tag">Neu</span>`
+            : "";
+
+        const editButtonHtml = state.familyMode
+          ? ""
+          : `<button
+                type="button"
+                class="edit-btn"
+                data-edit-id="${escapeHtml(device.id)}"
+                aria-label="${escapeHtml(device.name)} bearbeiten"
+                title="Bearbeiten"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 20h9"/>
+                  <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5Z"/>
+                </svg>
+              </button>`;
 
         return `<article
           class="${tileClasses.join(" ")}"
@@ -408,18 +515,7 @@
             <div class="tile-icon" aria-hidden="true">${getDeviceIconSvg(device)}</div>
             <div class="tile-top-actions">
               ${newBadge}
-              <button
-                type="button"
-                class="edit-btn"
-                data-edit-id="${escapeHtml(device.id)}"
-                aria-label="${escapeHtml(device.name)} bearbeiten"
-                title="Bearbeiten"
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 20h9"/>
-                  <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5Z"/>
-                </svg>
-              </button>
+              ${editButtonHtml}
             </div>
           </div>
 
@@ -541,7 +637,7 @@
   }
 
   async function resyncNames() {
-    if (state.resyncing || state.scanning) return;
+    if (state.resyncing || state.scanning || state.cloudImporting) return;
     state.resyncing = true;
     updateResyncUi();
 
@@ -570,6 +666,51 @@
       showToast(`Abgleich fehlgeschlagen: ${err.message}`, "error");
     } finally {
       state.resyncing = false;
+      renderDevices();
+    }
+  }
+
+  async function importShellyCloud() {
+    if (state.cloudImporting || state.scanning || state.resyncing) return;
+    state.cloudImporting = true;
+    updateResyncUi();
+
+    try {
+      const resp = await fetch("./api/devices/import-shelly-cloud", {
+        method: "POST",
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      if (Array.isArray(data.devices)) {
+        state.devices = data.devices;
+      }
+      if (Array.isArray(data.rooms)) {
+        state.rooms = data.rooms;
+      }
+      const matched = data.matched_count ?? 0;
+      const updated = data.updated_count ?? 0;
+      if (updated > 0) {
+        showToast(
+          `Shelly Cloud: ${updated} ${updated === 1 ? "Gerät" : "Geräte"} aktualisiert (${matched} zugeordnet)`,
+          "success"
+        );
+      } else if (matched > 0) {
+        showToast(
+          `Shelly Cloud: ${matched} Geräte erkannt — Räume bereits aktuell`,
+          "success"
+        );
+      } else {
+        showToast(
+          "Shelly Cloud geladen, aber keine passenden lokalen Geräte gefunden",
+          "info"
+        );
+      }
+    } catch (err) {
+      showToast(`Shelly Cloud Import: ${err.message}`, "error");
+    } finally {
+      state.cloudImporting = false;
       renderDevices();
     }
   }
@@ -819,9 +960,15 @@
   }
 
   // Event Listeners
+  if (elFamilyModeBtn) {
+    elFamilyModeBtn.addEventListener("click", toggleFamilyMode);
+  }
   elScanBtn.addEventListener("click", triggerScan);
   elEmptyScanBtn.addEventListener("click", triggerScan);
   elResyncNamesBtn.addEventListener("click", resyncNames);
+  if (elShellyCloudBtn) {
+    elShellyCloudBtn.addEventListener("click", importShellyCloud);
+  }
   elMarkSeenBtn.addEventListener("click", markAllSeen);
 
   elFilterPills.addEventListener("click", (event) => {
@@ -834,7 +981,9 @@
   function handleTileInteraction(target) {
     const editBtn = target.closest(".edit-btn");
     if (editBtn) {
-      openEditModal(editBtn.dataset.editId);
+      if (!state.familyMode) {
+        openEditModal(editBtn.dataset.editId);
+      }
       return;
     }
     const tile = target.closest(".device-tile");
@@ -846,7 +995,7 @@
       toggleDevice(device);
     } else if (device.web_url) {
       window.open(device.web_url, "_blank", "noopener,noreferrer");
-    } else {
+    } else if (!state.familyMode) {
       openEditModal(device.id);
     }
   }
@@ -892,7 +1041,19 @@
     }
   });
 
+  // Register local Service Worker for standalone offline PWA shell
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker
+        .register("./sw.js", { scope: "./" })
+        .catch(() => {
+          // Ignore registration errors on non-secure HTTP origins without SW support
+        });
+    });
+  }
+
   // Bootstrap
+  initFamilyMode();
   loadDevices();
   connectWebSocket();
 })();

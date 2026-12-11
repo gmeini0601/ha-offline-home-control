@@ -18,6 +18,7 @@ from .config import AppSettings, load_settings
 from .controllers import ClientWSManager, DeviceControllerManager
 from .ha_client import HomeAssistantClient
 from .scanner import collect_resync_enrichments, scan_network
+from .shelly_cloud import fetch_shelly_cloud_rooms
 from .storage import DeviceStore, DeviceUpdate, ToggleRequest
 
 logging.basicConfig(
@@ -51,6 +52,7 @@ class AppRuntime:
         self.scanning = False
         self.resync_lock = asyncio.Lock()
         self.resyncing = False
+        self.cloud_lock = asyncio.Lock()
 
 
 def create_app(settings: AppSettings | None = None) -> FastAPI:
@@ -95,6 +97,25 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             headers={"Cache-Control": "no-cache"},
         )
 
+    @application.get("/manifest.webmanifest", include_in_schema=False)
+    async def manifest() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "manifest.webmanifest",
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @application.get("/sw.js", include_in_schema=False)
+    async def service_worker() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "sw.js",
+            media_type="application/javascript",
+            headers={
+                "Cache-Control": "no-cache",
+                "Service-Worker-Allowed": "./",
+            },
+        )
+
     @application.get("/api/health")
     async def health() -> dict[str, Any]:
         devices = await runtime.store.list_devices()
@@ -105,6 +126,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "device_count": len(devices),
             "scanning": runtime.scanning,
             "ha_connected": runtime.ha_client.enabled,
+            "shelly_cloud_configured": bool(
+                runtime.settings.shelly_cloud_server
+                and runtime.settings.shelly_cloud_key
+            ),
         }
 
     @application.get("/api/devices")
@@ -115,6 +140,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "devices": [d.model_dump(mode="json") for d in devices],
             "rooms": rooms,
             "scanning": runtime.scanning,
+            "shelly_cloud_configured": bool(
+                runtime.settings.shelly_cloud_server
+                and runtime.settings.shelly_cloud_key
+            ),
         }
 
     @application.put("/api/devices/{device_id}")
@@ -198,6 +227,72 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 }
             finally:
                 runtime.resyncing = False
+
+    @application.post("/api/devices/import-shelly-cloud")
+    async def import_shelly_cloud() -> dict[str, Any]:
+        if runtime.cloud_lock.locked():
+            raise HTTPException(
+                status_code=409,
+                detail="Shelly-Cloud-Import läuft bereits.",
+            )
+
+        if not runtime.settings.shelly_cloud_server or not runtime.settings.shelly_cloud_key:
+            raise HTTPException(
+                status_code=400,
+                detail="Bitte zuerst 'shelly_cloud_server' und 'shelly_cloud_key' in den Add-on-Einstellungen eintragen.",
+            )
+
+        async with runtime.cloud_lock:
+            try:
+                cloud_index = await fetch_shelly_cloud_rooms(
+                    runtime.settings.shelly_cloud_server,
+                    runtime.settings.shelly_cloud_key,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Shelly-Cloud-Import fehlgeschlagen: %s", exc)
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Shelly Cloud nicht erreichbar oder Schlüssel ungültig: {exc}",
+                ) from exc
+
+            existing = await runtime.store.list_devices()
+            enrichments: dict[str, dict[str, str | None]] = {}
+            matched_count = 0
+
+            for dev in existing:
+                entry = cloud_index.match(mac=dev.mac or dev.id, ip=dev.ip)
+                if entry is None:
+                    continue
+                matched_count += 1
+                enrichments[dev.id] = {
+                    "room": entry.room,
+                    "name": entry.name,
+                }
+
+            all_devices, updated_count = await runtime.store.apply_name_resync(
+                enrichments
+            )
+            rooms = await runtime.store.list_rooms()
+            serialized = [d.model_dump(mode="json") for d in all_devices]
+            await runtime.ws_bridge.broadcast(
+                {
+                    "type": "devices_sync",
+                    "devices": serialized,
+                    "rooms": rooms,
+                    "updated_count": updated_count,
+                }
+            )
+            return {
+                "status": "ok",
+                "matched_count": matched_count,
+                "updated_count": updated_count,
+                "cloud_devices": cloud_index.cloud_device_count,
+                "cloud_rooms": cloud_index.cloud_room_count,
+                "devices": serialized,
+                "rooms": rooms,
+            }
 
     @application.post("/api/devices/{device_id}/toggle")
     async def toggle_device(
