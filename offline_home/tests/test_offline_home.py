@@ -2595,15 +2595,61 @@ async def test_phase2_and_phase3_ha_rich_discovery_controls_and_voice(
     ]
 
 
+@pytest.mark.asyncio
+async def test_device_reorder_persistence_and_subset_isolation(tmp_path: Path) -> None:
+    devices_file = tmp_path / "devices.json"
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=devices_file,
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+    await app.state.runtime.store.merge_scan_results(
+        [
+            Device(id="k-a", ip="192.168.178.10", type="shelly_gen2", name="Alpha", room="Keller", favorite=True),
+            Device(id="k-b", ip="192.168.178.11", type="shelly_gen2", name="Beta", room="Keller", favorite=True),
+            Device(id="w-c", ip="192.168.178.12", type="shelly_gen2", name="Gamma", room="Wohnzimmer", favorite=False),
+            Device(id="w-d", ip="192.168.178.13", type="shelly_gen2", name="Delta", room="Wohnzimmer", favorite=False),
+        ]
+    )
 
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            init_msg = json.loads(ws.receive_text())
+            assert init_msg["type"] == "init"
+            initial_ids = [d["id"] for d in init_msg["devices"]]
+            assert initial_ids == ["k-a", "k-b", "w-d", "w-c"]  # Keller: Alpha, Beta; Wohnzimmer: Delta, Gamma
 
+            # Reorder only the Keller subset (e.g. inside Favoriten or room Keller)
+            resp = client.put("/api/devices/reorder", json={"ordered_ids": ["k-b", "k-a"]})
+            assert resp.status_code == 200
+            body = resp.json()
+            assert [d["id"] for d in body["devices"]] == ["k-b", "k-a", "w-d", "w-c"]
 
+            # WebSocket clients receive devices_sync with updated sort_order
+            sync_msg = json.loads(ws.receive_text())
+            assert sync_msg["type"] == "devices_sync"
+            assert [d["id"] for d in sync_msg["devices"]] == ["k-b", "k-a", "w-d", "w-c"]
 
+        # Reorder only Wohnzimmer subset — Keller order must remain untouched!
+        resp2 = client.put("/api/devices/reorder", json={"ordered_ids": ["w-c", "w-d"]})
+        assert resp2.status_code == 200
+        assert [d["id"] for d in resp2.json()["devices"]] == ["k-b", "k-a", "w-c", "w-d"]
 
+        # Empty / invalid reorder list returns 400
+        bad = client.put("/api/devices/reorder", json={"ordered_ids": []})
+        assert bad.status_code == 400
 
-
-
-
-
-
-
+    # Verify sort_order persists across reload from disk
+    reloaded = DeviceStore(devices_file)
+    reloaded.load_sync()
+    reloaded_devices = await reloaded.list_devices()
+    assert [d.id for d in reloaded_devices] == ["k-b", "k-a", "w-c", "w-d"]
+    assert [d.sort_order for d in reloaded_devices] == [0, 1, 2, 3]

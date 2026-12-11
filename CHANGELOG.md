@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0
+
+- **Drag-&-Drop Kachel-Sortierung im Bearbeitungsmodus:** Kacheln lassen sich nach PIN-Entsperrung per langem Drücken & Ziehen (Touch & Maus, mit Auto-Scroll) frei anordnen; die Reihenfolge wird serverseitig gespeichert und per WebSocket an alle Familien-Geräte synchronisiert (im Familien-Modus geschützt). Zusätzlich zeigt die lokale PWA außerhalb des Heimnetzes einen direkten **WireGuard-Tunnel-Hinweis**, falls keine Verbindung besteht.
+
 ## 1.6.0
 
 - Komplett-Integration aller Zusatzfunktionen (Phasen 1–3) mit Detail-Steuerungs-Sheets & Live-Kachel-Indikatoren: Govee & Shelly RGBW/Duo Lichtsteuerung (Helligkeit, RGB, Kelvin, Effekte), lokale Shelly Auto-Aus-Timer & kWh/Temperatur, Fronius Energie-Detail, Fronius Wattpilot Wallboxen, Viessmann Vitocal + Shelly BLU TRV Heizung/Warmwasser-Boost, Bluetti Powerstation, Epson CMYK-Tintenstände, FRITZ!Box Gast-WLAN sowie erweiterte deutsche Sprachbefehle.

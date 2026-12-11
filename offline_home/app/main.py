@@ -25,7 +25,13 @@ from .ha_ws import HAEventMonitor, build_doorbell_payload, proxy_camera_webrtc
 from .recorder import CameraRecorderManager
 from .scanner import collect_resync_enrichments, scan_network
 from .shelly_cloud import fetch_shelly_cloud_rooms
-from .storage import DeviceControlRequest, DeviceStore, DeviceUpdate, ToggleRequest
+from .storage import (
+    DeviceControlRequest,
+    DeviceReorderRequest,
+    DeviceStore,
+    DeviceUpdate,
+    ToggleRequest,
+)
 from .voice import (
     parse_voice_command_gemini,
     parse_voice_command_offline,
@@ -298,6 +304,18 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             ),
             "gemini_configured": bool(runtime.settings.gemini_api_key),
         }
+
+    @application.put("/api/devices/reorder")
+    async def reorder_devices(body: DeviceReorderRequest) -> dict[str, Any]:
+        if not body.ordered_ids:
+            raise HTTPException(status_code=400, detail="Keine Geräte-IDs zum Sortieren übergeben.")
+        devices = await runtime.store.reorder_devices(body.ordered_ids)
+        rooms = await runtime.store.list_rooms()
+        serialized = [d.model_dump(mode="json") for d in devices]
+        await runtime.ws_bridge.broadcast(
+            {"type": "devices_sync", "devices": serialized, "rooms": rooms}
+        )
+        return {"devices": serialized, "rooms": rooms}
 
     @application.put("/api/devices/{device_id}")
     @application.patch("/api/devices/{device_id}")

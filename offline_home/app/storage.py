@@ -84,6 +84,7 @@ class Device(BaseModel):
     ha_entity_id: str | None = None
     capabilities: list[str] = Field(default_factory=list)
     extra: dict[str, Any] = Field(default_factory=dict)
+    sort_order: int | None = None
     online: bool = True
     last_seen: str | None = None
     user_customized: dict[str, bool] = Field(
@@ -101,6 +102,12 @@ class DeviceUpdate(BaseModel):
     safety_mode: SafetyMode | None = None
     is_new: bool | None = None
     web_url: str | None = None
+
+
+class DeviceReorderRequest(BaseModel):
+    """Payload for PUT /api/devices/reorder."""
+
+    ordered_ids: list[str] = Field(default_factory=list)
 
 
 class ToggleRequest(BaseModel):
@@ -197,11 +204,47 @@ class DeviceStore:
         return sorted(
             self._devices.values(),
             key=lambda d: (
+                0 if d.sort_order is not None else 1,
+                d.sort_order if d.sort_order is not None else 0,
                 (d.room or "zzz").lower(),
                 d.name.lower(),
                 d.ip,
             ),
         )
+
+    async def reorder_devices(self, ordered_ids: list[str]) -> list[Device]:
+        """Persist custom drag-and-drop order for any visible subset without disturbing other rooms."""
+        async with self._lock:
+            # Deduplicate while preserving incoming order
+            seen: set[str] = set()
+            valid_ids: list[str] = []
+            for dev_id in ordered_ids:
+                if dev_id in self._devices and dev_id not in seen:
+                    seen.add(dev_id)
+                    valid_ids.append(dev_id)
+
+            if len(valid_ids) >= 2:
+                # Ensure every device has a deterministic numeric sort_order baseline
+                ordered_all = self._sorted_devices_unlocked()
+                for idx, dev in enumerate(ordered_all):
+                    if dev.sort_order is None:
+                        dev.sort_order = idx
+
+                # Re-normalize slots to clean contiguous integers 0..N-1 first
+                ordered_all = self._sorted_devices_unlocked()
+                for idx, dev in enumerate(ordered_all):
+                    dev.sort_order = idx
+
+                # Swap only the slots currently held by valid_ids so other views/rooms remain intact
+                slots = sorted(
+                    int(self._devices[dev_id].sort_order or 0) for dev_id in valid_ids
+                )
+                for dev_id, slot in zip(valid_ids, slots):
+                    self._devices[dev_id].sort_order = slot
+
+                self._write_atomic_sync()
+
+            return [dev.model_copy(deep=True) for dev in self._sorted_devices_unlocked()]
 
     async def list_devices(self) -> list[Device]:
         async with self._lock:

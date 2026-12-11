@@ -3527,8 +3527,88 @@ html[data-theme="light"] .tile-timer-badge {
   color: #1d4ed8;
 }
 
+/* ============================================================================
+   Edit-Mode Drag & Drop Tile Reordering & VPN Offline Hint (v1.7.0)
+   ============================================================================ */
 
+.connection-pill.vpn-hint {
+  color: var(--warning);
+  font-weight: 600;
+}
 
+.drag-hint-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px dashed rgba(168, 199, 250, 0.35);
+  background: rgba(168, 199, 250, 0.08);
+  color: var(--accent-blue);
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
 
+.device-grid.is-reorderable .device-tile {
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
 
+body.is-dragging {
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  overscroll-behavior: contain;
+  cursor: grabbing;
+}
 
+body.is-dragging .device-tile {
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+
+.device-tile.drag-placeholder {
+  opacity: 0.32;
+  border: 2px dashed var(--accent-blue) !important;
+  background: rgba(168, 199, 250, 0.08) !important;
+  box-shadow: none !important;
+  transform: scale(0.97);
+}
+
+.device-tile.drag-placeholder > * {
+  opacity: 0.35;
+}
+
+.device-tile.drag-ghost {
+  position: fixed;
+  z-index: 120;
+  margin: 0;
+  pointer-events: none;
+  opacity: 0.96;
+  border-color: var(--accent-blue) !important;
+  box-shadow: 0 22px 44px rgba(0, 0, 0, 0.52), 0 0 0 2px rgba(168, 199, 250, 0.55) !important;
+  will-change: transform;
+  cursor: grabbing;
+}
+
+html[data-theme="light"] .connection-pill.vpn-hint {
+  color: #b45309;
+}
+
+html[data-theme="light"] .drag-hint-pill {
+  border-color: rgba(29, 78, 216, 0.32);
+  background: rgba(29, 78, 216, 0.08);
+  color: #1d4ed8;
+}
+
+html[data-theme="light"] .device-tile.drag-placeholder {
+  border-color: #2563eb !important;
+  background: rgba(37, 99, 235, 0.08) !important;
+}
+
+html[data-theme="light"] .device-tile.drag-ghost {
+  border-color: #2563eb !important;
+  box-shadow: 0 20px 38px rgba(15, 23, 42, 0.24), 0 0 0 2px rgba(37, 99, 235, 0.45) !important;
+}

@@ -50,6 +50,7 @@
   let ws = null;
   let wsReconnectTimer = null;
   let wsPingTimer = null;
+  let wsFailedAttempts = 0;
   let speechRecognition = null;
   let isListening = false;
   let voiceMediaRecorder = null;
@@ -78,6 +79,7 @@
   const elDrawerRooms = document.getElementById("drawer-rooms");
   const elThemeSegmented = document.getElementById("theme-segmented");
   const elFontSizeSegmented = document.getElementById("font-size-segmented");
+  const elConnectionStatus = document.getElementById("connection-status");
   const elConnectionDot = document.getElementById("connection-dot");
   const elConnectionLabel = document.getElementById("connection-label");
   const elRecordingsBtn = document.getElementById("recordings-btn");
@@ -95,6 +97,7 @@
   const elOnlyActiveLabel = document.getElementById("only-active-label");
   const elRoomOffBtn = document.getElementById("room-off-btn");
   const elPinFavoritesBtn = document.getElementById("pin-favorites-btn");
+  const elDragHintPill = document.getElementById("drag-hint-pill");
   const elResyncNamesBtn = document.getElementById("resync-names-btn");
   const elResyncNamesLabel = document.getElementById("resync-names-label");
   const elShellyCloudBtn = document.getElementById("shelly-cloud-btn");
@@ -204,6 +207,8 @@
   let activeDetailDeviceId = null;
   let longPressTimer = null;
   let longPressTriggered = false;
+  let dragState = null;
+  let pendingRenderAfterDrag = false;
 
   const TYPE_LABELS = {
     shelly_gen2: "Shelly (Gen2/3/4 · WebSocket)",
@@ -443,11 +448,48 @@
     </svg>`;
   }
 
+  function isDirectLanAccess() {
+    const path = window.location.pathname || "";
+    if (path.includes("/api/hassio_ingress/")) return false;
+    const host = (window.location.hostname || "").toLowerCase();
+    return (
+      /^192\.168\./.test(host) ||
+      /^10\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host.endsWith(".local") ||
+      host.endsWith(".fritz.box")
+    );
+  }
+
   function updateConnectionUi(connected) {
     state.wsConnected = connected;
+    if (connected) {
+      wsFailedAttempts = 0;
+    } else {
+      wsFailedAttempts += 1;
+    }
     elConnectionDot.classList.toggle("connected", connected);
     elConnectionDot.classList.toggle("disconnected", !connected);
-    elConnectionLabel.textContent = connected ? "Live verbunden" : "Verbinde neu…";
+    if (connected) {
+      elConnectionLabel.textContent = "Live verbunden";
+      if (elConnectionStatus) {
+        elConnectionStatus.classList.remove("vpn-hint");
+        elConnectionStatus.title = "Echtzeit-Verbindung zum lokalen Server aktiv";
+      }
+    } else if (wsFailedAttempts >= 1 && isDirectLanAccess()) {
+      elConnectionLabel.textContent = "Offline · WireGuard prüfen?";
+      if (elConnectionStatus) {
+        elConnectionStatus.classList.add("vpn-hint");
+        elConnectionStatus.title =
+          "Nicht im Heimnetz? Prüfe deinen WireGuard-Tunnel (z. B. WG Tunnel), um unterwegs auf das Heimnetz zuzugreifen.";
+      }
+    } else {
+      elConnectionLabel.textContent = "Verbinde neu…";
+      if (elConnectionStatus) {
+        elConnectionStatus.classList.remove("vpn-hint");
+        elConnectionStatus.title = "Versuche Verbindung wiederherzustellen";
+      }
+    }
   }
 
   function updateScanUi() {
@@ -474,48 +516,65 @@
     return Array.from(roomSet).sort((a, b) => a.localeCompare(b, "de"));
   }
 
-  function sortByRoomAndName(list) {
-    return list.slice().sort((a, b) => {
-      const roomCmp = (a.room || "zzz").localeCompare(b.room || "zzz", "de");
-      if (roomCmp !== 0) return roomCmp;
-      return (a.name || "").localeCompare(b.name || "", "de");
-    });
+  function compareDevices(a, b) {
+    const aHas = typeof a.sort_order === "number" && !Number.isNaN(a.sort_order);
+    const bHas = typeof b.sort_order === "number" && !Number.isNaN(b.sort_order);
+    if (aHas !== bHas) return aHas ? -1 : 1;
+    if (aHas && bHas && a.sort_order !== b.sort_order) {
+      return a.sort_order - b.sort_order;
+    }
+    const roomCmp = (a.room || "zzz").localeCompare(b.room || "zzz", "de");
+    if (roomCmp !== 0) return roomCmp;
+    const nameCmp = (a.name || "").localeCompare(b.name || "", "de");
+    if (nameCmp !== 0) return nameCmp;
+    return (a.ip || "").localeCompare(b.ip || "", "de");
+  }
+
+  function sortDevices(list) {
+    return list.slice().sort(compareDevices);
+  }
+
+  function canReorderInCurrentView() {
+    if (state.familyMode || state.onlyActive) return false;
+    return (
+      state.activeFilter === "favorites" ||
+      state.activeFilter === "all" ||
+      state.activeFilter.startsWith("room:")
+    );
   }
 
   function getTabBaseDevices() {
     if (state.activeFilter === "favorites") {
-      return sortByRoomAndName(
+      return sortDevices(
         state.devices.filter((d) => d.visible && Boolean(d.favorite))
       );
     }
     if (state.activeFilter === "all") {
       const visible = state.devices.filter((d) => d.visible);
       if (!state.pinFavorites) {
-        return sortByRoomAndName(visible);
+        return sortDevices(visible);
       }
       return visible.slice().sort((a, b) => {
         const favDiff = Number(Boolean(b.favorite)) - Number(Boolean(a.favorite));
         if (favDiff !== 0) return favDiff;
-        const roomCmp = (a.room || "zzz").localeCompare(b.room || "zzz", "de");
-        if (roomCmp !== 0) return roomCmp;
-        return (a.name || "").localeCompare(b.name || "", "de");
+        return compareDevices(a, b);
       });
     }
     if (state.activeFilter === "new") {
-      return sortByRoomAndName(state.devices.filter((d) => d.is_new && d.visible));
+      return sortDevices(state.devices.filter((d) => d.is_new && d.visible));
     }
     if (state.activeFilter === "hidden") {
-      return sortByRoomAndName(state.devices.filter((d) => !d.visible));
+      return sortDevices(state.devices.filter((d) => !d.visible));
     }
     if (state.activeFilter.startsWith("room:")) {
       const roomName = state.activeFilter.slice(5);
-      return sortByRoomAndName(
+      return sortDevices(
         state.devices.filter(
           (d) => d.visible && (d.room || "").trim() === roomName
         )
       );
     }
-    return sortByRoomAndName(state.devices.filter((d) => d.visible));
+    return sortDevices(state.devices.filter((d) => d.visible));
   }
 
   function getFilteredDevices() {
@@ -1140,6 +1199,11 @@
       elPinFavoritesBtn.setAttribute("aria-pressed", String(state.pinFavorites));
     }
 
+    if (elDragHintPill) {
+      const showDragHint = canReorderInCurrentView() && filteredDevices.length > 1;
+      elDragHintPill.classList.toggle("hidden", !showDragHint);
+    }
+
     elResyncNamesBtn.classList.toggle("hidden", state.familyMode || !hasAnyDevices);
     if (elShellyCloudBtn) {
       elShellyCloudBtn.classList.toggle("hidden", state.familyMode || !hasAnyDevices);
@@ -1166,6 +1230,10 @@
   }
 
   function renderDevices() {
+    if (dragState && dragState.active) {
+      pendingRenderAfterDrag = true;
+      return;
+    }
     updateScanUi();
     updateRecordingsHeaderUi();
     renderEnergyBar();
@@ -1174,6 +1242,10 @@
     const baseDevices = getTabBaseDevices();
     const filtered = getFilteredDevices();
     renderContextBar(baseDevices, filtered);
+    elDeviceGrid.classList.toggle(
+      "is-reorderable",
+      canReorderInCurrentView() && filtered.length > 1
+    );
 
     if (filtered.length === 0) {
       elDeviceGrid.innerHTML = "";
@@ -1442,11 +1514,7 @@
     } else {
       state.devices.push(updatedDevice);
     }
-    state.devices.sort((a, b) => {
-      const roomCmp = (a.room || "zzz").localeCompare(b.room || "zzz", "de");
-      if (roomCmp !== 0) return roomCmp;
-      return (a.name || "").localeCompare(b.name || "", "de");
-    });
+    state.devices.sort(compareDevices);
     if (
       activeDetailDeviceId === updatedDevice.id &&
       elDetailBackdrop &&
@@ -1454,6 +1522,56 @@
       !(document.activeElement && document.activeElement.type === "range")
     ) {
       renderDetailModal(updatedDevice);
+    }
+  }
+
+  async function persistDeviceOrder(orderedIds) {
+    if (!Array.isArray(orderedIds) || orderedIds.length < 2) return;
+
+    // Optimistically update local sort_order across the affected subset slots
+    const validSet = new Set(orderedIds);
+    const sortedAll = state.devices.slice().sort(compareDevices);
+    sortedAll.forEach((d, idx) => {
+      if (typeof d.sort_order !== "number" || Number.isNaN(d.sort_order)) {
+        d.sort_order = idx;
+      }
+    });
+    const subsetSlots = sortedAll
+      .filter((d) => validSet.has(d.id))
+      .map((d) => d.sort_order)
+      .sort((a, b) => a - b);
+
+    const byId = new Map(state.devices.map((d) => [d.id, d]));
+    orderedIds.forEach((id, idx) => {
+      const dev = byId.get(id);
+      if (dev && idx < subsetSlots.length) {
+        dev.sort_order = subsetSlots[idx];
+      }
+    });
+    state.devices.sort(compareDevices);
+    renderDevices();
+
+    try {
+      const resp = await fetch("./api/devices/reorder", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ordered_ids: orderedIds }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      if (Array.isArray(data.devices)) {
+        state.devices = data.devices;
+      }
+      if (Array.isArray(data.rooms)) {
+        state.rooms = data.rooms;
+      }
+      renderDevices();
+      showToast("Reihenfolge gespeichert", "success");
+    } catch (err) {
+      showToast(`Sortierung konnte nicht gespeichert werden: ${err.message}`, "error");
+      loadDevices();
     }
   }
 
@@ -1472,7 +1590,14 @@
       renderDevices();
       handleCameraDeepLinkOrRecentDoorbell(data.recent_doorbell || null);
     } catch (err) {
-      showToast(`Geräte konnten nicht geladen werden: ${err.message}`, "error");
+      if (isDirectLanAccess()) {
+        showToast(
+          "Heimnetz nicht erreichbar – unterwegs bitte WireGuard-Tunnel prüfen.",
+          "error"
+        );
+      } else {
+        showToast(`Geräte konnten nicht geladen werden: ${err.message}`, "error");
+      }
     }
   }
 
@@ -4244,8 +4369,196 @@
     }
   }
 
-  // Long-press on rich switch/light tiles opens Detail Control Sheet
+  // Dual-Mode Long-Press Engine:
+  // - Family Mode: 460 ms long-press on rich tiles opens Detail Control Sheet
+  // - Edit Mode: 240 ms long-press on any tile starts Touch/Mouse Drag-&-Drop reordering
+  let longPressResetTimer = null;
+
+  function armSuppressNextClick() {
+    longPressTriggered = true;
+    window.clearTimeout(longPressResetTimer);
+    longPressResetTimer = window.setTimeout(() => {
+      longPressTriggered = false;
+      longPressResetTimer = null;
+    }, 300);
+  }
+
+  function cancelPendingLongPress() {
+    if (longPressTimer) {
+      window.clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  }
+
+  function getGridDeviceIds() {
+    return Array.from(elDeviceGrid.querySelectorAll(".device-tile"))
+      .map((el) => el.dataset.deviceId)
+      .filter(Boolean);
+  }
+
+  function updateDragGhostPosition() {
+    if (!dragState || !dragState.active || !dragState.ghost) return;
+    const dx = dragState.lastX - dragState.startX;
+    const dy = dragState.lastY - dragState.startY;
+    dragState.ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.04)`;
+  }
+
+  function trySwapDraggedTile(clientX, clientY) {
+    if (!dragState || !dragState.active || !dragState.tile) return;
+    const now = Date.now();
+    if (now - dragState.lastSwapTs < 45) return;
+
+    const elements = document.elementsFromPoint(clientX, clientY);
+    let targetTile = null;
+    for (const el of elements) {
+      if (el.classList && el.classList.contains("drag-ghost")) continue;
+      const candidate = el.closest ? el.closest(".device-tile") : null;
+      if (
+        candidate &&
+        candidate !== dragState.tile &&
+        candidate.parentElement === elDeviceGrid &&
+        !candidate.classList.contains("drag-ghost")
+      ) {
+        targetTile = candidate;
+        break;
+      }
+    }
+    if (!targetTile) return;
+
+    // In "Alle" view with "★ Favoriten oben" enabled, keep swaps inside the same group
+    // so tiles never visually jump back after dropping.
+    if (state.activeFilter === "all" && state.pinFavorites) {
+      const targetDev = state.devices.find((d) => d.id === targetTile.dataset.deviceId);
+      if (targetDev && Boolean(targetDev.favorite) !== dragState.isFavorite) {
+        return;
+      }
+    }
+
+    const tiles = Array.from(elDeviceGrid.children);
+    const placeholderIdx = tiles.indexOf(dragState.tile);
+    const targetIdx = tiles.indexOf(targetTile);
+    if (placeholderIdx < 0 || targetIdx < 0 || placeholderIdx === targetIdx) return;
+
+    if (placeholderIdx < targetIdx) {
+      targetTile.after(dragState.tile);
+    } else {
+      targetTile.before(dragState.tile);
+    }
+    dragState.lastSwapTs = now;
+    try {
+      if (navigator.vibrate) navigator.vibrate(8);
+    } catch (_err) {
+      // Ignore
+    }
+  }
+
+  function runDragAutoScroll() {
+    if (!dragState || !dragState.active) return;
+    const edge = 76;
+    const y = dragState.lastY;
+    let delta = 0;
+    if (y < edge) {
+      delta = -Math.ceil(((edge - y) / edge) * 14);
+    } else if (y > window.innerHeight - edge) {
+      delta = Math.ceil(((y - (window.innerHeight - edge)) / edge) * 14);
+    }
+    if (delta !== 0) {
+      window.scrollBy(0, delta);
+      trySwapDraggedTile(dragState.lastX, dragState.lastY);
+    }
+    dragState.scrollRaf = window.requestAnimationFrame(runDragAutoScroll);
+  }
+
+  function activateTileDrag() {
+    if (!dragState || dragState.active) return;
+    const tile = dragState.tile;
+    if (!tile || !tile.isConnected) {
+      dragState = null;
+      return;
+    }
+
+    const rect = tile.getBoundingClientRect();
+    const ghost = tile.cloneNode(true);
+    ghost.classList.remove("drag-placeholder");
+    ghost.classList.add("drag-ghost");
+    ghost.style.left = `${rect.left}px`;
+    ghost.style.top = `${rect.top}px`;
+    ghost.style.width = `${rect.width}px`;
+    ghost.style.height = `${rect.height}px`;
+    ghost.style.transform = "translate3d(0, 0, 0) scale(1.04)";
+    ghost.setAttribute("aria-hidden", "true");
+    document.body.appendChild(ghost);
+
+    tile.classList.add("drag-placeholder");
+    document.body.classList.add("is-dragging");
+
+    dragState.active = true;
+    dragState.ghost = ghost;
+    dragState.initialIds = getGridDeviceIds();
+    dragState.lastSwapTs = 0;
+    armSuppressNextClick();
+
+    try {
+      if (navigator.vibrate) navigator.vibrate(25);
+    } catch (_err) {
+      // Ignore
+    }
+    try {
+      tile.setPointerCapture(dragState.pointerId);
+    } catch (_err) {
+      // Ignore unsupported capture
+    }
+
+    updateDragGhostPosition();
+    dragState.scrollRaf = window.requestAnimationFrame(runDragAutoScroll);
+  }
+
+  function finishTileDrag(commitOrder) {
+    cancelPendingLongPress();
+    if (!dragState) return;
+
+    const current = dragState;
+    dragState = null;
+
+    if (current.scrollRaf) {
+      window.cancelAnimationFrame(current.scrollRaf);
+    }
+    if (current.ghost && current.ghost.parentElement) {
+      current.ghost.remove();
+    }
+    if (current.tile) {
+      current.tile.classList.remove("drag-placeholder");
+      try {
+        if (current.tile.hasPointerCapture(current.pointerId)) {
+          current.tile.releasePointerCapture(current.pointerId);
+        }
+      } catch (_err) {
+        // Ignore
+      }
+    }
+    document.body.classList.remove("is-dragging");
+
+    if (!current.active) return;
+
+    armSuppressNextClick();
+    const finalIds = getGridDeviceIds();
+    const changed =
+      commitOrder &&
+      finalIds.length === current.initialIds.length &&
+      finalIds.some((id, idx) => id !== current.initialIds[idx]);
+
+    const hadDeferredRender = pendingRenderAfterDrag;
+    pendingRenderAfterDrag = false;
+
+    if (changed) {
+      persistDeviceOrder(finalIds);
+    } else if (hadDeferredRender || !commitOrder) {
+      renderDevices();
+    }
+  }
+
   elDeviceGrid.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
     if (
       event.target.closest(".detail-btn") ||
       event.target.closest(".fav-btn") ||
@@ -4256,31 +4569,109 @@
     const tile = event.target.closest(".device-tile");
     if (!tile) return;
     const device = state.devices.find((d) => d.id === tile.dataset.deviceId);
-    if (!device || !hasRichControls(device)) return;
+    if (!device) return;
 
     longPressTriggered = false;
-    window.clearTimeout(longPressTimer);
+    cancelPendingLongPress();
+
+    // Edit Mode: Drag-&-Drop reordering via long-press (240 ms)
+    if (canReorderInCurrentView() && elDeviceGrid.children.length > 1) {
+      dragState = {
+        active: false,
+        tile,
+        deviceId: device.id,
+        isFavorite: Boolean(device.favorite),
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        lastX: event.clientX,
+        lastY: event.clientY,
+        ghost: null,
+        initialIds: [],
+        scrollRaf: null,
+        lastSwapTs: 0,
+      };
+      longPressTimer = window.setTimeout(() => {
+        longPressTimer = null;
+        activateTileDrag();
+      }, 240);
+      return;
+    }
+
+    // Family Mode (or non-reorderable views): Long-press opens Detail Control Sheet
+    if (!hasRichControls(device)) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    dragState = {
+      active: false,
+      detailOnly: true,
+      pointerId: event.pointerId,
+      startX,
+      startY,
+    };
     longPressTimer = window.setTimeout(() => {
-      longPressTriggered = true;
+      longPressTimer = null;
+      dragState = null;
+      armSuppressNextClick();
       hapticTap();
       openDetailModal(device);
     }, 460);
   });
 
-  const cancelLongPress = () => {
-    if (longPressTimer) {
-      window.clearTimeout(longPressTimer);
-      longPressTimer = null;
+  window.addEventListener("pointermove", (event) => {
+    if (!dragState || event.pointerId !== dragState.pointerId) return;
+
+    if (!dragState.active) {
+      const dist = Math.hypot(
+        event.clientX - dragState.startX,
+        event.clientY - dragState.startY
+      );
+      if (dist > 10) {
+        cancelPendingLongPress();
+        dragState = null;
+      }
+      return;
     }
-  };
-  elDeviceGrid.addEventListener("pointerup", cancelLongPress);
-  elDeviceGrid.addEventListener("pointerleave", cancelLongPress);
-  elDeviceGrid.addEventListener("pointermove", cancelLongPress);
-  elDeviceGrid.addEventListener("pointercancel", cancelLongPress);
+
+    dragState.lastX = event.clientX;
+    dragState.lastY = event.clientY;
+    updateDragGhostPosition();
+    trySwapDraggedTile(event.clientX, event.clientY);
+  });
+
+  window.addEventListener("pointerup", (event) => {
+    if (!dragState || event.pointerId !== dragState.pointerId) return;
+    finishTileDrag(true);
+  });
+
+  window.addEventListener("pointercancel", (event) => {
+    if (!dragState || event.pointerId !== dragState.pointerId) return;
+    finishTileDrag(false);
+  });
+
+  // Prevent mobile page scrolling while dragging a tile
+  window.addEventListener(
+    "touchmove",
+    (event) => {
+      if (dragState && dragState.active) {
+        event.preventDefault();
+      }
+    },
+    { passive: false }
+  );
+
+  // Prevent long-press browser context menu on tiles in Edit Mode
+  elDeviceGrid.addEventListener("contextmenu", (event) => {
+    if ((dragState && !dragState.detailOnly) || canReorderInCurrentView()) {
+      event.preventDefault();
+    }
+  });
 
   elDeviceGrid.addEventListener("click", (event) => {
     if (longPressTriggered) {
       longPressTriggered = false;
+      window.clearTimeout(longPressResetTimer);
+      longPressResetTimer = null;
       return;
     }
     handleTileInteraction(event.target);

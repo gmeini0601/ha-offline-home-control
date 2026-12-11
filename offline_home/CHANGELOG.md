@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.0
+
+- **Kacheln per Drag-&-Drop im Bearbeitungsmodus sortieren:**
+  - Nach Entsperren per PIN im Bearbeitungsmodus genügt ein kurzes Gedrückthalten (~0,25 s) auf einer beliebigen Kachel, um sie mit Finger oder Maus frei an die gewünschte Position zu ziehen – inklusive Echtzeit-Vorschau, automatischem Scrollen am Bildschirmrand und haptischem Feedback.
+  - Die gewählte Reihenfolge (`sort_order`) wird dauerhaft serverseitig in `/data/devices.json` gespeichert und per WebSocket sofort an alle verbundenen Smartphones/Tablets synchronisiert (funktioniert in **Favoriten**, **Alle Geräte** und innerhalb einzelner **Räume**, ohne andere Räume zu verstellen).
+  - Im **Familien-Modus** bleibt alles geschützt vor versehentlichem Verschieben (langes Drücken öffnet dort wie gewohnt das Detail-Steuerungs-Sheet).
+- **Auswärts- & WireGuard-Hinweis in der PWA:**
+  - Wenn die direkt installierte lokale PWA (`http://192.168.178.195:8099`) außerhalb des Heimnetzes keine Verbindung bekommt, zeigt die Statusanzeige direkt den Hinweis **„Offline · WireGuard prüfen?“**.
+
 ## 1.6.0
 
 - **Zusatzfunktionen & Detail-Steuerungs-Sheets für alle Gerätetypen (Phasen 1–3 komplett!):**
