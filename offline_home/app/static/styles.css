@@ -1389,6 +1389,26 @@ body.family-locked #family-mode-btn {
   background: rgba(147, 197, 253, 0.14);
 }
 
+.energy-chip.outdoor {
+  color: #67e8f9;
+  background: rgba(34, 211, 238, 0.14);
+}
+
+.energy-chip-btn {
+  border: none;
+  font-family: inherit;
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.14s ease;
+}
+
+.energy-chip-btn:hover {
+  filter: brightness(1.08);
+}
+
+.energy-chip-btn:active {
+  transform: scale(0.96);
+}
+
 /* Active Quick Filter & Room Turn-Off Buttons */
 .active-filter-btn,
 .room-off-btn {
@@ -2786,23 +2806,33 @@ html[data-theme="light"] .energy-bar {
 }
 
 html[data-theme="light"] .energy-chip {
-  background: rgba(15, 23, 42, 0.04);
+  background: rgba(15, 23, 42, 0.05);
+  color: #1e293b;
 }
 
-html[data-theme="light"] .energy-chip.solar .energy-val {
+html[data-theme="light"] .energy-chip.pv {
   color: #b45309;
+  background: rgba(245, 158, 11, 0.16);
 }
 
-html[data-theme="light"] .energy-chip.export .energy-val {
+html[data-theme="light"] .energy-chip.export {
   color: #15803d;
+  background: rgba(22, 163, 74, 0.14);
 }
 
-html[data-theme="light"] .energy-chip.grid .energy-val {
+html[data-theme="light"] .energy-chip.import {
   color: #b91c1c;
+  background: rgba(220, 38, 38, 0.12);
 }
 
-html[data-theme="light"] .energy-chip.battery .energy-val {
+html[data-theme="light"] .energy-chip.battery {
   color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.12);
+}
+
+html[data-theme="light"] .energy-chip.outdoor {
+  color: #0e7490;
+  background: rgba(6, 182, 212, 0.14);
 }
 
 html[data-theme="light"] .active-filter-btn.active {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.2
+
+- **Außentemperatur der Vitocal in der oberen Statusleiste:**
+  - Die obere Energie-/Statusleiste zeigt jetzt direkt neben PV, Haus, Netz & Akku auch die Live-**Außentemperatur** der Viessmann Vitocal (`🌡️ Außen 2,3 °C`). Ein Tipp auf den Chip öffnet direkt das Vitocal-Steuerungs-Sheet.
+  - Kontrast-Verbesserung aller Status-Chips (*PV*, *Einspeisung*, *Netz*, *Akku*, *Außen*) im **Hell-Modus** für deutlich bessere Lesbarkeit.
+
 ## 1.7.1
 
 - **Shelly Add-On Temperatur- & Luftfeuchtigkeits-Sensoren (Gen1 & Gen2/3/4 Plus Add-On):**

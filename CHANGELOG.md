@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.2
+
+- **Vitocal-Außentemperatur in der oberen Statusleiste** (`🌡️ Außen … °C`, antippbar für direktes Öffnen der Vitocal-Steuerung) sowie verbesserter **Hell-Modus-Kontrast** für alle Energie- & Status-Chips.
+
 ## 1.7.1
 
 - **Shelly Add-On Temperatur- & Luftfeuchtigkeitssensoren:** Externe Add-On-Sensoren (Gen1 & Gen2/3/4 Plus Add-On, z. B. DS18B20/DHT22) werden jetzt direkt auf der Kachel (Temperatur & Luftfeuchtigkeit) sowie getrennt von der internen Shelly-Chip-Temperatur im Detail-Sheet angezeigt.

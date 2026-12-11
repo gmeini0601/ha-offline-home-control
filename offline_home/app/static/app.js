@@ -842,27 +842,37 @@
     renderDevices();
   }
 
+  function getOutdoorTempSource() {
+    for (const dev of state.devices) {
+      if (dev && dev.extra && typeof dev.extra.outdoor_temp === "number") {
+        return { device: dev, temp: dev.extra.outdoor_temp };
+      }
+    }
+    return null;
+  }
+
   function renderEnergyBar() {
     if (!elEnergyBar) return;
     const e = state.energy;
-    if (!e) {
+    const outdoor = getOutdoorTempSource();
+    if (!e && !outdoor) {
       elEnergyBar.classList.add("hidden");
       elEnergyBar.innerHTML = "";
       return;
     }
 
     const chips = [];
-    if (e.pv_w !== null && e.pv_w !== undefined) {
+    if (e && e.pv_w !== null && e.pv_w !== undefined) {
       chips.push(
         `<span class="energy-chip pv">☀️ PV ${escapeHtml(formatPower(e.pv_w) || "0 W")}</span>`
       );
     }
-    if (e.load_w !== null && e.load_w !== undefined) {
+    if (e && e.load_w !== null && e.load_w !== undefined) {
       chips.push(
         `<span class="energy-chip">🏠 Haus ${escapeHtml(formatPower(e.load_w) || "0 W")}</span>`
       );
     }
-    if (e.grid_w !== null && e.grid_w !== undefined) {
+    if (e && e.grid_w !== null && e.grid_w !== undefined) {
       const g = Number(e.grid_w);
       if (g < -5) {
         chips.push(
@@ -876,9 +886,18 @@
         chips.push(`<span class="energy-chip">⚡ Netz 0 W</span>`);
       }
     }
-    if (e.battery_soc !== null && e.battery_soc !== undefined) {
+    if (e && e.battery_soc !== null && e.battery_soc !== undefined) {
       chips.push(
         `<span class="energy-chip battery">🔋 Akku ${escapeHtml(String(Math.round(Number(e.battery_soc))))} %</span>`
+      );
+    }
+    if (outdoor) {
+      const tempText = outdoor.temp.toLocaleString("de-DE", {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+      });
+      chips.push(
+        `<button type="button" class="energy-chip outdoor energy-chip-btn" data-outdoor-device-id="${escapeHtml(outdoor.device.id)}" title="Außentemperatur (${escapeHtml(outdoor.device.name)}) – tippen für Details">🌡️ Außen ${escapeHtml(tempText)} °C</button>`
       );
     }
 
@@ -4965,6 +4984,18 @@
         .catch(() => {
           // Ignore registration errors on non-secure HTTP origins without SW support
         });
+    });
+  }
+
+  if (elEnergyBar) {
+    elEnergyBar.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-outdoor-device-id]");
+      if (!btn) return;
+      const dev = state.devices.find((d) => d.id === btn.dataset.outdoorDeviceId);
+      if (dev) {
+        hapticTap();
+        openDetailModal(dev);
+      }
     });
   }
 
