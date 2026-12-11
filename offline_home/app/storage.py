@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,24 @@ from .vendors import normalize_mac
 logger = logging.getLogger(__name__)
 
 DeviceType = Literal["shelly_gen1", "shelly_gen2", "fronius", "http_web", "ha_entity"]
+
+_DEFAULT_NAME_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^shelly\b", re.IGNORECASE),
+    re.compile(r"^netzwerkger[aä]t\b", re.IGNORECASE),
+    re.compile(r"^web[- ]?ui\b", re.IGNORECASE),
+    re.compile(r"^fronius wechselrichter$", re.IGNORECASE),
+    re.compile(r"^unbekannt", re.IGNORECASE),
+    re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$"),
+    re.compile(r"^[^()]+\(\d{1,3}(?:\.\d{1,3}){3}\)$"),
+)
+
+
+def is_default_device_name(name: str | None) -> bool:
+    """Return True if a device still has an auto-generated placeholder/default name."""
+    cleaned = (name or "").strip()
+    if not cleaned:
+        return True
+    return any(pattern.match(cleaned) for pattern in _DEFAULT_NAME_PATTERNS)
 
 
 def utc_now_iso() -> str:
@@ -192,7 +211,6 @@ class DeviceStore:
             if patch.is_new is not None:
                 dev.is_new = patch.is_new
             else:
-                # Editing a newly found device naturally acknowledges it
                 if dev.is_new and (
                     patch.name is not None
                     or patch.room is not None
@@ -262,6 +280,67 @@ class DeviceStore:
 
             return dev.model_copy(deep=True), changed
 
+    async def apply_name_resync(
+        self,
+        enrichments: dict[str, dict[str, str | None]],
+    ) -> tuple[list[Device], int]:
+        """Update default-named devices and unassigned/non-customized rooms without overwriting user edits."""
+        async with self._lock:
+            updated_count = 0
+
+            for dev_id, info in enrichments.items():
+                dev = self._devices.get(dev_id)
+                if dev is None:
+                    continue
+
+                dev_changed = False
+                new_name = (info.get("name") or "").strip()
+                new_room = (info.get("room") or "").strip()
+                new_mac = normalize_mac(info.get("mac"))
+                new_vendor = (info.get("vendor") or "").strip()
+                new_entity_id = (info.get("ha_entity_id") or "").strip()
+
+                if new_mac and not dev.mac:
+                    dev.mac = new_mac
+                    dev_changed = True
+                if new_vendor and not dev.vendor:
+                    dev.vendor = new_vendor
+                    dev_changed = True
+                if new_entity_id and not dev.ha_entity_id:
+                    dev.ha_entity_id = new_entity_id
+                    dev_changed = True
+
+                # Only update name when user has NOT manually customized it AND current name is a default name
+                if (
+                    new_name
+                    and not dev.user_customized.get("name", False)
+                    and is_default_device_name(dev.name)
+                    and dev.name != new_name
+                ):
+                    dev.name = new_name
+                    dev_changed = True
+
+                # Update room from HA when user has NOT manually customized room in Offline Home Control
+                if (
+                    new_room
+                    and not dev.user_customized.get("room", False)
+                    and dev.room != new_room
+                ):
+                    dev.room = new_room
+                    dev_changed = True
+
+                if dev_changed:
+                    self._devices[dev_id] = dev
+                    updated_count += 1
+
+            if updated_count > 0:
+                self._write_atomic_sync()
+
+            all_devices = [
+                dev.model_copy(deep=True) for dev in self._sorted_devices_unlocked()
+            ]
+            return all_devices, updated_count
+
     async def merge_scan_results(
         self, discovered: list[Device]
     ) -> tuple[list[Device], int, int]:
@@ -273,7 +352,6 @@ class DeviceStore:
             now = utc_now_iso()
             new_count = 0
 
-            # Build lookup indexes by normalized MAC and IP for smart deduplication
             by_mac: dict[str, str] = {}
             by_ip: dict[str, str] = {}
             for existing_id, existing in self._devices.items():
@@ -289,21 +367,18 @@ class DeviceStore:
                 candidate.last_seen = now
                 candidate.online = True
 
-                # Try matching existing record: exact ID -> MAC -> IP
                 matched_id: str | None = None
                 if candidate.id in self._devices:
                     matched_id = candidate.id
                 elif cand_mac and cand_mac in by_mac:
                     matched_id = by_mac[cand_mac]
                 elif candidate.ip and candidate.ip in by_ip:
-                    # Only match by IP if neither has a conflicting MAC
                     existing_by_ip = self._devices[by_ip[candidate.ip]]
                     existing_mac = normalize_mac(existing_by_ip.mac)
                     if not cand_mac or not existing_mac or cand_mac == existing_mac:
                         matched_id = by_ip[candidate.ip]
 
                 if matched_id is None:
-                    # Brand-new device discovered
                     candidate.is_new = True
                     candidate.visible = True
                     self._devices[candidate.id] = candidate
@@ -314,7 +389,6 @@ class DeviceStore:
                     new_count += 1
                     continue
 
-                # Existing device: merge technical metadata while strictly preserving user settings
                 existing = self._devices[matched_id]
                 existing.ip = candidate.ip or existing.ip
                 if cand_mac:
@@ -322,7 +396,6 @@ class DeviceStore:
                 if candidate.vendor:
                     existing.vendor = candidate.vendor
 
-                # Upgrade generic http_web to specific type if newly identified (e.g., shelly/fronius)
                 if existing.type == "http_web" and candidate.type != "http_web":
                     existing.type = candidate.type
                 elif candidate.type in ("shelly_gen1", "shelly_gen2", "fronius"):
@@ -351,8 +424,15 @@ class DeviceStore:
                 existing.online = True
                 existing.last_seen = now
 
-                # Strictly preserve user's name, room, and visible settings!
-                # Only populate an empty room if the user has never customized the room.
+                # Strictly preserve manual edits; auto-upgrade only empty rooms or default placeholder names
+                if (
+                    not existing.user_customized.get("name", False)
+                    and is_default_device_name(existing.name)
+                    and candidate.name
+                    and not is_default_device_name(candidate.name)
+                ):
+                    existing.name = candidate.name
+
                 if (
                     not existing.room
                     and candidate.room
@@ -360,8 +440,6 @@ class DeviceStore:
                 ):
                     existing.room = candidate.room
 
-                # If device was previously keyed by IP and now has a stable MAC, keep the existing
-                # stable ID so UI/API references don't break, while indexing MAC for future scans.
                 self._devices[matched_id] = existing
                 if cand_mac:
                     by_mac[cand_mac] = matched_id

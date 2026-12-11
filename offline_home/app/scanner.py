@@ -1,4 +1,4 @@
-"""Parallel local network scanner for Shelly Gen1/2/3/4, Fronius, and local Web UIs."""
+"""Parallel local network scanner & multi-stage name/room enrichment."""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ from pathlib import Path
 
 import aiohttp
 
-from .ha_client import HAMetadataIndex, HomeAssistantClient
-from .storage import Device, DeviceType
+from .dns_lookup import reverse_dns_lookup
+from .ha_client import HAMatch, HAMetadataIndex, HomeAssistantClient
+from .storage import Device, DeviceType, is_default_device_name
 from .vendors import lookup_vendor, normalize_mac, read_arp_table
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ class _ProbeResult:
     mac: str | None = None
     shelly_id: str | None = None
     shelly_name: str | None = None
+    ptr_name: str | None = None
     model: str | None = None
     firmware: str | None = None
     gen: int | None = None
@@ -45,7 +47,6 @@ def _expand_subnet(subnet: str) -> list[str]:
     try:
         network = ipaddress.ip_network(subnet, strict=False)
         hosts = [str(ip) for ip in network.hosts()]
-        # Safety cap to avoid scanning massive /16 networks accidentally
         if len(hosts) > 1024:
             logger.warning(
                 "Subnetz %s enthält %d Hosts — begrenze Scan auf erste 1024 Hosts.",
@@ -113,6 +114,65 @@ async def _probe_shelly(
                 "gen" in data or "type" in data or "mac" in data or "app" in data
             ):
                 return data
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+async def probe_shelly_gen1_name(
+    session: aiohttp.ClientSession,
+    ip: str,
+    timeout: float,
+) -> str | None:
+    """Query GET http://<IP>/settings on Shelly Gen1 and read field 'name'."""
+    url = f"http://{ip}/settings"
+    try:
+        async with session.get(
+            url,
+            timeout=aiohttp.ClientTimeout(total=timeout),
+            allow_redirects=False,
+        ) as resp:
+            if resp.status != 200:
+                return None
+            data = await resp.json(content_type=None)
+            if not isinstance(data, dict):
+                return None
+            raw_name = str(data.get("name") or "").strip()
+            if raw_name:
+                return raw_name
+            relays = data.get("relays")
+            if isinstance(relays, list) and relays and isinstance(relays[0], dict):
+                relay_name = str(relays[0].get("name") or "").strip()
+                if relay_name:
+                    return relay_name
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+async def probe_shelly_gen2_name(
+    session: aiohttp.ClientSession,
+    ip: str,
+    timeout: float,
+) -> str | None:
+    """Query GET http://<IP>/rpc/Sys.GetConfig on Shelly Gen2/3/4 and read 'device.name'."""
+    url = f"http://{ip}/rpc/Sys.GetConfig"
+    try:
+        async with session.get(
+            url,
+            timeout=aiohttp.ClientTimeout(total=timeout),
+            allow_redirects=False,
+        ) as resp:
+            if resp.status != 200:
+                return None
+            data = await resp.json(content_type=None)
+            if not isinstance(data, dict):
+                return None
+            device_cfg = data.get("device")
+            if isinstance(device_cfg, dict):
+                raw_name = str(device_cfg.get("name") or "").strip()
+                if raw_name:
+                    return raw_name
     except Exception:  # noqa: BLE001
         return None
     return None
@@ -198,8 +258,11 @@ async def _probe_host(
     session: aiohttp.ClientSession,
     timeout: float,
     semaphore: asyncio.Semaphore,
+    *,
+    dns_server: str = "192.168.178.1",
+    dns_port: int = 53,
 ) -> _ProbeResult | None:
-    """Scan a single IP across web ports and identify Shelly, Fronius, or Web-UI."""
+    """Scan a single IP across web ports and identify Shelly, Fronius, PTR, or Web-UI."""
     async with semaphore:
         port_checks = await asyncio.gather(
             *(_check_tcp_port(ip, port, timeout) for port in SCAN_PORTS),
@@ -215,71 +278,125 @@ async def _probe_host(
             web_url=_build_web_url(ip, open_ports),
         )
 
-        # If port 80 is open, check Shelly and Fronius APIs in parallel
-        if 80 in open_ports:
-            shelly_data, fronius_data = await asyncio.gather(
-                _probe_shelly(session, ip, timeout),
-                _probe_fronius(session, ip, timeout),
+        # Start local FRITZ!Box PTR reverse-DNS lookup in parallel with HTTP probes
+        ptr_task = asyncio.create_task(
+            reverse_dns_lookup(
+                ip,
+                dns_server=dns_server,
+                dns_port=dns_port,
+                timeout=min(timeout, 1.0),
             )
+        )
 
-            if shelly_data:
-                raw_gen = shelly_data.get("gen")
-                mac = normalize_mac(shelly_data.get("mac"))
-                result.mac = mac
-                result.shelly_id = str(shelly_data.get("id") or "") or None
-                result.shelly_name = str(shelly_data.get("name") or "").strip() or None
-                result.web_url = f"http://{ip}"
+        try:
+            # If port 80 is open, check Shelly and Fronius APIs in parallel
+            if 80 in open_ports:
+                shelly_data, fronius_data = await asyncio.gather(
+                    _probe_shelly(session, ip, timeout),
+                    _probe_fronius(session, ip, timeout),
+                )
 
-                if isinstance(raw_gen, int) and raw_gen >= 2:
-                    result.device_type = "shelly_gen2"
-                    result.gen = raw_gen
-                    result.ws_supported = True
-                    result.model = str(
-                        shelly_data.get("model") or shelly_data.get("app") or f"Shelly Gen{raw_gen}"
-                    )
-                    result.firmware = str(
-                        shelly_data.get("ver") or shelly_data.get("fw_id") or ""
-                    ) or None
-                else:
-                    result.device_type = "shelly_gen1"
-                    result.gen = 1
+                if shelly_data:
+                    raw_gen = shelly_data.get("gen")
+                    mac = normalize_mac(shelly_data.get("mac"))
+                    result.mac = mac
+                    result.shelly_id = str(shelly_data.get("id") or "") or None
+                    fallback_shelly_name = str(shelly_data.get("name") or "").strip() or None
+                    result.web_url = f"http://{ip}"
+
+                    if isinstance(raw_gen, int) and raw_gen >= 2:
+                        result.device_type = "shelly_gen2"
+                        result.gen = raw_gen
+                        result.ws_supported = True
+                        result.model = str(
+                            shelly_data.get("model")
+                            or shelly_data.get("app")
+                            or f"Shelly Gen{raw_gen}"
+                        )
+                        result.firmware = (
+                            str(shelly_data.get("ver") or shelly_data.get("fw_id") or "")
+                            or None
+                        )
+                        cfg_name = await probe_shelly_gen2_name(session, ip, timeout)
+                        result.shelly_name = cfg_name or fallback_shelly_name
+                    else:
+                        result.device_type = "shelly_gen1"
+                        result.gen = 1
+                        result.ws_supported = False
+                        result.model = str(shelly_data.get("type") or "Shelly Gen1")
+                        result.firmware = str(shelly_data.get("fw") or "") or None
+                        settings_name = await probe_shelly_gen1_name(session, ip, timeout)
+                        result.shelly_name = settings_name or fallback_shelly_name
+
+                    result.ptr_name = await ptr_task
+                    return result
+
+                if fronius_data:
+                    result.device_type = "fronius"
                     result.ws_supported = False
-                    result.model = str(shelly_data.get("type") or "Shelly Gen1")
-                    result.firmware = str(shelly_data.get("fw") or "") or None
+                    result.web_url = f"http://{ip}"
+                    api_ver = fronius_data.get("APIVersion")
+                    result.model = (
+                        f"Fronius Solar API v{api_ver}"
+                        if api_ver
+                        else "Fronius Wechselrichter"
+                    )
+                    result.firmware = (
+                        str(fronius_data.get("CompatibilityRange") or "") or None
+                    )
+                    result.power_w = await _probe_fronius_power(session, ip, timeout)
+                    result.ptr_name = await ptr_task
+                    return result
 
-                return result
+            # Generic local Web-UI: grab <title> / Server header
+            if result.web_url:
+                title, server_hdr = await _probe_http_metadata(
+                    session, result.web_url, timeout
+                )
+                result.page_title = title
+                result.server_header = server_hdr
 
-            if fronius_data:
-                result.device_type = "fronius"
-                result.ws_supported = False
-                result.web_url = f"http://{ip}"
-                api_ver = fronius_data.get("APIVersion")
-                result.model = f"Fronius Solar API v{api_ver}" if api_ver else "Fronius Wechselrichter"
-                result.firmware = str(fronius_data.get("CompatibilityRange") or "") or None
-                result.power_w = await _probe_fronius_power(session, ip, timeout)
-                return result
+            result.ptr_name = await ptr_task
+            return result
+        except Exception:
+            ptr_task.cancel()
+            raise
 
-        # Generic local Web-UI: grab <title> / Server header for friendlier defaults
-        if result.web_url:
-            title, server_hdr = await _probe_http_metadata(
-                session, result.web_url, timeout
-            )
-            result.page_title = title
-            result.server_header = server_hdr
 
-        return result
+def resolve_best_name(
+    *,
+    ha_match: HAMatch | None = None,
+    shelly_name: str | None = None,
+    ptr_name: str | None = None,
+) -> str | None:
+    """Multi-stage priority name lookup: HA user name -> Shelly local -> HA integration -> FRITZ!Box PTR."""
+    if ha_match and ha_match.name_by_user:
+        return ha_match.name_by_user
+    if shelly_name and not is_default_device_name(shelly_name):
+        return shelly_name
+    if ha_match and ha_match.secondary_name:
+        return ha_match.secondary_name
+    if shelly_name:
+        return shelly_name
+    if ptr_name:
+        return ptr_name
+    return None
 
 
 def _derive_default_name(
     probe: _ProbeResult,
     vendor: str | None,
-    ha_name: str | None,
+    ha_match: HAMatch | None,
 ) -> str:
-    """Pick the cleanest human-readable German default name for a newly discovered device."""
-    if ha_name:
-        return ha_name
-    if probe.shelly_name:
-        return probe.shelly_name
+    """Pick the cleanest human-readable German name using the multi-stage priority cascade."""
+    resolved = resolve_best_name(
+        ha_match=ha_match,
+        shelly_name=probe.shelly_name,
+        ptr_name=probe.ptr_name,
+    )
+    if resolved:
+        return resolved
+
     if probe.device_type == "shelly_gen2":
         suffix = probe.ip.split(".")[-1]
         return f"Shelly {probe.model or f'Gen{probe.gen or 2}'} ({suffix})"
@@ -288,7 +405,7 @@ def _derive_default_name(
         return f"Shelly {probe.model or 'Gen1'} ({suffix})"
     if probe.device_type == "fronius":
         return "Fronius Wechselrichter"
-    if probe.page_title:
+    if probe.page_title and not is_default_device_name(probe.page_title):
         return probe.page_title
     if 8123 in probe.open_ports:
         return f"Home Assistant ({probe.ip})"
@@ -303,24 +420,36 @@ async def scan_network(
     timeout: float = 1.2,
     ha_client: HomeAssistantClient | None = None,
     arp_path: Path = Path("/proc/net/arp"),
+    dns_server: str = "192.168.178.1",
+    dns_port: int = 53,
     max_concurrency: int = 96,
 ) -> list[Device]:
-    """Scan local subnet in parallel, enrich with ARP/vendor and Home Assistant metadata."""
+    """Scan local subnet in parallel and enrich via Shelly local, HA Registry, ARP, and FRITZ!Box PTR."""
     hosts = _expand_subnet(subnet)
     semaphore = asyncio.Semaphore(max_concurrency)
     connector = aiohttp.TCPConnector(limit=max_concurrency, ssl=False)
 
     logger.info(
-        "Starte Netzwerk-Scan für %s (%d Hosts, Timeout %.1fs)...",
+        "Starte Netzwerk-Scan für %s (%d Hosts, Timeout %.1fs, DNS %s)...",
         subnet,
         len(hosts),
         timeout,
+        dns_server,
     )
 
     async with aiohttp.ClientSession(connector=connector) as session:
-        # Run host probes and Home Assistant metadata query in parallel
         probe_task = asyncio.gather(
-            *(_probe_host(ip, session, timeout, semaphore) for ip in hosts),
+            *(
+                _probe_host(
+                    ip,
+                    session,
+                    timeout,
+                    semaphore,
+                    dns_server=dns_server,
+                    dns_port=dns_port,
+                )
+                for ip in hosts
+            ),
             return_exceptions=False,
         )
         ha_task = (
@@ -330,7 +459,6 @@ async def scan_network(
         )
         probes_raw, ha_index = await asyncio.gather(probe_task, ha_task)
 
-    # Read /proc/net/arp AFTER scanning so kernel ARP entries are freshly populated
     arp_map = read_arp_table(arp_path)
     discovered: list[Device] = []
 
@@ -352,11 +480,7 @@ async def scan_network(
         )
 
         device_id = mac if mac else probe.ip
-        name = _derive_default_name(
-            probe,
-            vendor,
-            ha_match.name if ha_match else None,
-        )
+        name = _derive_default_name(probe, vendor, ha_match)
         room = ha_match.room if ha_match else ""
 
         discovered.append(
@@ -385,3 +509,78 @@ async def scan_network(
 
     logger.info("Netzwerk-Scan abgeschlossen: %d aktive Geräte erkannt.", len(discovered))
     return discovered
+
+
+async def collect_resync_enrichments(
+    devices: list[Device],
+    *,
+    timeout: float = 1.5,
+    ha_client: HomeAssistantClient | None = None,
+    arp_path: Path = Path("/proc/net/arp"),
+    dns_server: str = "192.168.178.1",
+    dns_port: int = 53,
+) -> dict[str, dict[str, str | None]]:
+    """Query HA Registry, Shelly local config endpoints, ARP, and FRITZ!Box PTR for existing devices."""
+    arp_map = read_arp_table(arp_path)
+    connector = aiohttp.TCPConnector(limit=64, ssl=False)
+
+    async with aiohttp.ClientSession(connector=connector) as session:
+        ha_task = (
+            ha_client.fetch_metadata_index(session)
+            if ha_client and ha_client.enabled
+            else asyncio.sleep(0, result=HAMetadataIndex())
+        )
+
+        async def _enrich_single(dev: Device) -> tuple[str, str | None, str | None]:
+            shelly_name: str | None = None
+            ptr_name: str | None = None
+            if not dev.ip:
+                return dev.id, None, None
+
+            tasks = [
+                reverse_dns_lookup(
+                    dev.ip,
+                    dns_server=dns_server,
+                    dns_port=dns_port,
+                    timeout=min(timeout, 1.0),
+                )
+            ]
+            if dev.type == "shelly_gen2":
+                tasks.append(probe_shelly_gen2_name(session, dev.ip, timeout))
+            elif dev.type == "shelly_gen1":
+                tasks.append(probe_shelly_gen1_name(session, dev.ip, timeout))
+
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            if isinstance(results[0], str):
+                ptr_name = results[0]
+            if len(results) > 1 and isinstance(results[1], str):
+                shelly_name = results[1]
+            return dev.id, shelly_name, ptr_name
+
+        ha_index, per_device = await asyncio.gather(
+            ha_task,
+            asyncio.gather(*(_enrich_single(d) for d in devices)),
+        )
+
+    per_dev_map = {dev_id: (s_name, p_name) for dev_id, s_name, p_name in per_device}
+    enrichments: dict[str, dict[str, str | None]] = {}
+
+    for dev in devices:
+        mac = normalize_mac(dev.mac or (arp_map.get(dev.ip) if dev.ip else None))
+        vendor = dev.vendor or lookup_vendor(mac, device_type=dev.type)
+        ha_match = ha_index.match(mac=mac, ip=dev.ip)
+        shelly_name, ptr_name = per_dev_map.get(dev.id, (None, None))
+        best_name = resolve_best_name(
+            ha_match=ha_match,
+            shelly_name=shelly_name,
+            ptr_name=ptr_name,
+        )
+        enrichments[dev.id] = {
+            "name": best_name,
+            "room": ha_match.room if ha_match and ha_match.room else None,
+            "mac": mac,
+            "vendor": vendor,
+            "ha_entity_id": ha_match.entity_id if ha_match else None,
+        }
+
+    return enrichments

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2
+
+- Mehrstufige automatische Namens- und Raumzuordnung (Shelly `/settings` & `Sys.GetConfig`, Home Assistant Device-/Area-Registry, FRITZ!Box Reverse-DNS PTR) sowie Frontend-Button **„Namen aus HA/Shelly neu abgleichen“**.
+
 ## 1.0.1
 
 - Home-Assistant-Supervisor-Kompatibilität an das funktionierende `ai-trading-sim`-Add-on-Muster angeglichen (`repository.yaml`, `offline_home/config.yaml`, `offline_home/Dockerfile`, bereinigte Ordnerstruktur).

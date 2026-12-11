@@ -21,6 +21,8 @@ class AppSettings:
     supervisor_token: str | None
     supervisor_api_base: str
     arp_table_path: Path
+    dns_server: str = "192.168.178.1"
+    dns_port: int = 53
 
 
 def load_settings() -> AppSettings:
@@ -76,6 +78,15 @@ def load_settings() -> AppSettings:
         "SUPERVISOR_API_BASE", "http://supervisor/core/api"
     ).rstrip("/")
     arp_table_path = Path(os.environ.get("ARP_TABLE_PATH", "/proc/net/arp"))
+    dns_server = str(
+        os.environ.get("DNS_SERVER")
+        or options.get("dns_server")
+        or "192.168.178.1"
+    ).strip()
+    try:
+        dns_port = int(os.environ.get("DNS_PORT", "53"))
+    except (TypeError, ValueError):
+        dns_port = 53
 
     return AppSettings(
         data_dir=data_dir,
@@ -87,4 +98,6 @@ def load_settings() -> AppSettings:
         supervisor_token=supervisor_token,
         supervisor_api_base=supervisor_api_base,
         arp_table_path=arp_table_path,
+        dns_server=dns_server,
+        dns_port=dns_port,
     )

@@ -8,6 +8,7 @@
     rooms: [],
     activeFilter: "all", // "all" | "new" | "hidden" | "room:<name>"
     scanning: false,
+    resyncing: false,
     wsConnected: false,
     busyIds: new Set(),
     editingDeviceId: null,
@@ -27,6 +28,8 @@
   const elFilterPills = document.getElementById("filter-pills");
   const elContextBar = document.getElementById("context-bar");
   const elContextSummary = document.getElementById("context-summary");
+  const elResyncNamesBtn = document.getElementById("resync-names-btn");
+  const elResyncNamesLabel = document.getElementById("resync-names-label");
   const elMarkSeenBtn = document.getElementById("mark-seen-btn");
   const elDeviceGrid = document.getElementById("device-grid");
   const elEmptyState = document.getElementById("empty-state");
@@ -263,11 +266,20 @@
       .join("");
   }
 
+  function updateResyncUi() {
+    elResyncNamesBtn.disabled = state.resyncing || state.scanning;
+    elResyncNamesBtn.classList.toggle("syncing", state.resyncing);
+    elResyncNamesLabel.textContent = state.resyncing
+      ? "Gleiche ab…"
+      : "Namen aus HA/Shelly neu abgleichen";
+  }
+
   function renderContextBar(filteredDevices) {
     const newCount = state.devices.filter((d) => d.is_new && d.visible).length;
     const showMarkSeen = state.activeFilter === "new" && newCount > 0;
+    const hasAnyDevices = state.devices.length > 0;
 
-    if (filteredDevices.length === 0 && !showMarkSeen) {
+    if (filteredDevices.length === 0 && !showMarkSeen && !hasAnyDevices) {
       elContextBar.classList.add("hidden");
       return;
     }
@@ -297,6 +309,8 @@
     }
 
     elContextSummary.textContent = parts.join(" · ");
+    elResyncNamesBtn.classList.toggle("hidden", !hasAnyDevices);
+    updateResyncUi();
     elMarkSeenBtn.classList.toggle("hidden", !showMarkSeen);
     elContextBar.classList.remove("hidden");
   }
@@ -523,6 +537,40 @@
       showToast("Alle neuen Geräte als gesehen markiert", "success");
     } catch (err) {
       showToast(`Aktion fehlgeschlagen: ${err.message}`, "error");
+    }
+  }
+
+  async function resyncNames() {
+    if (state.resyncing || state.scanning) return;
+    state.resyncing = true;
+    updateResyncUi();
+
+    try {
+      const resp = await fetch("./api/devices/resync-names", { method: "POST" });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      if (Array.isArray(data.devices)) {
+        state.devices = data.devices;
+      }
+      if (Array.isArray(data.rooms)) {
+        state.rooms = data.rooms;
+      }
+      const updated = data.updated_count ?? 0;
+      if (updated > 0) {
+        showToast(
+          `Abgleich fertig: ${updated} ${updated === 1 ? "Gerät" : "Geräte"} aktualisiert`,
+          "success"
+        );
+      } else {
+        showToast("Alle Standardnamen & Räume sind bereits aktuell", "success");
+      }
+    } catch (err) {
+      showToast(`Abgleich fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      state.resyncing = false;
+      renderDevices();
     }
   }
 
@@ -773,6 +821,7 @@
   // Event Listeners
   elScanBtn.addEventListener("click", triggerScan);
   elEmptyScanBtn.addEventListener("click", triggerScan);
+  elResyncNamesBtn.addEventListener("click", resyncNames);
   elMarkSeenBtn.addEventListener("click", markAllSeen);
 
   elFilterPills.addEventListener("click", (event) => {

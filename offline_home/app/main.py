@@ -17,7 +17,7 @@ from . import __version__
 from .config import AppSettings, load_settings
 from .controllers import ClientWSManager, DeviceControllerManager
 from .ha_client import HomeAssistantClient
-from .scanner import scan_network
+from .scanner import collect_resync_enrichments, scan_network
 from .storage import DeviceStore, DeviceUpdate, ToggleRequest
 
 logging.basicConfig(
@@ -49,6 +49,8 @@ class AppRuntime:
         )
         self.scan_lock = asyncio.Lock()
         self.scanning = False
+        self.resync_lock = asyncio.Lock()
+        self.resyncing = False
 
 
 def create_app(settings: AppSettings | None = None) -> FastAPI:
@@ -154,6 +156,49 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         )
         return {"devices": serialized, "rooms": rooms}
 
+    @application.post("/api/devices/resync-names")
+    async def resync_names() -> dict[str, Any]:
+        if runtime.resync_lock.locked():
+            raise HTTPException(
+                status_code=409,
+                detail="Namensabgleich läuft bereits.",
+            )
+
+        async with runtime.resync_lock:
+            runtime.resyncing = True
+            try:
+                existing = await runtime.store.list_devices()
+                enrichments = await collect_resync_enrichments(
+                    existing,
+                    timeout=max(runtime.settings.scan_timeout, 1.5),
+                    ha_client=runtime.ha_client,
+                    arp_path=runtime.settings.arp_table_path,
+                    dns_server=runtime.settings.dns_server,
+                    dns_port=runtime.settings.dns_port,
+                )
+                all_devices, updated_count = await runtime.store.apply_name_resync(
+                    enrichments
+                )
+                rooms = await runtime.store.list_rooms()
+                serialized = [d.model_dump(mode="json") for d in all_devices]
+                await runtime.ws_bridge.broadcast(
+                    {
+                        "type": "devices_sync",
+                        "devices": serialized,
+                        "rooms": rooms,
+                        "updated_count": updated_count,
+                    }
+                )
+                return {
+                    "status": "ok",
+                    "updated_count": updated_count,
+                    "total_count": len(serialized),
+                    "devices": serialized,
+                    "rooms": rooms,
+                }
+            finally:
+                runtime.resyncing = False
+
     @application.post("/api/devices/{device_id}/toggle")
     async def toggle_device(
         device_id: str,
@@ -196,6 +241,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                     timeout=runtime.settings.scan_timeout,
                     ha_client=runtime.ha_client,
                     arp_path=runtime.settings.arp_table_path,
+                    dns_server=runtime.settings.dns_server,
+                    dns_port=runtime.settings.dns_port,
                 )
                 all_devices, found_count, new_count = (
                     await runtime.store.merge_scan_results(discovered)

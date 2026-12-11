@@ -315,17 +315,72 @@ body {
 
 .context-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 12px;
   margin-bottom: 12px;
-  min-height: 24px;
+  min-height: 30px;
 }
 
 .context-summary {
   font-size: 0.82rem;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.context-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.resync-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(168, 199, 250, 0.25);
+  background: var(--accent-blue-soft);
+  color: var(--accent-blue);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease, opacity 0.15s ease;
+}
+
+.resync-btn:hover {
+  background: rgba(168, 199, 250, 0.22);
+}
+
+.resync-btn:active {
+  transform: scale(0.97);
+}
+
+.resync-btn:disabled {
+  cursor: wait;
+  opacity: 0.78;
+}
+
+.resync-btn-icon {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.resync-btn-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.resync-btn.syncing .resync-btn-icon svg {
+  animation: spin 1s linear infinite;
 }
 
 .text-action-btn {

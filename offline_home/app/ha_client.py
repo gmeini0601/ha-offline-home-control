@@ -1,7 +1,8 @@
-"""Home Assistant Supervisor Core API client for room/name enrichment and ha_entity control."""
+"""Home Assistant Supervisor Core API client for device/area registry matching and ha_entity control."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -13,13 +14,17 @@ from .vendors import normalize_mac
 
 logger = logging.getLogger(__name__)
 
-# Jinja2 template evaluated via POST /core/api/template to retrieve area names,
-# user device names, MAC connections, identifiers, and configuration URLs.
+# Comprehensive Jinja2 template evaluated via POST /core/api/template.
+# Extracts device MACs (device_attr connections & identifiers + entity attributes),
+# IP addresses (configuration_url + entity attributes like FRITZ!Box device_tracker),
+# user-defined names (name_by_user, device name, friendly_name), and HA areas (rooms).
 _HA_METADATA_TEMPLATE = """{%- set ns = namespace(items=[]) -%}
 {%- for st in states -%}
   {%- set did = device_id(st.entity_id) -%}
-  {%- set area = area_name(st.entity_id) -%}
-  {%- if did or area -%}
+  {%- set area = area_name(st.entity_id) or (area_name(did) if did else '') -%}
+  {%- set attr_ip = st.attributes.get('ip') or st.attributes.get('ip_address') or st.attributes.get('host') or '' -%}
+  {%- set attr_mac = st.attributes.get('mac') or st.attributes.get('mac_address') or '' -%}
+  {%- if did or area or attr_ip or attr_mac -%}
     {%- set conns = namespace(list=[]) -%}
     {%- if did and device_attr(did, 'connections') -%}
       {%- for c in device_attr(did, 'connections') -%}
@@ -38,8 +43,11 @@ _HA_METADATA_TEMPLATE = """{%- set ns = namespace(items=[]) -%}
       "friendly_name": st.attributes.get("friendly_name", st.name),
       "state": st.state,
       "area": area or "",
-      "device_name": (device_attr(did, "name_by_user") or device_attr(did, "name") or "") if did else "",
+      "name_by_user": (device_attr(did, "name_by_user") or "") if did else "",
+      "device_name": (device_attr(did, "name") or "") if did else "",
       "config_url": (device_attr(did, "configuration_url") or "") if did else "",
+      "attr_ip": attr_ip | string,
+      "attr_mac": attr_mac | string,
       "connections": conns.list,
       "identifiers": idents.list
     }] -%}
@@ -51,20 +59,38 @@ _IPV4_RE = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
 _MAC_12_RE = re.compile(r"([0-9a-fA-F]{12})")
 
 
+def compact_mac(raw: str | None) -> str | None:
+    """Normalize any MAC string to 12 lowercase hex chars without colons (e.g. c82e18aabbcc)."""
+    norm = normalize_mac(raw)
+    return norm.replace(":", "") if norm else None
+
+
 @dataclass
 class HAMatch:
     """Matched Home Assistant metadata for a discovered local device."""
 
-    name: str = ""
+    name_by_user: str = ""
+    device_name: str = ""
+    friendly_name: str = ""
     room: str = ""
     entity_id: str | None = None
+
+    @property
+    def name(self) -> str:
+        """Best overall HA name (prefers name_by_user -> device_name -> friendly_name)."""
+        return self.name_by_user or self.device_name or self.friendly_name
+
+    @property
+    def secondary_name(self) -> str:
+        """Non-user-overridden HA integration name (device_name -> friendly_name)."""
+        return self.device_name or self.friendly_name
 
 
 @dataclass
 class HAMetadataIndex:
-    """Lookup index built from Home Assistant states + template metadata."""
+    """Lookup index built from Home Assistant states + device/area registry template."""
 
-    by_mac: dict[str, HAMatch] = field(default_factory=dict)
+    by_mac: dict[str, HAMatch] = field(default_factory=dict)  # compact 12-hex lowercase key
     by_ip: dict[str, HAMatch] = field(default_factory=dict)
     by_token: dict[str, HAMatch] = field(default_factory=dict)
     states_by_entity: dict[str, dict] = field(default_factory=dict)
@@ -76,50 +102,70 @@ class HAMetadataIndex:
         ip: str | None = None,
         shelly_id: str | None = None,
     ) -> HAMatch | None:
-        norm = normalize_mac(mac)
-        if norm and norm in self.by_mac:
-            return self.by_mac[norm]
+        """Match by compact MAC first, then IP, then Shelly/device identifier; merges complementary fields."""
+        matches: list[HAMatch] = []
+
+        c_mac = compact_mac(mac)
+        if c_mac and c_mac in self.by_mac:
+            matches.append(self.by_mac[c_mac])
         if ip and ip in self.by_ip:
-            return self.by_ip[ip]
+            matches.append(self.by_ip[ip])
         if shelly_id:
             token = shelly_id.lower().strip()
             if token in self.by_token:
-                return self.by_token[token]
-            # Also try the hex suffix (often MAC)
+                matches.append(self.by_token[token])
             compact = re.sub(r"[^0-9a-f]", "", token)
             if len(compact) >= 6:
                 suffix = compact[-12:] if len(compact) >= 12 else compact[-6:]
                 if suffix in self.by_token:
-                    return self.by_token[suffix]
-        return None
+                    matches.append(self.by_token[suffix])
+
+        if not matches:
+            return None
+
+        combined = matches[0]
+        for extra in matches[1:]:
+            combined = _merge_matches(combined, extra)
+        return combined
 
 
-def _pick_better_match(current: HAMatch | None, candidate: HAMatch) -> HAMatch:
-    """Prefer matches that have a room and a switch/light entity_id."""
+def _domain_priority(entity_id: str | None) -> int:
+    if not entity_id or "." not in entity_id:
+        return 0
+    domain = entity_id.split(".", 1)[0]
+    if domain in ("switch", "light", "cover", "fan", "climate", "water_heater"):
+        return 3
+    if domain in ("sensor", "binary_sensor", "camera", "button"):
+        return 2
+    if domain == "device_tracker":
+        return 1
+    return 1
+
+
+def _merge_matches(current: HAMatch | None, candidate: HAMatch) -> HAMatch:
+    """Combine two HA records for the same physical device, keeping highest-quality name & room."""
     if current is None:
         return candidate
 
-    def score(m: HAMatch) -> tuple[int, int, int]:
-        has_room = 1 if m.room else 0
-        has_name = 1 if m.name else 0
-        is_ctrl = (
-            1
-            if m.entity_id
-            and m.entity_id.split(".", 1)[0] in ("switch", "light", "cover", "fan")
-            else 0
+    def score(m: HAMatch) -> tuple[int, int, int, int]:
+        return (
+            1 if m.name_by_user else 0,
+            1 if m.room else 0,
+            _domain_priority(m.entity_id),
+            1 if (m.device_name or m.friendly_name) else 0,
         )
-        return (has_room, is_ctrl, has_name)
 
-    if score(candidate) > score(current):
-        return HAMatch(
-            name=candidate.name or current.name,
-            room=candidate.room or current.room,
-            entity_id=candidate.entity_id or current.entity_id,
-        )
+    primary, secondary = (candidate, current) if score(candidate) > score(current) else (current, candidate)
     return HAMatch(
-        name=current.name or candidate.name,
-        room=current.room or candidate.room,
-        entity_id=current.entity_id or candidate.entity_id,
+        name_by_user=primary.name_by_user or secondary.name_by_user,
+        device_name=primary.device_name or secondary.device_name,
+        friendly_name=primary.friendly_name or secondary.friendly_name,
+        room=primary.room or secondary.room,
+        entity_id=(
+            primary.entity_id
+            if _domain_priority(primary.entity_id) >= _domain_priority(secondary.entity_id)
+            else secondary.entity_id
+        ),
     )
 
 
@@ -181,13 +227,11 @@ class HomeAssistantClient:
     async def fetch_metadata_index(
         self, session: aiohttp.ClientSession
     ) -> HAMetadataIndex:
-        """Query /states and /template in parallel to build a rich room & name lookup index."""
+        """Query /states and /template in parallel to build a rich device/area lookup index."""
         index = HAMetadataIndex()
         if not self.token:
             logger.debug("Kein SUPERVISOR_TOKEN gesetzt — überspringe HA-Metadatenabgleich.")
             return index
-
-        import asyncio
 
         states_res, template_res = await asyncio.gather(
             self._request(session, "GET", "/states", timeout=4.0),
@@ -201,19 +245,42 @@ class HomeAssistantClient:
             return_exceptions=True,
         )
 
-        # Parse /states
+        # Parse /states (and also index direct ip/mac attributes as fallback if template is empty)
         if isinstance(states_res, tuple) and states_res[0] == 200:
             try:
                 states_list = json.loads(states_res[1])
                 if isinstance(states_list, list):
                     for st in states_list:
                         eid = st.get("entity_id")
-                        if eid:
-                            index.states_by_entity[eid] = st
+                        if not eid:
+                            continue
+                        index.states_by_entity[eid] = st
+                        attrs = st.get("attributes") or {}
+                        attr_mac = compact_mac(
+                            str(attrs.get("mac") or attrs.get("mac_address") or "")
+                        )
+                        attr_ip_raw = str(
+                            attrs.get("ip") or attrs.get("ip_address") or attrs.get("host") or ""
+                        )
+                        ip_m = _IPV4_RE.search(attr_ip_raw)
+                        if attr_mac or ip_m:
+                            st_match = HAMatch(
+                                friendly_name=str(attrs.get("friendly_name") or "").strip(),
+                                entity_id=eid,
+                            )
+                            if attr_mac:
+                                index.by_mac[attr_mac] = _merge_matches(
+                                    index.by_mac.get(attr_mac), st_match
+                                )
+                            if ip_m:
+                                ip_val = ip_m.group(1)
+                                index.by_ip[ip_val] = _merge_matches(
+                                    index.by_ip.get(ip_val), st_match
+                                )
             except json.JSONDecodeError as exc:
                 logger.warning("Ungültiges JSON von HA /states: %s", exc)
 
-        # Parse /template
+        # Parse /template (authoritative Device & Area Registry metadata)
         if isinstance(template_res, tuple) and template_res[0] == 200:
             try:
                 items = json.loads(template_res[1])
@@ -226,58 +293,78 @@ class HomeAssistantClient:
                     if not isinstance(item, dict):
                         continue
                     entity_id = item.get("entity_id") or None
+                    name_by_user = str(item.get("name_by_user") or "").strip()
                     device_name = str(item.get("device_name") or "").strip()
                     friendly_name = str(item.get("friendly_name") or "").strip()
                     room = str(item.get("area") or "").strip()
-                    best_name = device_name or friendly_name
 
                     match = HAMatch(
-                        name=best_name,
+                        name_by_user=name_by_user,
+                        device_name=device_name,
+                        friendly_name=friendly_name,
                         room=room,
                         entity_id=entity_id,
                     )
 
-                    # Index by MAC addresses from connections
+                    # 1. Index by MAC addresses from device connections
                     for conn in item.get("connections") or []:
                         if isinstance(conn, list) and len(conn) >= 2:
-                            norm = normalize_mac(str(conn[1]))
-                            if norm:
-                                index.by_mac[norm] = _pick_better_match(
-                                    index.by_mac.get(norm), match
+                            c_mac = compact_mac(str(conn[1]))
+                            if c_mac:
+                                index.by_mac[c_mac] = _merge_matches(
+                                    index.by_mac.get(c_mac), match
                                 )
-                                compact = norm.replace(":", "")
-                                index.by_token[compact] = _pick_better_match(
-                                    index.by_token.get(compact), match
+                                index.by_token[c_mac] = _merge_matches(
+                                    index.by_token.get(c_mac), match
                                 )
 
-                    # Index by identifiers (Shelly / Fronius / etc. often put MAC or device ID here)
+                    # 2. Index by entity MAC attribute (e.g., FRITZ!Box Tools device_tracker)
+                    c_attr_mac = compact_mac(str(item.get("attr_mac") or ""))
+                    if c_attr_mac:
+                        index.by_mac[c_attr_mac] = _merge_matches(
+                            index.by_mac.get(c_attr_mac), match
+                        )
+                        index.by_token[c_attr_mac] = _merge_matches(
+                            index.by_token.get(c_attr_mac), match
+                        )
+
+                    # 3. Index by identifiers (Shelly, Fronius, eufy, Viessmann, FRITZ!Box)
                     for ident in item.get("identifiers") or []:
                         if isinstance(ident, list) and len(ident) >= 2:
                             raw_id = str(ident[1]).strip().lower()
                             if raw_id:
-                                index.by_token[raw_id] = _pick_better_match(
+                                index.by_token[raw_id] = _merge_matches(
                                     index.by_token.get(raw_id), match
                                 )
-                                norm = normalize_mac(raw_id)
-                                if norm:
-                                    index.by_mac[norm] = _pick_better_match(
-                                        index.by_mac.get(norm), match
+                                c_ident_mac = compact_mac(raw_id)
+                                if c_ident_mac:
+                                    index.by_mac[c_ident_mac] = _merge_matches(
+                                        index.by_mac.get(c_ident_mac), match
                                     )
                                 for m in _MAC_12_RE.findall(raw_id):
-                                    norm_sub = normalize_mac(m)
-                                    if norm_sub:
-                                        index.by_mac[norm_sub] = _pick_better_match(
-                                            index.by_mac.get(norm_sub), match
+                                    c_sub = compact_mac(m)
+                                    if c_sub:
+                                        index.by_mac[c_sub] = _merge_matches(
+                                            index.by_mac.get(c_sub), match
                                         )
+                                ip_ident = _IPV4_RE.search(raw_id)
+                                if ip_ident:
+                                    ip_val = ip_ident.group(1)
+                                    index.by_ip[ip_val] = _merge_matches(
+                                        index.by_ip.get(ip_val), match
+                                    )
 
-                    # Index by IP from configuration_url
-                    config_url = str(item.get("config_url") or "")
-                    ip_match = _IPV4_RE.search(config_url)
-                    if ip_match:
-                        ip_addr = ip_match.group(1)
-                        index.by_ip[ip_addr] = _pick_better_match(
-                            index.by_ip.get(ip_addr), match
-                        )
+                    # 4. Index by IP from configuration_url and entity IP attributes
+                    for raw_ip_source in (
+                        str(item.get("config_url") or ""),
+                        str(item.get("attr_ip") or ""),
+                    ):
+                        ip_match = _IPV4_RE.search(raw_ip_source)
+                        if ip_match:
+                            ip_addr = ip_match.group(1)
+                            index.by_ip[ip_addr] = _merge_matches(
+                                index.by_ip.get(ip_addr), match
+                            )
 
         logger.info(
             "HA-Metadaten geladen: %d States, %d MAC-Einträge, %d IP-Einträge.",
@@ -310,7 +397,6 @@ class HomeAssistantClient:
         if not res or res[0] >= 400:
             return None
 
-        # Fetch updated state
         state_res = await self._request(
             session, "GET", f"/states/{entity_id}", timeout=3.0
         )

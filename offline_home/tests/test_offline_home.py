@@ -517,3 +517,219 @@ async def test_shelly_gen2_websocket_live_and_toggle(tmp_path: Path) -> None:
         server.close()
         await server.wait_closed()
 
+
+@pytest.mark.asyncio
+async def test_shelly_local_name_probes() -> None:
+    from app.scanner import probe_shelly_gen1_name, probe_shelly_gen2_name
+
+    async def handle_settings(_request: web.Request) -> web.Response:
+        return web.json_response({"name": "Flur Deckenlampe", "relays": [{"name": "Relay 0"}]})
+
+    async def handle_sys_get_config(_request: web.Request) -> web.Response:
+        return web.json_response({"device": {"name": "Kaffeemaschine Küche", "mac": "C82E18AABBCC"}})
+
+    mock_app = web.Application()
+    mock_app.router.add_get("/settings", handle_settings)
+    mock_app.router.add_get("/rpc/Sys.GetConfig", handle_sys_get_config)
+
+    runner = web.AppRunner(mock_app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            gen1_name = await probe_shelly_gen1_name(session, f"127.0.0.1:{port}", 1.2)
+            gen2_name = await probe_shelly_gen2_name(session, f"127.0.0.1:{port}", 1.2)
+        assert gen1_name == "Flur Deckenlampe"
+        assert gen2_name == "Kaffeemaschine Küche"
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_fritzbox_udp_ptr_reverse_dns() -> None:
+    import struct
+    from app.dns_lookup import clean_fritz_hostname, reverse_dns_lookup
+
+    assert clean_fritz_hostname("Bambu-P1S.fritz.box.") == "Bambu-P1S"
+    assert clean_fritz_hostname("fritz.box") == "FRITZ!Box"
+    assert clean_fritz_hostname("PC-192-168-178-42.fritz.box") is None
+
+    def encode_name(name: str) -> bytes:
+        return b"".join(bytes([len(p)]) + p.encode("ascii") for p in name.split(".")) + b"\x00"
+
+    class MockDNSServer(asyncio.DatagramProtocol):
+        def connection_made(self, transport) -> None:
+            self.transport = transport
+
+        def datagram_received(self, data: bytes, addr) -> None:
+            tx_id = struct.unpack("!H", data[:2])[0]
+            # Echo question + PTR answer pointing to "Viessmann-Heizung.fritz.box"
+            header = struct.pack("!HHHHHH", tx_id, 0x8180, 1, 1, 0, 0)
+            question = data[12:]
+            rdata = encode_name("Viessmann-Heizung.fritz.box")
+            # Compression pointer 0xC00C to question name, TYPE=12 (PTR), CLASS=1 (IN)
+            answer = struct.pack("!HHHIH", 0xC00C, 12, 1, 60, len(rdata)) + rdata
+            self.transport.sendto(header + question + answer, addr)
+
+    loop = asyncio.get_running_loop()
+    transport, _ = await loop.create_datagram_endpoint(
+        MockDNSServer, local_addr=("127.0.0.1", 0)
+    )
+    dns_port = transport.get_extra_info("sockname")[1]
+    try:
+        resolved = await reverse_dns_lookup(
+            "192.168.178.77",
+            dns_server="127.0.0.1",
+            dns_port=dns_port,
+            timeout=1.0,
+        )
+        assert resolved == "Viessmann-Heizung"
+    finally:
+        transport.close()
+
+
+def test_resync_names_endpoint_updates_defaults_and_preserves_custom(tmp_path: Path) -> None:
+    from app.storage import is_default_device_name
+
+    assert is_default_device_name("Shelly Plus 1PM (41)") is True
+    assert is_default_device_name("Netzwerkgerät 192.168.178.77") is True
+    assert is_default_device_name("Webui") is True
+    assert is_default_device_name("Web-UI") is True
+    assert is_default_device_name("Stehlampe Sofa") is False
+
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+
+    seeded = [
+        Device(
+            id="c8:2e:18:11:11:11",
+            ip="192.168.178.41",
+            mac="c8:2e:18:11:11:11",
+            vendor="Shelly",
+            type="shelly_gen2",
+            name="Shelly Plus 1PM (41)",
+            room="",
+            visible=True,
+            web_url="http://192.168.178.41",
+            ws_supported=True,
+        ),
+        Device(
+            id="00:0e:8e:22:22:22",
+            ip="192.168.178.77",
+            mac="00:0e:8e:22:22:22",
+            vendor="Viessmann",
+            type="http_web",
+            name="Netzwerkgerät 192.168.178.77",
+            room="",
+            visible=True,
+            web_url="http://192.168.178.77",
+            ws_supported=False,
+        ),
+        Device(
+            id="f4:e1:1e:33:33:33",
+            ip="192.168.178.68",
+            mac="f4:e1:1e:33:33:33",
+            vendor="Bambu Lab",
+            type="http_web",
+            name="Webui",
+            room="",
+            visible=True,
+            web_url="http://192.168.178.68",
+            ws_supported=False,
+        ),
+        Device(
+            id="c8:2e:18:44:44:44",
+            ip="192.168.178.44",
+            mac="c8:2e:18:44:44:44",
+            vendor="Shelly",
+            type="shelly_gen2",
+            name="Shelly Manuell",
+            room="Garten",
+            visible=True,
+            web_url="http://192.168.178.44",
+            ws_supported=True,
+            user_customized={"name": True, "room": True, "visible": False},
+        ),
+    ]
+
+    mock_enrichments = {
+        "c8:2e:18:11:11:11": {
+            "name": "Kaffeemaschine",
+            "room": "Küche",
+            "mac": "c8:2e:18:11:11:11",
+            "vendor": "Shelly",
+            "ha_entity_id": "switch.kaffeemaschine",
+        },
+        "00:0e:8e:22:22:22": {
+            "name": "Viessmann Wärmepumpe",
+            "room": "Technikraum",
+            "mac": "00:0e:8e:22:22:22",
+            "vendor": "Viessmann",
+            "ha_entity_id": "climate.viessmann",
+        },
+        "f4:e1:1e:33:33:33": {
+            "name": "Bambu-P1S",
+            "room": "Büro",
+            "mac": "f4:e1:1e:33:33:33",
+            "vendor": "Bambu Lab",
+            "ha_entity_id": None,
+        },
+        "c8:2e:18:44:44:44": {
+            "name": "Sollte Nicht Überschrieben Werden",
+            "room": "Flur",
+            "mac": "c8:2e:18:44:44:44",
+            "vendor": "Shelly",
+            "ha_entity_id": "switch.manuell",
+        },
+    }
+
+    with TestClient(app) as client:
+        with patch("app.main.scan_network", new=AsyncMock(return_value=seeded)):
+            assert client.post("/api/scan").status_code == 200
+
+        # Ensure manual edit flag is set via PUT on device 4
+        assert (
+            client.put(
+                "/api/devices/c8:2e:18:44:44:44",
+                json={"name": "Shelly Manuell", "room": "Garten"},
+            ).status_code
+            == 200
+        )
+
+        with patch(
+            "app.main.collect_resync_enrichments",
+            new=AsyncMock(return_value=mock_enrichments),
+        ):
+            res = client.post("/api/devices/resync-names")
+            assert res.status_code == 200
+            body = res.json()
+            assert body["updated_count"] == 4  # 3 renamed + 1 ha_entity_id filled on #4
+            by_id = {d["id"]: d for d in body["devices"]}
+
+            assert by_id["c8:2e:18:11:11:11"]["name"] == "Kaffeemaschine"
+            assert by_id["c8:2e:18:11:11:11"]["room"] == "Küche"
+
+            assert by_id["00:0e:8e:22:22:22"]["name"] == "Viessmann Wärmepumpe"
+            assert by_id["00:0e:8e:22:22:22"]["room"] == "Technikraum"
+
+            assert by_id["f4:e1:1e:33:33:33"]["name"] == "Bambu-P1S"
+            assert by_id["f4:e1:1e:33:33:33"]["room"] == "Büro"
+
+            # Manual user customization strictly preserved!
+            assert by_id["c8:2e:18:44:44:44"]["name"] == "Shelly Manuell"
+            assert by_id["c8:2e:18:44:44:44"]["room"] == "Garten"
+
+

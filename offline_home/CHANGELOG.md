@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2
+
+- Mehrstufige automatische Namens- und Raumzuordnung beim Netzwerk-Scan (`POST /api/scan`) ohne Überschreiben manueller Änderungen:
+  - Lokale Shelly-Abfrage: `GET http://<IP>/settings` (`name`) bei Gen1 sowie `GET http://<IP>/rpc/Sys.GetConfig` (`device.name`) bei Gen2/3/4
+  - Erweiterter Home-Assistant-Registry-Abgleich über `POST /core/api/template` (MAC-Adressen normalisiert ohne Doppelpunkte, IP-Adressen, `name_by_user`/`friendly_name` und `area_name` inkl. Shelly, FRITZ!Box Tools, Fronius, eufy, Viessmann)
+  - Lokaler FRITZ!Box Reverse-DNS (PTR) Lookup gegen `192.168.178.1` als Fallback
+- Neuer Endpunkt `POST /api/devices/resync-names` und Frontend-Button **„Namen aus HA/Shelly neu abgleichen“** zum nachträglichen Aktualisieren von Standardnamen (`Shelly …`, `Netzwerkgerät …`, `Webui`) und Räumen
+
 ## 1.0.1
 
 - Home-Assistant-Supervisor-Kompatibilität an das funktionierende `ai-trading-sim`-Muster angeglichen:
