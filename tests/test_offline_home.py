@@ -1,0 +1,519 @@
+"""Automated tests for Offline Home Control backend, scanner, controllers, and API."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import aiohttp
+import pytest
+from aiohttp import web
+from fastapi.testclient import TestClient
+
+from app.config import AppSettings
+from app.controllers import (
+    extract_shelly_gen1_telemetry,
+    extract_shelly_gen2_telemetry,
+)
+from app.ha_client import HAMetadataIndex, HomeAssistantClient
+from app.main import create_app
+from app.scanner import _derive_default_name, _ProbeResult, scan_network
+from app.storage import Device, DeviceStore, DeviceUpdate
+from app.vendors import lookup_vendor, normalize_mac, read_arp_table
+
+
+def test_normalize_mac_and_vendor_lookup(tmp_path: Path) -> None:
+    assert normalize_mac("C8-2E-18-AA-BB-CC") == "c8:2e:18:aa:bb:cc"
+    assert normalize_mac("0003AC112233") == "00:03:ac:11:22:33"
+    assert normalize_mac("00:00:00:00:00:00") is None
+    assert normalize_mac("invalid") is None
+
+    assert lookup_vendor("00:03:ac:11:22:33") == "Fronius"
+    assert lookup_vendor("dc:a6:32:aa:bb:cc") == "Raspberry Pi"
+    assert lookup_vendor("3c:a6:2f:11:22:33") == "AVM"
+    assert lookup_vendor("98:8e:79:11:22:33") == "eufy"
+    assert lookup_vendor("f4:e1:1e:11:22:33") == "Bambu Lab"
+    assert lookup_vendor("00:0e:8e:11:22:33") == "Viessmann"
+    assert lookup_vendor("c8:2e:18:aa:bb:cc") == "Shelly"
+    assert lookup_vendor("3c:61:05:11:22:33") == "Espressif / Shelly"
+    assert lookup_vendor("aa:bb:cc:dd:ee:ff", page_title="FRITZ!Box 7590") == "AVM"
+
+    arp_file = tmp_path / "arp"
+    arp_file.write_text(
+        "IP address       HW type     Flags       HW address            Mask     Device\n"
+        "192.168.178.1    0x1         0x2         3c:a6:2f:11:22:33     *        eth0\n"
+        "192.168.178.20   0x1         0x0         00:00:00:00:00:00     *        eth0\n"
+        "192.168.178.50   0x1         0x2         00:03:ac:44:55:66     *        eth0\n",
+        encoding="utf-8",
+    )
+    parsed = read_arp_table(arp_file)
+    assert parsed == {
+        "192.168.178.1": "3c:a6:2f:11:22:33",
+        "192.168.178.50": "00:03:ac:44:55:66",
+    }
+
+
+def test_shelly_telemetry_extractors() -> None:
+    gen2_payload = {
+        "switch:0": {"output": True, "apower": 42.36},
+    }
+    assert extract_shelly_gen2_telemetry(gen2_payload) == (True, 42.4)
+
+    gen2_meter = {"pm1:0": {"apower": 125.14}}
+    assert extract_shelly_gen2_telemetry(gen2_meter) == (None, 125.1)
+
+    gen1_payload = {
+        "relays": [{"ison": True}],
+        "meters": [{"power": 18.74}],
+    }
+    assert extract_shelly_gen1_telemetry(gen1_payload) == (True, 18.7)
+
+
+@pytest.mark.asyncio
+async def test_storage_merge_preserves_user_edits(tmp_path: Path) -> None:
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+
+    initial = [
+        Device(
+            id="c8:2e:18:aa:bb:cc",
+            ip="192.168.178.40",
+            mac="c8:2e:18:aa:bb:cc",
+            vendor="Shelly",
+            type="shelly_gen2",
+            name="Shelly Plus 1PM (40)",
+            room="",
+            visible=True,
+            web_url="http://192.168.178.40",
+            ws_supported=True,
+        )
+    ]
+    devices, found, new_count = await store.merge_scan_results(initial)
+    assert found == 1
+    assert new_count == 1
+    assert devices[0].is_new is True
+
+    # User renames, sets room, and hides device
+    updated = await store.update_device(
+        "c8:2e:18:aa:bb:cc",
+        DeviceUpdate(name="Stehlampe Sofa", room="Wohnzimmer", visible=False),
+    )
+    assert updated is not None
+    assert updated.name == "Stehlampe Sofa"
+    assert updated.room == "Wohnzimmer"
+    assert updated.visible is False
+    assert updated.is_new is False
+
+    # Re-scan finds same MAC with a new IP and different default name/room
+    rescan = [
+        Device(
+            id="c8:2e:18:aa:bb:cc",
+            ip="192.168.178.99",
+            mac="c8:2e:18:aa:bb:cc",
+            vendor="Shelly",
+            type="shelly_gen2",
+            name="Shelly Default Name",
+            room="Küche",
+            visible=True,
+            web_url="http://192.168.178.99",
+            ws_supported=True,
+            firmware="1.4.4",
+        ),
+        Device(
+            id="00:03:ac:11:22:33",
+            ip="192.168.178.55",
+            mac="00:03:ac:11:22:33",
+            vendor="Fronius",
+            type="fronius",
+            name="Fronius Symo",
+            room="Technikraum",
+            visible=True,
+            web_url="http://192.168.178.55",
+            ws_supported=False,
+        ),
+    ]
+    merged, found2, new_count2 = await store.merge_scan_results(rescan)
+    assert found2 == 2
+    assert new_count2 == 1
+
+    shelly = next(d for d in merged if d.id == "c8:2e:18:aa:bb:cc")
+    assert shelly.ip == "192.168.178.99"  # Technical field updated
+    assert shelly.firmware == "1.4.4"
+    assert shelly.name == "Stehlampe Sofa"  # Preserved!
+    assert shelly.room == "Wohnzimmer"  # Preserved!
+    assert shelly.visible is False  # Preserved!
+    assert shelly.is_new is False
+
+    fronius = next(d for d in merged if d.id == "00:03:ac:11:22:33")
+    assert fronius.is_new is True
+    assert fronius.room == "Technikraum"
+
+    # Reload from disk to verify atomic persistence
+    reloaded = DeviceStore(tmp_path / "devices.json")
+    reloaded.load_sync()
+    persisted = await reloaded.get_device("c8:2e:18:aa:bb:cc")
+    assert persisted is not None
+    assert persisted.name == "Stehlampe Sofa"
+    assert persisted.visible is False
+
+
+@pytest.mark.asyncio
+async def test_ha_client_enrichment_mock() -> None:
+    async def handle_states(_request: web.Request) -> web.Response:
+        return web.json_response(
+            [
+                {
+                    "entity_id": "switch.kaffeemaschine",
+                    "state": "on",
+                    "attributes": {"friendly_name": "Kaffeemaschine"},
+                }
+            ]
+        )
+
+    async def handle_template(_request: web.Request) -> web.Response:
+        payload = [
+            {
+                "entity_id": "switch.kaffeemaschine",
+                "domain": "switch",
+                "friendly_name": "Kaffeemaschine",
+                "state": "on",
+                "area": "Küche",
+                "device_name": "Kaffeemaschine Shelly",
+                "config_url": "http://192.168.178.42",
+                "connections": [["mac", "c8:2e:18:11:22:33"]],
+                "identifiers": [["shelly", "C82E18112233"]],
+            }
+        ]
+        return web.Response(text=json.dumps(payload), content_type="text/plain")
+
+    mock_app = web.Application()
+    mock_app.router.add_get("/core/api/states", handle_states)
+    mock_app.router.add_post("/core/api/template", handle_template)
+
+    runner = web.AppRunner(mock_app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    try:
+        client = HomeAssistantClient(
+            token="test-supervisor-token",
+            api_base=f"http://127.0.0.1:{port}/core/api",
+        )
+        async with aiohttp.ClientSession() as session:
+            index = await client.fetch_metadata_index(session)
+        match = index.match(mac="C8:2E:18:11:22:33")
+        assert match is not None
+        assert match.name == "Kaffeemaschine Shelly"
+        assert match.room == "Küche"
+        assert match.entity_id == "switch.kaffeemaschine"
+    finally:
+        await runner.cleanup()
+
+
+def test_fastapi_rest_and_websocket_flow(tmp_path: Path) -> None:
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+
+    fake_scan_devices = [
+        Device(
+            id="c8:2e:18:aa:bb:cc",
+            ip="192.168.178.41",
+            mac="c8:2e:18:aa:bb:cc",
+            vendor="Shelly",
+            type="shelly_gen2",
+            name="Schreibtischlampe",
+            room="Büro",
+            visible=True,
+            web_url="http://192.168.178.41",
+            ws_supported=True,
+            is_new=True,
+            is_on=False,
+            power_w=0.0,
+            model="SNSW-001P16EU",
+            firmware="1.4.4",
+            gen=2,
+        ),
+        Device(
+            id="00:03:ac:11:22:33",
+            ip="192.168.178.50",
+            mac="00:03:ac:11:22:33",
+            vendor="Fronius",
+            type="fronius",
+            name="Fronius Symo",
+            room="Technikraum",
+            visible=True,
+            web_url="http://192.168.178.50",
+            ws_supported=False,
+            is_new=True,
+            power_w=3420.5,
+        ),
+    ]
+
+    with TestClient(app) as client:
+        # Health & static frontend
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.json()["status"] == "ok"
+
+        index_resp = client.get("/")
+        assert index_resp.status_code == 200
+        assert "./static/styles.css" in index_resp.text
+        assert "./static/app.js" in index_resp.text
+        assert "fonts.googleapis.com" not in index_resp.text
+        assert "cdn." not in index_resp.text
+
+        # Trigger mocked scan
+        with patch("app.main.scan_network", new=AsyncMock(return_value=fake_scan_devices)):
+            scan_resp = client.post("/api/scan")
+            assert scan_resp.status_code == 200
+            body = scan_resp.json()
+            assert body["found_count"] == 2
+            assert body["new_count"] == 2
+            assert len(body["devices"]) == 2
+            assert set(body["rooms"]) == {"Büro", "Technikraum"}
+
+        # Edit device (rename, change room, hide)
+        put_resp = client.put(
+            "/api/devices/c8:2e:18:aa:bb:cc",
+            json={"name": "Büro Monitor", "room": "Arbeitszimmer", "visible": True},
+        )
+        assert put_resp.status_code == 200
+        assert put_resp.json()["device"]["name"] == "Büro Monitor"
+        assert put_resp.json()["device"]["room"] == "Arbeitszimmer"
+        assert put_resp.json()["device"]["is_new"] is False
+
+        # Mocked toggle endpoint
+        toggled_device = fake_scan_devices[0].model_copy(
+            update={"name": "Büro Monitor", "room": "Arbeitszimmer", "is_on": True, "power_w": 38.2}
+        )
+        with patch.object(
+            app.state.runtime.controllers,
+            "toggle_device",
+            new=AsyncMock(return_value=toggled_device),
+        ):
+            toggle_resp = client.post("/api/devices/c8:2e:18:aa:bb:cc/toggle", json={})
+            assert toggle_resp.status_code == 200
+            assert toggle_resp.json()["device"]["is_on"] is True
+
+        # WebSocket /ws receives initial snapshot & responds to ping
+        with client.websocket_connect("/ws") as ws:
+            init_msg = json.loads(ws.receive_text())
+            assert init_msg["type"] == "init"
+            assert len(init_msg["devices"]) == 2
+
+            ws.send_text(json.dumps({"action": "ping"}))
+            pong_msg = json.loads(ws.receive_text())
+            assert pong_msg["type"] == "pong"
+
+        # Mark all seen
+        seen_resp = client.post("/api/devices/mark-seen")
+        assert seen_resp.status_code == 200
+        assert all(not d["is_new"] for d in seen_resp.json()["devices"])
+
+        # Delete device
+        del_resp = client.delete("/api/devices/00:03:ac:11:22:33")
+        assert del_resp.status_code == 200
+        assert del_resp.json()["deleted"] is True
+        remaining = client.get("/api/devices").json()["devices"]
+        assert len(remaining) == 1
+
+
+@pytest.mark.asyncio
+async def test_shelly_gen1_http_poll_and_toggle(tmp_path: Path) -> None:
+    relay_state = {"ison": False, "power": 0.0}
+
+    async def handle_status(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "relays": [{"ison": relay_state["ison"]}],
+                "meters": [{"power": relay_state["power"]}],
+            }
+        )
+
+    async def handle_relay(request: web.Request) -> web.Response:
+        turn = request.query.get("turn", "toggle")
+        if turn == "on":
+            relay_state["ison"] = True
+        elif turn == "off":
+            relay_state["ison"] = False
+        else:
+            relay_state["ison"] = not relay_state["ison"]
+        relay_state["power"] = 55.4 if relay_state["ison"] else 0.0
+        return web.json_response({"ison": relay_state["ison"]})
+
+    mock_app = web.Application()
+    mock_app.router.add_get("/status", handle_status)
+    mock_app.router.add_get("/relay/0", handle_relay)
+
+    runner = web.AppRunner(mock_app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    from app.controllers import ClientWSManager, DeviceControllerManager
+
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    dev = Device(
+        id="3c:61:05:aa:bb:cc",
+        ip=f"127.0.0.1:{port}",
+        mac="3c:61:05:aa:bb:cc",
+        vendor="Shelly",
+        type="shelly_gen1",
+        name="Flurlicht",
+        room="Flur",
+        visible=True,
+        web_url=f"http://127.0.0.1:{port}",
+        ws_supported=False,
+    )
+    await store.merge_scan_results([dev])
+
+    mgr = DeviceControllerManager(
+        store=store,
+        ws_bridge=ClientWSManager(),
+        ha_client=HomeAssistantClient(None),
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+    )
+    await mgr.start()
+    try:
+        toggled = await mgr.toggle_device(dev)
+        assert toggled.is_on is True
+        await mgr._poll_single_gen1(dev)
+        persisted = await store.get_device(dev.id)
+        assert persisted is not None
+        assert persisted.is_on is True
+        assert persisted.power_w == 55.4
+    finally:
+        await mgr.stop()
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_shelly_gen2_websocket_live_and_toggle(tmp_path: Path) -> None:
+    import websockets
+
+    state_box = {"output": False, "apower": 0.0}
+
+    async def shelly_ws_handler(websocket) -> None:
+        async for raw in websocket:
+            msg = json.loads(raw)
+            method = msg.get("method")
+            req_id = msg.get("id")
+            if method == "Shelly.GetStatus":
+                await websocket.send(
+                    json.dumps(
+                        {
+                            "id": req_id,
+                            "src": "shellyplus1pm",
+                            "result": {
+                                "switch:0": {
+                                    "output": state_box["output"],
+                                    "apower": state_box["apower"],
+                                }
+                            },
+                        }
+                    )
+                )
+            elif method == "Switch.Toggle":
+                was_on = state_box["output"]
+                state_box["output"] = not was_on
+                state_box["apower"] = 112.5 if state_box["output"] else 0.0
+                await websocket.send(
+                    json.dumps(
+                        {
+                            "id": req_id,
+                            "src": "shellyplus1pm",
+                            "result": {"was_on": was_on},
+                        }
+                    )
+                )
+                await websocket.send(
+                    json.dumps(
+                        {
+                            "src": "shellyplus1pm",
+                            "method": "NotifyStatus",
+                            "params": {
+                                "switch:0": {
+                                    "output": state_box["output"],
+                                    "apower": state_box["apower"],
+                                }
+                            },
+                        }
+                    )
+                )
+
+    server = await websockets.serve(shelly_ws_handler, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+
+    from app.controllers import ClientWSManager, DeviceControllerManager
+
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    dev = Device(
+        id="c8:2e:18:de:ad:be",
+        ip=f"127.0.0.1:{port}",
+        mac="c8:2e:18:de:ad:be",
+        vendor="Shelly",
+        type="shelly_gen2",
+        name="Wohnzimmer TV",
+        room="Wohnzimmer",
+        visible=True,
+        web_url=f"http://127.0.0.1:{port}",
+        ws_supported=True,
+    )
+    await store.merge_scan_results([dev])
+
+    mgr = DeviceControllerManager(
+        store=store,
+        ws_bridge=ClientWSManager(),
+        ha_client=HomeAssistantClient(None),
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+    )
+    await mgr.start()
+    try:
+        # Wait briefly for WS handshake & initial Shelly.GetStatus
+        for _ in range(30):
+            cur = await store.get_device(dev.id)
+            if cur and cur.is_on is False:
+                break
+            await asyncio.sleep(0.05)
+
+        cur = await store.get_device(dev.id)
+        assert cur is not None
+        assert cur.is_on is False
+
+        # Toggle via live WebSocket RPC
+        toggled = await mgr.toggle_device(cur)
+        assert toggled.is_on is True
+
+        # Wait for NotifyStatus power update
+        for _ in range(30):
+            cur = await store.get_device(dev.id)
+            if cur and cur.power_w == 112.5:
+                break
+            await asyncio.sleep(0.05)
+
+        assert cur is not None
+        assert cur.power_w == 112.5
+    finally:
+        await mgr.stop()
+        server.close()
+        await server.wait_closed()
+

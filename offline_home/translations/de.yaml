@@ -1,0 +1,10 @@
+configuration:
+  subnet:
+    name: Lokales Subnetz
+    description: Subnetz im CIDR-Format für den Netzwerk-Scan (Standard 192.168.178.0/24).
+  scan_timeout:
+    name: Scan-Timeout (Sekunden)
+    description: Maximale Wartezeit pro Verbindungsprüfung beim Netzwerk-Scan.
+  gen1_poll_interval:
+    name: Shelly Gen1 Abfrageintervall (Sekunden)
+    description: Wie oft der Status von Shelly Gen1 Geräten lokal abgefragt wird.

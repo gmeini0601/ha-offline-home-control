@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#111318">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Offline Home Control</title>
+  <link rel="icon" type="image/svg+xml" href="./static/favicon.svg">
+  <link rel="stylesheet" href="./static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sticky Header -->
+    <header class="top-bar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9.5Z"/>
+            <path d="M13 8.5 9.5 14h3l-1 4.5 4-6h-3l.5-4Z" fill="currentColor" stroke="none"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>Offline Home</h1>
+          <div class="connection-pill" id="connection-status" aria-live="polite">
+            <span class="status-dot" id="connection-dot"></span>
+            <span id="connection-label">Verbinde…</span>
+          </div>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        id="scan-btn"
+        class="scan-btn"
+        aria-label="Netzwerk scannen"
+      >
+        <span class="scan-btn-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a10 10 0 1 0 10 10"/>
+            <path d="M12 6a6 6 0 1 0 6 6"/>
+            <circle cx="12" cy="12" r="2" fill="currentColor"/>
+            <path d="M12 12l6.5-6.5"/>
+          </svg>
+        </span>
+        <span class="scan-btn-label" id="scan-btn-label">Netzwerk scannen</span>
+        <span class="scan-badge hidden" id="scan-new-badge" title="Neu gefundene Geräte">0</span>
+      </button>
+    </header>
+
+    <!-- Horizontally Scrollable Room Filter Pills -->
+    <nav class="filter-bar" aria-label="Raum- und Statusfilter">
+      <div class="filter-pills" id="filter-pills" role="tablist"></div>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      <!-- Context summary & quick action bar -->
+      <div class="context-bar hidden" id="context-bar">
+        <div class="context-summary" id="context-summary"></div>
+        <button
+          type="button"
+          id="mark-seen-btn"
+          class="text-action-btn hidden"
+        >
+          Alle als gesehen markieren
+        </button>
+      </div>
+
+      <!-- 2-Column Mobile Tile Grid -->
+      <section class="device-grid" id="device-grid" aria-label="Geräte"></section>
+
+      <!-- Empty State -->
+      <section class="empty-state hidden" id="empty-state">
+        <div class="empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 7v5l3 3"/>
+          </svg>
+        </div>
+        <h2 id="empty-title">Noch keine Geräte gefunden</h2>
+        <p id="empty-description">
+          Starte einen Netzwerk-Scan, um lokale Shelly-Geräte, Fronius-Wechselrichter und Weboberflächen im Subnetz automatisch zu erkennen.
+        </p>
+        <button type="button" id="empty-scan-btn" class="primary-btn">
+          Jetzt Netzwerk scannen
+        </button>
+      </section>
+    </main>
+  </div>
+
+  <!-- Device Edit Modal (Bottom Sheet on Mobile, Centered Dialog on Desktop) -->
+  <div class="modal-backdrop hidden" id="edit-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-sheet" id="edit-modal">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-title">Gerät bearbeiten</h2>
+          <p class="modal-subtitle" id="modal-device-type"></p>
+        </div>
+        <button type="button" class="icon-close-btn" id="modal-close-btn" aria-label="Schließen">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <form id="edit-form" class="modal-body" novalidate>
+        <input type="hidden" id="edit-device-id">
+
+        <div class="form-group">
+          <label for="edit-name">Gerätename</label>
+          <input
+            type="text"
+            id="edit-name"
+            class="text-input"
+            placeholder="z. B. Stehlampe Wohnzimmer"
+            maxlength="80"
+            required
+          >
+        </div>
+
+        <div class="form-group">
+          <label for="edit-room">Raum</label>
+          <input
+            type="text"
+            id="edit-room"
+            class="text-input"
+            placeholder="Bestehenden Raum wählen oder neuen eingeben…"
+            maxlength="50"
+            autocomplete="off"
+          >
+          <div class="room-suggestions" id="room-suggestions" aria-label="Bestehende Räume"></div>
+        </div>
+
+        <div class="form-group toggle-row">
+          <div>
+            <div class="toggle-title">Auf der Startseite sichtbar</div>
+            <div class="toggle-hint">Ausgeblendete Geräte findest du jederzeit im Filter „Ausgeblendet“.</div>
+          </div>
+          <label class="switch" aria-label="Sichtbarkeit umschalten">
+            <input type="checkbox" id="edit-visible">
+            <span class="switch-slider"></span>
+          </label>
+        </div>
+
+        <div class="device-meta-card" id="edit-meta-card"></div>
+
+        <div class="modal-error hidden" id="modal-error" role="alert"></div>
+
+        <div class="modal-footer">
+          <button type="button" id="delete-device-btn" class="danger-ghost-btn">
+            Entfernen
+          </button>
+          <div class="modal-footer-right">
+            <button type="button" id="cancel-edit-btn" class="secondary-btn">
+              Abbrechen
+            </button>
+            <button type="submit" id="save-edit-btn" class="primary-btn">
+              Speichern
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div class="toast-container" id="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="./static/app.js" defer></script>
+</body>
+</html>

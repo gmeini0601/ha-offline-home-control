@@ -1,0 +1,375 @@
+"""Persistent JSON storage and data models for /data/devices.json."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from .vendors import normalize_mac
+
+logger = logging.getLogger(__name__)
+
+DeviceType = Literal["shelly_gen1", "shelly_gen2", "fronius", "http_web", "ha_entity"]
+
+
+def utc_now_iso() -> str:
+    """Return current UTC timestamp in ISO-8601 format."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Device(BaseModel):
+    """Persisted device representation in /data/devices.json."""
+
+    id: str
+    ip: str = ""
+    mac: str | None = None
+    vendor: str | None = None
+    type: DeviceType = "http_web"
+    name: str
+    room: str = ""
+    visible: bool = True
+    web_url: str | None = None
+    ws_supported: bool = False
+    is_new: bool = False
+    is_on: bool | None = None
+    power_w: float | None = None
+    # Additional helpful metadata
+    model: str | None = None
+    firmware: str | None = None
+    gen: int | None = None
+    ports: list[int] = Field(default_factory=list)
+    switch_id: int = 0
+    ha_entity_id: str | None = None
+    online: bool = True
+    last_seen: str | None = None
+    user_customized: dict[str, bool] = Field(
+        default_factory=lambda: {"name": False, "room": False, "visible": False}
+    )
+
+
+class DeviceUpdate(BaseModel):
+    """Payload for PUT /api/devices/{id}."""
+
+    name: str | None = None
+    room: str | None = None
+    visible: bool | None = None
+    is_new: bool | None = None
+    web_url: str | None = None
+
+
+class ToggleRequest(BaseModel):
+    """Optional payload for POST /api/devices/{id}/toggle."""
+
+    on: bool | None = None
+
+
+class DeviceStore:
+    """Async-safe persistent store backed by atomic JSON writes to /data/devices.json."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = asyncio.Lock()
+        self._devices: dict[str, Device] = {}
+
+    def load_sync(self) -> None:
+        """Load persisted devices from disk on startup."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.path.is_file():
+            self._devices = {}
+            self._write_atomic_sync()
+            return
+
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Konnte %s nicht laden (%s) — starte leer.", self.path, exc)
+            self._devices = {}
+            return
+
+        loaded: dict[str, Device] = {}
+        items = raw.get("devices", raw) if isinstance(raw, dict) else raw
+        if isinstance(items, list):
+            for entry in items:
+                if not isinstance(entry, dict):
+                    continue
+                try:
+                    device = Device.model_validate(entry)
+                    loaded[device.id] = device
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Überspringe ungültigen Geräteeintrag: %s", exc)
+        self._devices = loaded
+        logger.info("%d Geräte aus %s geladen.", len(self._devices), self.path)
+
+    def _write_atomic_sync(self) -> None:
+        """Atomically persist all devices to disk so power loss cannot corrupt JSON."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": 1,
+            "updated_at": utc_now_iso(),
+            "devices": [
+                dev.model_dump(mode="json") for dev in self._sorted_devices_unlocked()
+            ],
+        }
+        serialized = json.dumps(payload, indent=2, ensure_ascii=False)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".devices_", suffix=".tmp", dir=str(self.path.parent)
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(serialized)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, self.path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def _sorted_devices_unlocked(self) -> list[Device]:
+        return sorted(
+            self._devices.values(),
+            key=lambda d: (
+                (d.room or "zzz").lower(),
+                d.name.lower(),
+                d.ip,
+            ),
+        )
+
+    async def list_devices(self) -> list[Device]:
+        async with self._lock:
+            return [dev.model_copy(deep=True) for dev in self._sorted_devices_unlocked()]
+
+    async def get_device(self, device_id: str) -> Device | None:
+        async with self._lock:
+            dev = self._devices.get(device_id)
+            return dev.model_copy(deep=True) if dev else None
+
+    async def list_rooms(self) -> list[str]:
+        async with self._lock:
+            rooms = {
+                dev.room.strip()
+                for dev in self._devices.values()
+                if dev.room and dev.room.strip()
+            }
+            return sorted(rooms, key=lambda r: r.lower())
+
+    async def update_device(self, device_id: str, patch: DeviceUpdate) -> Device | None:
+        """Apply user edits and mark fields as user-customized so scans never overwrite them."""
+        async with self._lock:
+            dev = self._devices.get(device_id)
+            if dev is None:
+                return None
+
+            customized = dict(dev.user_customized)
+
+            if patch.name is not None:
+                cleaned_name = patch.name.strip()
+                if cleaned_name:
+                    dev.name = cleaned_name
+                    customized["name"] = True
+
+            if patch.room is not None:
+                dev.room = patch.room.strip()
+                customized["room"] = True
+
+            if patch.visible is not None:
+                dev.visible = patch.visible
+                customized["visible"] = True
+
+            if patch.web_url is not None:
+                dev.web_url = patch.web_url.strip() or None
+
+            if patch.is_new is not None:
+                dev.is_new = patch.is_new
+            else:
+                # Editing a newly found device naturally acknowledges it
+                if dev.is_new and (
+                    patch.name is not None
+                    or patch.room is not None
+                    or patch.visible is not None
+                ):
+                    dev.is_new = False
+
+            dev.user_customized = customized
+            self._devices[device_id] = dev
+            self._write_atomic_sync()
+            return dev.model_copy(deep=True)
+
+    async def delete_device(self, device_id: str) -> bool:
+        async with self._lock:
+            if device_id not in self._devices:
+                return False
+            del self._devices[device_id]
+            self._write_atomic_sync()
+            return True
+
+    async def mark_all_seen(self) -> list[Device]:
+        async with self._lock:
+            changed = False
+            for dev in self._devices.values():
+                if dev.is_new:
+                    dev.is_new = False
+                    changed = True
+            if changed:
+                self._write_atomic_sync()
+            return [dev.model_copy(deep=True) for dev in self._sorted_devices_unlocked()]
+
+    async def update_runtime_state(
+        self,
+        device_id: str,
+        *,
+        is_on: bool | None = None,
+        power_w: float | None = None,
+        online: bool | None = None,
+        persist: bool = True,
+    ) -> tuple[Device | None, bool]:
+        """Update live telemetry (is_on, power_w, online). Returns (device, changed)."""
+        async with self._lock:
+            dev = self._devices.get(device_id)
+            if dev is None:
+                return None, False
+
+            changed = False
+            if is_on is not None and dev.is_on != is_on:
+                dev.is_on = is_on
+                changed = True
+
+            if power_w is not None:
+                rounded = round(float(power_w), 1)
+                if dev.power_w != rounded:
+                    dev.power_w = rounded
+                    changed = True
+
+            if online is not None and dev.online != online:
+                dev.online = online
+                changed = True
+
+            if online is True:
+                dev.last_seen = utc_now_iso()
+
+            if changed and persist:
+                self._write_atomic_sync()
+
+            return dev.model_copy(deep=True), changed
+
+    async def merge_scan_results(
+        self, discovered: list[Device]
+    ) -> tuple[list[Device], int, int]:
+        """Merge scanned devices into store without overwriting user edits.
+
+        Returns (all_devices, discovered_count, new_count).
+        """
+        async with self._lock:
+            now = utc_now_iso()
+            new_count = 0
+
+            # Build lookup indexes by normalized MAC and IP for smart deduplication
+            by_mac: dict[str, str] = {}
+            by_ip: dict[str, str] = {}
+            for existing_id, existing in self._devices.items():
+                norm_mac = normalize_mac(existing.mac)
+                if norm_mac:
+                    by_mac[norm_mac] = existing_id
+                if existing.ip:
+                    by_ip[existing.ip] = existing_id
+
+            for candidate in discovered:
+                cand_mac = normalize_mac(candidate.mac)
+                candidate.mac = cand_mac
+                candidate.last_seen = now
+                candidate.online = True
+
+                # Try matching existing record: exact ID -> MAC -> IP
+                matched_id: str | None = None
+                if candidate.id in self._devices:
+                    matched_id = candidate.id
+                elif cand_mac and cand_mac in by_mac:
+                    matched_id = by_mac[cand_mac]
+                elif candidate.ip and candidate.ip in by_ip:
+                    # Only match by IP if neither has a conflicting MAC
+                    existing_by_ip = self._devices[by_ip[candidate.ip]]
+                    existing_mac = normalize_mac(existing_by_ip.mac)
+                    if not cand_mac or not existing_mac or cand_mac == existing_mac:
+                        matched_id = by_ip[candidate.ip]
+
+                if matched_id is None:
+                    # Brand-new device discovered
+                    candidate.is_new = True
+                    candidate.visible = True
+                    self._devices[candidate.id] = candidate
+                    if cand_mac:
+                        by_mac[cand_mac] = candidate.id
+                    if candidate.ip:
+                        by_ip[candidate.ip] = candidate.id
+                    new_count += 1
+                    continue
+
+                # Existing device: merge technical metadata while strictly preserving user settings
+                existing = self._devices[matched_id]
+                existing.ip = candidate.ip or existing.ip
+                if cand_mac:
+                    existing.mac = cand_mac
+                if candidate.vendor:
+                    existing.vendor = candidate.vendor
+
+                # Upgrade generic http_web to specific type if newly identified (e.g., shelly/fronius)
+                if existing.type == "http_web" and candidate.type != "http_web":
+                    existing.type = candidate.type
+                elif candidate.type in ("shelly_gen1", "shelly_gen2", "fronius"):
+                    existing.type = candidate.type
+
+                existing.ws_supported = (
+                    existing.type == "shelly_gen2" or candidate.ws_supported
+                )
+                if candidate.web_url:
+                    existing.web_url = candidate.web_url
+                if candidate.model:
+                    existing.model = candidate.model
+                if candidate.firmware:
+                    existing.firmware = candidate.firmware
+                if candidate.gen is not None:
+                    existing.gen = candidate.gen
+                if candidate.ports:
+                    existing.ports = sorted(set(candidate.ports))
+                if candidate.ha_entity_id and not existing.ha_entity_id:
+                    existing.ha_entity_id = candidate.ha_entity_id
+                if candidate.is_on is not None:
+                    existing.is_on = candidate.is_on
+                if candidate.power_w is not None:
+                    existing.power_w = round(float(candidate.power_w), 1)
+
+                existing.online = True
+                existing.last_seen = now
+
+                # Strictly preserve user's name, room, and visible settings!
+                # Only populate an empty room if the user has never customized the room.
+                if (
+                    not existing.room
+                    and candidate.room
+                    and not existing.user_customized.get("room", False)
+                ):
+                    existing.room = candidate.room
+
+                # If device was previously keyed by IP and now has a stable MAC, keep the existing
+                # stable ID so UI/API references don't break, while indexing MAC for future scans.
+                self._devices[matched_id] = existing
+                if cand_mac:
+                    by_mac[cand_mac] = matched_id
+                if existing.ip:
+                    by_ip[existing.ip] = matched_id
+
+            self._write_atomic_sync()
+            all_devices = [
+                dev.model_copy(deep=True) for dev in self._sorted_devices_unlocked()
+            ]
+            return all_devices, len(discovered), new_count
