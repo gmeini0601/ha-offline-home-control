@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1
+
+- **PWA- & Browser-Cache-Fix (keine veralteten Stylesheets mehr nach Updates):**
+  - Automatische Versionierung (`?v=<version>`) für `styles.css` und `app.js` direkt in `index.html` plus `Cache-Control: no-cache, must-revalidate` für statische Code-Assets, damit Chrome unter `http://192.168.178.195:8099` und installierte PWAs nach einem Add-on-Update sofort das passende CSS & JS laden.
+  - Service Worker (`sw.js`) auf **Network-First** (mit Offline-Cache-Fallback) für HTML, CSS & JS umgestellt.
+
 ## 1.5.0
 
 - **Hamburger-Menü (Slide-in Navigation Drawer) für Räume & Ansichten:**

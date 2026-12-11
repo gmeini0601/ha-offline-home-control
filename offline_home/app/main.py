@@ -13,7 +13,7 @@ from typing import Any
 
 import aiohttp
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -202,19 +202,32 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     )
     application.state.runtime = runtime
 
+    class _RevalidatingStaticFiles(StaticFiles):
+        async def get_response(self, path: str, scope) -> Response:
+            resp = await super().get_response(path, scope)
+            if path.endswith((".css", ".js", ".html", ".webmanifest")):
+                resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+            return resp
+
     # Serve static assets locally (zero external CDNs or fonts)
     if STATIC_DIR.is_dir():
         application.mount(
             "/static",
-            StaticFiles(directory=str(STATIC_DIR)),
+            _RevalidatingStaticFiles(directory=str(STATIC_DIR)),
             name="static",
         )
 
     @application.get("/", include_in_schema=False)
-    async def index() -> FileResponse:
-        return FileResponse(
-            STATIC_DIR / "index.html",
-            headers={"Cache-Control": "no-cache"},
+    async def index() -> HTMLResponse:
+        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        html = html.replace(
+            './static/styles.css"', f'./static/styles.css?v={__version__}"'
+        ).replace(
+            './static/app.js"', f'./static/app.js?v={__version__}"'
+        )
+        return HTMLResponse(
+            content=html,
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
         )
 
     @application.get("/manifest.webmanifest", include_in_schema=False)
@@ -231,7 +244,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             STATIC_DIR / "sw.js",
             media_type="application/javascript",
             headers={
-                "Cache-Control": "no-cache",
+                "Cache-Control": "no-store, no-cache, must-revalidate",
                 "Service-Worker-Allowed": "./",
             },
         )

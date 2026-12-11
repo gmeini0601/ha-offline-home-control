@@ -2236,7 +2236,8 @@ def test_hamburger_drawer_theme_and_font_size_assets(tmp_path: Path) -> None:
     )
     app = create_app(settings)
     with TestClient(app) as client:
-        html = client.get("/").text
+        index_resp = client.get("/")
+        html = index_resp.text
         assert 'id="menu-btn"' in html
         assert 'id="nav-drawer"' in html
         assert 'id="drawer-views"' in html
@@ -2247,8 +2248,12 @@ def test_hamburger_drawer_theme_and_font_size_assets(tmp_path: Path) -> None:
         assert 'data-font-choice="medium"' in html
         assert 'data-font-choice="large"' in html
         assert 'class="filter-bar"' not in html
+        assert f'./static/styles.css?v={app.version}"' in html
+        assert f'./static/app.js?v={app.version}"' in html
 
-        css = client.get("/static/styles.css").text
+        css_resp = client.get("/static/styles.css")
+        css = css_resp.text
+        assert "no-cache" in css_resp.headers.get("cache-control", "")
         assert 'html[data-theme="light"]' in css
         assert 'html[data-font-size="small"]' in css
         assert 'html[data-font-size="medium"]' in css

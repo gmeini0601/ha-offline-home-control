@@ -1,6 +1,6 @@
 /* Offline Home Control — Local App-Shell Service Worker (100% Offline) */
 
-const CACHE_NAME = "offline-home-shell-v1.5.0";
+const CACHE_NAME = "offline-home-shell-v1.5.1";
 const APP_SHELL = [
   "./",
   "./static/styles.css",
@@ -15,7 +15,20 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL))
+      .then((cache) =>
+        Promise.all(
+          APP_SHELL.map((url) =>
+            fetch(new Request(url, { cache: "reload" }))
+              .then((resp) => {
+                if (resp && resp.ok) {
+                  return cache.put(url, resp);
+                }
+                return undefined;
+              })
+              .catch(() => undefined)
+          )
+        )
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -59,32 +72,54 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation requests (e.g. ./ or ./?family=1): serve cached shell immediately & revalidate in background
+  // Navigation requests (e.g. ./ or ./?family=1): Network-first so updates apply immediately, fallback to cache offline
   if (request.mode === "navigate") {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
-        const cached = await cache.match("./");
-        const networkPromise = fetch(request)
-          .then((response) => {
-            if (response && response.ok) {
-              cache.put("./", response.clone());
-            }
-            return response;
-          })
-          .catch(() => null);
-
-        if (cached) {
-          event.waitUntil(networkPromise);
-          return cached;
+        try {
+          const live = await fetch(request, { cache: "no-cache" });
+          if (live && live.ok) {
+            cache.put("./", live.clone());
+            return live;
+          }
+        } catch (_err) {
+          // Offline fallback below
         }
-        const live = await networkPromise;
-        return live || new Response("Offline Home nicht erreichbar", { status: 503 });
+        const cached = await cache.match("./");
+        return cached || new Response("Offline Home nicht erreichbar", { status: 503 });
       })
     );
     return;
   }
 
-  // Static App-Shell assets: Cache-first with background refresh
+  // Static App-Shell assets: Network-first for CSS/JS (avoid version mismatch), Cache-first for icons
+  const isCodeAsset =
+    url.pathname.endsWith(".css") ||
+    url.pathname.endsWith(".js") ||
+    url.pathname.endsWith(".webmanifest");
+
+  if (isCodeAsset) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        try {
+          const live = await fetch(request, { cache: "no-cache" });
+          if (live && live.ok) {
+            cache.put(request, live.clone());
+            return live;
+          }
+        } catch (_err) {
+          // Offline fallback below
+        }
+        const cached =
+          (await cache.match(request)) ||
+          (await cache.match(url.pathname));
+        return cached || new Response("", { status: 504 });
+      })
+    );
+    return;
+  }
+
+  // Icons & static media: Cache-first with background refresh
   event.respondWith(
     caches.open(CACHE_NAME).then(async (cache) => {
       const cached = await cache.match(request);

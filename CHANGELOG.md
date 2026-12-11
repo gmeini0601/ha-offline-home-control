@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1
+
+- Fix für veraltetes CSS/JS in der PWA und im direkten Chrome-Zugriff (`http://192.168.178.195:8099`): automatisches `?v=<version>`-Cache-Busting, `no-cache`-Revalidierung und Network-First Service Worker.
+
 ## 1.5.0
 
 - Neues **Hamburger-Menü (`☰`)** für Favoriten, Alle Geräte & alle Räume (inkl. Aktiv-Indikator & mehr Platz auf dem Bildschirm), umschaltbarer **Hell- & Dunkel-Modus** sowie **3-stufige Schriftgröße (Klein / Mittel / Groß)** für bessere Lesbarkeit.
