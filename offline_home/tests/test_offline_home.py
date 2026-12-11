@@ -1714,6 +1714,16 @@ async def test_doorbell_event_detection_debounce_and_ws_broadcast(tmp_path: Path
             assert ws_ring["camera_id"] == "camera.haustur_hausture"
             assert ws_ring["door_opener_id"] == "c8:2e:18:99:88:77"
 
+        # 4. Newly opening client within 45s receives recent_doorbell in /api/devices and /ws init!
+        dev_resp = client.get("/api/devices").json()
+        assert dev_resp["recent_doorbell"] is not None
+        assert dev_resp["recent_doorbell"]["camera_id"] == "camera.haustur_hausture"
+
+        with client.websocket_connect("/ws") as ws2:
+            init2 = json.loads(ws2.receive_text())
+            assert init2["recent_doorbell"] is not None
+            assert init2["recent_doorbell"]["camera_id"] == "camera.haustur_hausture"
+
 
 
 

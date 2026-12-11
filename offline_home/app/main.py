@@ -242,6 +242,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "rooms": rooms,
             "scanning": runtime.scanning,
             "energy": runtime.controllers.latest_energy,
+            "recent_doorbell": runtime.ha_events.get_recent_doorbell(),
             "ha_connected": runtime.ha_client.enabled,
             "pin_protected": bool(runtime.settings.admin_pin),
             "shelly_cloud_configured": bool(
@@ -713,6 +714,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                         "rooms": rooms,
                         "scanning": runtime.scanning,
                         "energy": runtime.controllers.latest_energy,
+                        "recent_doorbell": runtime.ha_events.get_recent_doorbell(),
                     },
                     ensure_ascii=False,
                 )
@@ -813,6 +815,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             source_label="Haustüre (Test)",
             ha_fallback_opener=runtime.ha_events.ha_fallback_opener,
         )
+        runtime.ha_events.record_doorbell_event(payload)
         await runtime.ws_bridge.broadcast(payload)
         return {"status": "ok", "event": payload}
 

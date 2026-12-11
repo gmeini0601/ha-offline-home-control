@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+- **Push-to-Livebild & Deep-Link-Unterstützung (`?doorbell=1`, `?camera=...`):**
+  - Neuer 45-Sekunden-Klingelspeicher (`recent_doorbell` in `/api/devices` und `/ws` `init`): Wenn du nach einem Klingeln auf eine Home-Assistant-Push-Benachrichtigung tippst und sich Offline Home Control über HA Ingress öffnet, startet sofort automatisch der lautlose Live-Stream der Haustürklingel inkl. Türöffner (dedupliziert pro Klingelereignis).
+  - Direkte Deep-Links `./?doorbell=1` und `./?camera=camera.haustur_hausture` öffnen das Live-Modal sofort auch bei direktem Browser-/PWA-Aufruf.
+
 ## 1.2.0
 
 - **Google Nest Kameras & Live-WebRTC-Ansicht (`ha_camera`):**

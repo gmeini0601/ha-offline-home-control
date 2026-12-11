@@ -207,10 +207,25 @@ class HAEventMonitor:
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
         self._last_ring_monotonic: float = 0.0
+        self._last_doorbell_payload: dict[str, Any] | None = None
+        self._last_doorbell_recorded_at: float = 0.0
 
     @property
     def enabled(self) -> bool:
         return bool(self.token)
+
+    def record_doorbell_event(self, payload: dict[str, Any]) -> None:
+        """Remember the latest doorbell ring so newly opened Ingress/PWA clients pop open the camera."""
+        self._last_doorbell_payload = dict(payload)
+        self._last_doorbell_recorded_at = time.monotonic()
+
+    def get_recent_doorbell(self, max_age_seconds: float = 45.0) -> dict[str, Any] | None:
+        """Return the latest doorbell event if it occurred within max_age_seconds."""
+        if not self._last_doorbell_payload:
+            return None
+        if time.monotonic() - self._last_doorbell_recorded_at > max_age_seconds:
+            return None
+        return dict(self._last_doorbell_payload)
 
     async def start(self) -> None:
         if not self.token:
@@ -250,6 +265,7 @@ class HAEventMonitor:
             source_label=label,
             ha_fallback_opener=self.ha_fallback_opener,
         )
+        self.record_doorbell_event(payload)
         logger.info(
             "Klingel-Event erkannt (%s) — sende lautloses Pop-up an UI (Kamera: %s).",
             event_type,

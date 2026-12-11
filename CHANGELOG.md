@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+- Push-to-Livebild für Home Assistant Companion App (45-Sekunden-`recent_doorbell`-Erkennung beim Öffnen über HA Ingress) sowie direkte Deep-Links `?doorbell=1` und `?camera=<entity_id>`.
+
 ## 1.2.0
 
 - Google Nest & Home Assistant Kameras (`ha_camera`) mit Live-WebRTC-Stream (`/ws/camera/{id}`) & Snapshot-Fallback, lautloses Türklingel-Pop-up (respektiert Smartphone-„Nicht stören“-Modus, inkl. optionalem Türöffner & Test-Button) sowie Standard-Start im Familien-Modus mit konfigurierbarer PIN-Abfrage (`admin_pin`, Standard `0601`).

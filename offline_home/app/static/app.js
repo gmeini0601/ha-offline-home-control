@@ -1064,6 +1064,7 @@
       state.geminiConfigured = Boolean(data.gemini_configured);
       applyDefaultFamilyTabIfNeeded();
       renderDevices();
+      handleCameraDeepLinkOrRecentDoorbell(data.recent_doorbell || null);
     } catch (err) {
       showToast(`Geräte konnten nicht geladen werden: ${err.message}`, "error");
     }
@@ -2110,8 +2111,102 @@
     }
   }
 
+  const SEEN_DOORBELL_SESSION_KEY = "ohc_seen_doorbell_ts";
+  let deepLinkConsumed = false;
+
+  function markDoorbellSeen(timestamp) {
+    if (!timestamp) return;
+    try {
+      window.sessionStorage.setItem(SEEN_DOORBELL_SESSION_KEY, String(timestamp));
+    } catch (_err) {
+      // Ignore
+    }
+  }
+
+  function wasDoorbellSeen(timestamp) {
+    if (!timestamp) return false;
+    try {
+      return window.sessionStorage.getItem(SEEN_DOORBELL_SESSION_KEY) === String(timestamp);
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function findDefaultDoorbellCamera() {
+    const cams = state.devices.filter(isCamera);
+    if (!cams.length) return null;
+    const preferred = cams.find((c) => {
+      const h = `${c.id} ${c.name || ""} ${c.room || ""} ${c.model || ""}`.toLowerCase();
+      return (
+        h.includes("haustür") ||
+        h.includes("haustur") ||
+        h.includes("klingel") ||
+        h.includes("doorbell")
+      );
+    });
+    return preferred || cams[0];
+  }
+
+  function handleCameraDeepLinkOrRecentDoorbell(recentDoorbell) {
+    // 1. Explicit URL deep-link (?doorbell=1 or ?camera=<entity_id>)
+    if (!deepLinkConsumed) {
+      const params = new URLSearchParams(window.location.search);
+      const isDoorbellParam =
+        params.get("doorbell") === "1" || params.get("doorbell") === "true";
+      const camParam = (params.get("camera") || "").trim();
+
+      if (isDoorbellParam || camParam) {
+        let targetCam = camParam
+          ? state.devices.find(
+              (d) =>
+                isCamera(d) &&
+                (d.id === camParam || d.ha_entity_id === camParam)
+            )
+          : null;
+        if (!targetCam && isDoorbellParam) {
+          targetCam = findDefaultDoorbellCamera();
+        }
+        if (targetCam) {
+          deepLinkConsumed = true;
+          try {
+            params.delete("doorbell");
+            params.delete("camera");
+            const qs = params.toString();
+            const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
+            window.history.replaceState({}, "", cleanUrl);
+          } catch (_err) {
+            // Ignore
+          }
+          if (recentDoorbell && recentDoorbell.timestamp) {
+            markDoorbellSeen(recentDoorbell.timestamp);
+          }
+          openCameraModal(targetCam, {
+            isDoorbell: isDoorbellParam,
+            doorbellTitle: isDoorbellParam
+              ? `Es klingelt an der ${targetCam.name || "Haustüre"}!`
+              : "",
+          });
+          return;
+        }
+      }
+    }
+
+    // 2. Recent doorbell ring within 45s (works seamlessly when tapped via HA Companion App Ingress!)
+    if (
+      recentDoorbell &&
+      recentDoorbell.timestamp &&
+      !wasDoorbellSeen(recentDoorbell.timestamp) &&
+      (!elCameraBackdrop || elCameraBackdrop.classList.contains("hidden"))
+    ) {
+      handleDoorbellRing(recentDoorbell);
+    }
+  }
+
   function handleDoorbellRing(msg) {
     // Strictly SILENT: no audio chime and no forced vibration so smartphone DND ("Nicht stören") is always respected!
+    if (msg.timestamp) {
+      markDoorbellSeen(msg.timestamp);
+    }
     const camId = msg.camera_id;
     let cameraDevice = camId
       ? state.devices.find((d) => d.id === camId || d.ha_entity_id === camId)
@@ -2192,6 +2287,9 @@
           applyDefaultFamilyTabIfNeeded();
         }
         renderDevices();
+        if (msg.type === "init") {
+          handleCameraDeepLinkOrRecentDoorbell(msg.recent_doorbell || null);
+        }
       } else if (msg.type === "device_update" && msg.device) {
         upsertDevice(msg.device);
         renderDevices();
