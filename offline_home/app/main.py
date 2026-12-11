@@ -255,6 +255,18 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             },
         )
 
+    @application.get("/download/OfflineHome.apk", include_in_schema=False)
+    async def download_android_apk() -> FileResponse:
+        apk_path = STATIC_DIR / "OfflineHome.apk"
+        if not apk_path.is_file():
+            raise HTTPException(status_code=404, detail="Android APK ist nicht verfügbar.")
+        return FileResponse(
+            apk_path,
+            media_type="application/vnd.android.package-archive",
+            filename="OfflineHome.apk",
+            headers={"Cache-Control": "no-cache, must-revalidate"},
+        )
+
     @application.get("/api/health")
     async def health() -> dict[str, Any]:
         devices = await runtime.store.list_devices()

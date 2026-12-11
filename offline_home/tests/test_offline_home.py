@@ -2714,3 +2714,29 @@ async def test_shelly_addon_external_temperature_and_humidity_separation(tmp_pat
     assert extra1["sensor_humidity_pct"] == 58.2
     assert extra1["temperature_c"] == 41.5
 
+
+def test_android_apk_download_endpoint(tmp_path: Path) -> None:
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        index_resp = client.get("/")
+        assert index_resp.status_code == 200
+        assert "./download/OfflineHome.apk" in index_resp.text
+
+        apk_resp = client.get("/download/OfflineHome.apk")
+        assert apk_resp.status_code == 200
+        assert "application/vnd.android.package-archive" in apk_resp.headers["content-type"]
+        assert apk_resp.content[:4] == b"PK\x03\x04"
+        assert len(apk_resp.content) > 50_000
+
+

@@ -79,6 +79,8 @@
   const elDrawerRooms = document.getElementById("drawer-rooms");
   const elThemeSegmented = document.getElementById("theme-segmented");
   const elFontSizeSegmented = document.getElementById("font-size-segmented");
+  const elAndroidApkDownloadBtn = document.getElementById("android-apk-download-btn");
+  const elNativeServerBtn = document.getElementById("native-server-btn");
   const elConnectionStatus = document.getElementById("connection-status");
   const elConnectionDot = document.getElementById("connection-dot");
   const elConnectionLabel = document.getElementById("connection-label");
@@ -910,6 +912,12 @@
     elEnergyBar.classList.remove("hidden");
   }
 
+  function getNativeAndroidBridge() {
+    return window.OfflineHomeAndroid && typeof window.OfflineHomeAndroid.isNativeApp === "function"
+      ? window.OfflineHomeAndroid
+      : null;
+  }
+
   function applyTheme(theme, persist = true) {
     const clean = theme === "light" ? "light" : "dark";
     state.theme = clean;
@@ -926,6 +934,14 @@
         btn.classList.toggle("active", isActive);
         btn.setAttribute("aria-pressed", String(isActive));
       });
+    }
+    const bridge = getNativeAndroidBridge();
+    if (bridge && typeof bridge.setTheme === "function") {
+      try {
+        bridge.setTheme(clean);
+      } catch (_err) {
+        // Ignore bridge errors
+      }
     }
     if (persist) {
       try {
@@ -2038,19 +2054,23 @@
   }
 
   function openVoiceModal() {
+    const bridge = getNativeAndroidBridge();
+    const canNativeVoice = Boolean(bridge && typeof bridge.startVoiceRecognition === "function");
     const SpeechCtor = getSpeechRecognitionCtor();
     const canWebSpeech = Boolean(SpeechCtor) && window.isSecureContext;
     const canGeminiAudio = canAudioRecordWithGemini();
-    const canLiveListen = canWebSpeech || canGeminiAudio;
+    const canLiveListen = canNativeVoice || canWebSpeech || canGeminiAudio;
 
     elVoiceModeHint.textContent = state.geminiConfigured
       ? "Offline-Parser + Gemini KI aktiv"
       : "100 % lokaler Offline-Befehlsparser aktiv";
     renderVoiceChips();
 
-    if (!window.isSecureContext) {
+    if (canNativeVoice) {
+      setVoiceHint("");
+    } else if (!window.isSecureContext) {
       setVoiceHint(
-        "Hinweis: Direktes Browser-Mikrofon erfordert HTTPS (z. B. über die Home-Assistant-App). Bei lokalem HTTP einfach ins Textfeld tippen und das Mikrofon deiner Handy-Tastatur nutzen."
+        "Hinweis: Direktes Browser-Mikrofon erfordert HTTPS (z. B. über die Home-Assistant-App oder unsere eigene Android-App). Bei lokalem HTTP einfach ins Textfeld tippen und das Mikrofon deiner Handy-Tastatur nutzen."
       );
     } else if (!canLiveListen) {
       setVoiceHint(
@@ -2418,9 +2438,22 @@
       return;
     }
 
+    const bridge = getNativeAndroidBridge();
+    if (bridge && typeof bridge.startVoiceRecognition === "function") {
+      setVoiceHint("");
+      elVoiceMicBtn.classList.add("listening");
+      try {
+        bridge.startVoiceRecognition();
+      } catch (_err) {
+        elVoiceMicBtn.classList.remove("listening");
+        setVoiceHint("Android-Spracherkennung konnte nicht gestartet werden.");
+      }
+      return;
+    }
+
     if (!window.isSecureContext) {
       setVoiceHint(
-        "Hinweis: Direktes Browser-Mikrofon erfordert HTTPS (z. B. über die Home-Assistant-App). Bei lokalem HTTP einfach ins Textfeld tippen und das Mikrofon deiner Handy-Tastatur nutzen."
+        "Hinweis: Direktes Browser-Mikrofon erfordert HTTPS (z. B. über die Home-Assistant-App oder unsere eigene Android-App). Bei lokalem HTTP einfach ins Textfeld tippen und das Mikrofon deiner Handy-Tastatur nutzen."
       );
       elVoiceInput.focus();
       return;
@@ -4999,7 +5032,79 @@
     });
   }
 
+  // Native Android App Bridge Callbacks (OfflineHome.apk)
+  window.__ohcNativeVoiceResult = (text) => {
+    elVoiceMicBtn.classList.remove("listening");
+    const cleaned = (text || "").trim();
+    if (!cleaned) return;
+    elVoiceInput.value = cleaned;
+    runVoiceCommand(cleaned, false);
+  };
+
+  window.__ohcNativeVoiceError = (msg) => {
+    elVoiceMicBtn.classList.remove("listening");
+    if (msg) {
+      setVoiceHint(msg);
+    }
+  };
+
+  window.__ohcHandleNativeBack = () => {
+    if (elPinBackdrop && !elPinBackdrop.classList.contains("hidden")) {
+      closePinModal();
+      return true;
+    }
+    if (!elConfirmBackdrop.classList.contains("hidden")) {
+      closeConfirmModal();
+      return true;
+    }
+    if (elDetailBackdrop && !elDetailBackdrop.classList.contains("hidden")) {
+      closeDetailModal();
+      return true;
+    }
+    if (elNavDrawerBackdrop && !elNavDrawerBackdrop.classList.contains("hidden")) {
+      closeNavDrawer();
+      return true;
+    }
+    if (elRecordingsBackdrop && !elRecordingsBackdrop.classList.contains("hidden")) {
+      closeRecordingsModal();
+      return true;
+    }
+    if (elCameraBackdrop && !elCameraBackdrop.classList.contains("hidden")) {
+      closeCameraModal();
+      return true;
+    }
+    if (!elVoiceBackdrop.classList.contains("hidden")) {
+      closeVoiceModal();
+      return true;
+    }
+    if (!elModalBackdrop.classList.contains("hidden")) {
+      closeEditModal();
+      return true;
+    }
+    return false;
+  };
+
+  function initNativeAndroidUi() {
+    const bridge = getNativeAndroidBridge();
+    if (bridge) {
+      document.body.classList.add("native-android-app");
+      if (elAndroidApkDownloadBtn) {
+        elAndroidApkDownloadBtn.classList.add("hidden");
+      }
+      if (elNativeServerBtn) {
+        elNativeServerBtn.classList.remove("hidden");
+        elNativeServerBtn.addEventListener("click", () => {
+          closeNavDrawer();
+          if (typeof bridge.openServerSettings === "function") {
+            bridge.openServerSettings();
+          }
+        });
+      }
+    }
+  }
+
   // Bootstrap
+  initNativeAndroidUi();
   initDisplayPreferences();
   initFamilyMode();
   loadDevices();

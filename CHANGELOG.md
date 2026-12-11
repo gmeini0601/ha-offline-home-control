@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.0
+
+- **Native Android-App (`OfflineHome.apk`) direkt im Add-on integriert:** Vollbild-App mit eigenem Icon (ohne Chrome-Symbol & ohne Adressleiste), Hell-/Dunkel-Statusleiste, nativer Android-Spracherkennung auch über lokales HTTP, WG-Tunnel-Auswahl als eigene App sowie 1-Klick-Download im Hamburger-Menü (`/download/OfflineHome.apk`).
+
 ## 1.7.2
 
 - **Vitocal-Außentemperatur in der oberen Statusleiste** (`🌡️ Außen … °C`, antippbar für direktes Öffnen der Vitocal-Steuerung) sowie verbesserter **Hell-Modus-Kontrast** für alle Energie- & Status-Chips.

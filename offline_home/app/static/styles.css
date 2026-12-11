@@ -3642,3 +3642,57 @@ html[data-theme="light"] .device-tile.drag-ghost {
   border-color: #2563eb !important;
   box-shadow: 0 20px 38px rgba(15, 23, 42, 0.24), 0 0 0 2px rgba(37, 99, 235, 0.45) !important;
 }
+
+/* Native Android App Download & Settings Button in Drawer (v1.8.0) */
+.drawer-app-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.drawer-app-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 13px;
+  border: 1px solid rgba(168, 199, 250, 0.3);
+  background: rgba(168, 199, 250, 0.12);
+  color: var(--accent-blue);
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 650;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+
+.drawer-app-btn:hover {
+  background: rgba(168, 199, 250, 0.2);
+}
+
+.drawer-app-btn:active {
+  transform: scale(0.98);
+}
+
+.drawer-app-btn.secondary {
+  border-color: var(--border-subtle);
+  background: var(--bg-pill);
+  color: var(--text-secondary);
+}
+
+html[data-theme="light"] .drawer-app-btn {
+  border-color: rgba(29, 78, 216, 0.28);
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+html[data-theme="light"] .drawer-app-btn.secondary {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: #f1f5f9;
+  color: #334155;
+}
+

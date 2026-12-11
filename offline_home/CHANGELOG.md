@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.0
+
+- **Eigene, native Android-App (`OfflineHome.apk` – komplett ohne Chrome-Symbol & ohne Browser-Leiste!):**
+  - Direkter 1-Klick-Download im Hamburger-Menü (**„📱 Android-App (APK) installieren“** bzw. `/download/OfflineHome.apk`).
+  - Eigenes adaptives **Offline-Home-App-Icon**, 100 % Vollbild ohne Adressleiste & Tabs, automatische Synchronisierung der Android-Statusleiste mit Hell-/Dunkel-Modus sowie Z-Fold-kompatible Display-Anpassung ohne Neuladen.
+  - **Native Android-Spracherkennung integriert:** Das Mikrofon für KI-Sprachbefehle funktioniert in der App jetzt auch direkt über lokales HTTP (`http://192.168.178.195:8099`) ohne HTTPS!
+  - **Ideal für WG Tunnel:** Erscheint als eigenständige App **„Offline Home“** (`de.offlinehome.app`) im Split-Tunneling, inkl. automatischer Wiederverbindung und änderbarer Server-Adresse.
+
 ## 1.7.2
 
 - **Außentemperatur der Vitocal in der oberen Statusleiste:**
