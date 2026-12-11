@@ -8,6 +8,9 @@ configuration:
   gen1_poll_interval:
     name: "Shelly Gen1 Poll Interval (seconds)"
     description: "How frequently Shelly Gen1 devices are polled locally (1–60 seconds)."
+  admin_pin:
+    name: "Admin PIN for Edit Mode"
+    description: "PIN required to switch from Family Mode to Edit/Admin Mode (default: 0601)."
   shelly_cloud_server:
     name: "Shelly Cloud Server (optional)"
     description: "Server URI from the Shelly Smart Control app (e.g. https://shelly-42-eu.shelly.cloud) for importing rooms."

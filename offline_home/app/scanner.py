@@ -458,7 +458,14 @@ async def scan_network(
             if ha_client and ha_client.enabled
             else asyncio.sleep(0, result=HAMetadataIndex())
         )
-        probes_raw, ha_index = await asyncio.gather(probe_task, ha_task)
+        cameras_task = (
+            ha_client.fetch_cameras(session)
+            if ha_client and ha_client.enabled
+            else asyncio.sleep(0, result=[])
+        )
+        probes_raw, ha_index, ha_cameras = await asyncio.gather(
+            probe_task, ha_task, cameras_task
+        )
 
     arp_map = read_arp_table(arp_path)
     discovered: list[Device] = []
@@ -511,7 +518,14 @@ async def scan_network(
             )
         )
 
-    logger.info("Netzwerk-Scan abgeschlossen: %d aktive Geräte erkannt.", len(discovered))
+    if ha_cameras:
+        discovered.extend(ha_cameras)
+
+    logger.info(
+        "Netzwerk-Scan abgeschlossen: %d aktive Geräte erkannt (inkl. %d HA-Kameras).",
+        len(discovered),
+        len(ha_cameras),
+    )
     return discovered
 
 

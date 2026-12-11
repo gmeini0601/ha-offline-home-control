@@ -18,7 +18,9 @@ from .vendors import normalize_mac
 
 logger = logging.getLogger(__name__)
 
-DeviceType = Literal["shelly_gen1", "shelly_gen2", "fronius", "http_web", "ha_entity"]
+DeviceType = Literal[
+    "shelly_gen1", "shelly_gen2", "fronius", "http_web", "ha_entity", "ha_camera"
+]
 SafetyMode = Literal["normal", "confirm", "readonly"]
 
 _DEFAULT_NAME_PATTERNS: tuple[re.Pattern[str], ...] = (

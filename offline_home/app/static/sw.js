@@ -1,6 +1,6 @@
 /* Offline Home Control — Local App-Shell Service Worker (100% Offline) */
 
-const CACHE_NAME = "offline-home-shell-v1.1.0";
+const CACHE_NAME = "offline-home-shell-v1.2.0";
 const APP_SHELL = [
   "./",
   "./static/styles.css",
@@ -39,7 +39,8 @@ function isBypassPath(pathname) {
   return (
     pathname.includes("/api/") ||
     pathname.endsWith("/api") ||
-    pathname.endsWith("/ws")
+    pathname.endsWith("/ws") ||
+    pathname.includes("/ws/")
   );
 }
 

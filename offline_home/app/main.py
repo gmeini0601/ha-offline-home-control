@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -18,6 +20,7 @@ from . import __version__
 from .config import AppSettings, load_settings
 from .controllers import ClientWSManager, DeviceControllerManager
 from .ha_client import HomeAssistantClient
+from .ha_ws import HAEventMonitor, build_doorbell_payload, proxy_camera_webrtc
 from .scanner import collect_resync_enrichments, scan_network
 from .shelly_cloud import fetch_shelly_cloud_rooms
 from .storage import DeviceStore, DeviceUpdate, ToggleRequest
@@ -51,6 +54,18 @@ class VoiceUndoRequest(BaseModel):
     actions: list[UndoActionItem] = Field(default_factory=list)
 
 
+class PinVerifyRequest(BaseModel):
+    pin: str
+
+
+class DoorbellTestRequest(BaseModel):
+    camera_id: str | None = None
+
+
+class DoorOpenRequest(BaseModel):
+    device_id: str | None = None
+
+
 class AppRuntime:
     """Container holding runtime services so tests can cleanly instantiate isolated apps."""
 
@@ -69,11 +84,18 @@ class AppRuntime:
             gen1_poll_interval=settings.gen1_poll_interval,
             fronius_poll_interval=settings.fronius_poll_interval,
         )
+        self.ha_events = HAEventMonitor(
+            token=settings.supervisor_token,
+            api_base=settings.supervisor_api_base,
+            store=self.store,
+            ws_bridge=self.ws_bridge,
+        )
         self.scan_lock = asyncio.Lock()
         self.scanning = False
         self.resync_lock = asyncio.Lock()
         self.resyncing = False
         self.cloud_lock = asyncio.Lock()
+        self._startup_camera_task: asyncio.Task | None = None
 
 
 def create_app(settings: AppSettings | None = None) -> FastAPI:
@@ -81,10 +103,46 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     resolved_settings = settings or load_settings()
     runtime = AppRuntime(resolved_settings)
 
+    async def _sync_ha_cameras_background() -> None:
+        if not runtime.ha_client.enabled:
+            return
+        try:
+            async with aiohttp.ClientSession() as session:
+                cameras = await runtime.ha_client.fetch_cameras(session)
+                if cameras:
+                    all_devices, _, new_count = await runtime.store.merge_scan_results(
+                        cameras
+                    )
+                    if new_count > 0:
+                        rooms = await runtime.store.list_rooms()
+                        await runtime.ws_bridge.broadcast(
+                            {
+                                "type": "devices_sync",
+                                "devices": [d.model_dump(mode="json") for d in all_devices],
+                                "rooms": rooms,
+                                "new_count": new_count,
+                            }
+                        )
+                # Detect optional HA door opener switch (e.g. switch.hausture) as fallback
+                st_res = await runtime.ha_client._request(
+                    session, "GET", "/states/switch.hausture", timeout=3.0
+                )
+                if st_res and st_res[0] == 200:
+                    runtime.ha_events.ha_fallback_opener = "switch.hausture"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Initialer HA-Kamera-Abgleich fehlgeschlagen: %s", exc)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         runtime.store.load_sync()
         await runtime.controllers.start()
+        await runtime.ha_events.start()
+        if runtime.ha_client.enabled:
+            runtime._startup_camera_task = asyncio.create_task(
+                _sync_ha_cameras_background(), name="startup-ha-camera-sync"
+            )
         logger.info(
             "Offline Home Control v%s bereit (Subnetz: %s, Daten: %s)",
             __version__,
@@ -94,6 +152,13 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            if runtime._startup_camera_task and not runtime._startup_camera_task.done():
+                runtime._startup_camera_task.cancel()
+                try:
+                    await runtime._startup_camera_task
+                except asyncio.CancelledError:
+                    pass
+            await runtime.ha_events.stop()
             await runtime.controllers.stop()
 
     application = FastAPI(
@@ -147,12 +212,22 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "device_count": len(devices),
             "scanning": runtime.scanning,
             "ha_connected": runtime.ha_client.enabled,
+            "doorbell_monitor_active": runtime.ha_events.enabled,
+            "pin_protected": bool(runtime.settings.admin_pin),
             "shelly_cloud_configured": bool(
                 runtime.settings.shelly_cloud_server
                 and runtime.settings.shelly_cloud_key
             ),
             "gemini_configured": bool(runtime.settings.gemini_api_key),
         }
+
+    @application.post("/api/auth/verify-pin")
+    async def verify_pin(body: PinVerifyRequest) -> dict[str, Any]:
+        submitted = body.pin.strip()
+        expected = runtime.settings.admin_pin.strip()
+        if not submitted or not hmac.compare_digest(submitted, expected):
+            raise HTTPException(status_code=401, detail="Falsche PIN.")
+        return {"valid": True}
 
     @application.get("/api/energy")
     async def get_energy() -> dict[str, Any]:
@@ -167,6 +242,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "rooms": rooms,
             "scanning": runtime.scanning,
             "energy": runtime.controllers.latest_energy,
+            "ha_connected": runtime.ha_client.enabled,
+            "pin_protected": bool(runtime.settings.admin_pin),
             "shelly_cloud_configured": bool(
                 runtime.settings.shelly_cloud_server
                 and runtime.settings.shelly_cloud_key
@@ -237,6 +314,17 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 all_devices, updated_count = await runtime.store.apply_name_resync(
                     enrichments
                 )
+                if runtime.ha_client.enabled:
+                    try:
+                        async with aiohttp.ClientSession() as session:
+                            ha_cameras = await runtime.ha_client.fetch_cameras(session)
+                        if ha_cameras:
+                            all_devices, _, new_cams = (
+                                await runtime.store.merge_scan_results(ha_cameras)
+                            )
+                            updated_count += new_cams
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("HA-Kamera-Sync beim Resync übersprungen: %s", exc)
                 rooms = await runtime.store.list_rooms()
                 serialized = [d.model_dump(mode="json") for d in all_devices]
                 await runtime.ws_bridge.broadcast(
@@ -663,6 +751,117 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             pass
         finally:
             await runtime.ws_bridge.disconnect(websocket)
+
+    @application.get("/api/cameras/{device_id}/snapshot")
+    async def camera_snapshot(device_id: str) -> Response:
+        dev = await runtime.store.get_device(device_id)
+        if dev is None or dev.type != "ha_camera":
+            raise HTTPException(status_code=404, detail="Kamera nicht gefunden.")
+        if not runtime.ha_client.enabled:
+            raise HTTPException(
+                status_code=503,
+                detail="Home Assistant API nicht verbunden.",
+            )
+        entity_id = dev.ha_entity_id or dev.id
+        async with aiohttp.ClientSession() as session:
+            result = await runtime.ha_client.fetch_camera_snapshot(session, entity_id)
+        if result is None:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Kamerabild für '{dev.name}' konnte nicht geladen werden.",
+            )
+        data, content_type = result
+        return Response(
+            content=data,
+            media_type=content_type,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @application.websocket("/ws/camera/{device_id}")
+    async def camera_webrtc_endpoint(websocket: WebSocket, device_id: str) -> None:
+        dev = await runtime.store.get_device(device_id)
+        if dev is not None and dev.type == "ha_camera":
+            entity_id = dev.ha_entity_id or dev.id
+        elif device_id.startswith("camera."):
+            entity_id = device_id
+        else:
+            await websocket.accept()
+            await websocket.send_text(
+                json.dumps(
+                    {"type": "error", "message": "Kamera nicht gefunden."},
+                    ensure_ascii=False,
+                )
+            )
+            await websocket.close()
+            return
+
+        await proxy_camera_webrtc(
+            websocket,
+            entity_id=entity_id,
+            token=runtime.settings.supervisor_token,
+            api_base=runtime.settings.supervisor_api_base,
+        )
+
+    @application.post("/api/doorbell/test")
+    async def trigger_doorbell_test(
+        body: DoorbellTestRequest | None = None,
+    ) -> dict[str, Any]:
+        preferred_cam = body.camera_id if body is not None else None
+        payload = await build_doorbell_payload(
+            runtime.store,
+            camera_id=preferred_cam,
+            source_label="Haustüre (Test)",
+            ha_fallback_opener=runtime.ha_events.ha_fallback_opener,
+        )
+        await runtime.ws_bridge.broadcast(payload)
+        return {"status": "ok", "event": payload}
+
+    @application.post("/api/doorbell/open-door")
+    async def open_door_from_doorbell(
+        body: DoorOpenRequest | None = None,
+    ) -> dict[str, Any]:
+        target_id = (body.device_id if body else None) or runtime.ha_events.ha_fallback_opener
+        if not target_id:
+            raise HTTPException(
+                status_code=404,
+                detail="Kein Türöffner konfiguriert oder gefunden.",
+            )
+
+        dev = await runtime.store.get_device(target_id)
+        if dev is not None:
+            try:
+                updated = await runtime.controllers.toggle_device(dev, on=True)
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Türöffner '{dev.name}' nicht erreichbar: {exc}",
+                ) from exc
+            return {
+                "status": "ok",
+                "opened": True,
+                "target": updated.name,
+                "device": updated.model_dump(mode="json"),
+            }
+
+        if "." in target_id and runtime.ha_client.enabled:
+            async with aiohttp.ClientSession() as session:
+                res = await runtime.ha_client.toggle_entity(
+                    session, target_id, on=True
+                )
+            if res is None:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Home Assistant Entity '{target_id}' konnte nicht ausgelöst werden.",
+                )
+            return {
+                "status": "ok",
+                "opened": True,
+                "target": target_id,
+            }
+
+        raise HTTPException(status_code=404, detail="Türöffner nicht gefunden.")
 
     return application
 

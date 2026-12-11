@@ -1421,6 +1421,301 @@ def test_safety_mode_room_off_and_voice_commands(tmp_path: Path) -> None:
             assert "Gefrierschrank Keller" in room_off_ro.json()["skipped_readonly"]
 
 
+def test_admin_pin_verification_default_and_custom(tmp_path: Path) -> None:
+    default_settings = AppSettings(
+        data_dir=tmp_path / "default",
+        devices_file=tmp_path / "default" / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(default_settings)
+    with TestClient(app) as client:
+        assert default_settings.admin_pin == "0601"
+        ok = client.post("/api/auth/verify-pin", json={"pin": "0601"})
+        assert ok.status_code == 200
+        assert ok.json()["valid"] is True
+
+        wrong = client.post("/api/auth/verify-pin", json={"pin": "9999"})
+        assert wrong.status_code == 401
+
+        empty = client.post("/api/auth/verify-pin", json={"pin": ""})
+        assert empty.status_code == 401
+
+        # UI contains PIN modal and Camera/Doorbell modal
+        html = client.get("/").text
+        assert "pin-modal-backdrop" in html
+        assert "camera-modal-backdrop" in html
+        assert "camera-doorbell-banner" in html
+
+    custom_settings = AppSettings(
+        data_dir=tmp_path / "custom",
+        devices_file=tmp_path / "custom" / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+        admin_pin="4711",
+    )
+    app_custom = create_app(custom_settings)
+    with TestClient(app_custom) as client:
+        assert client.post("/api/auth/verify-pin", json={"pin": "0601"}).status_code == 401
+        assert client.post("/api/auth/verify-pin", json={"pin": "4711"}).status_code == 200
+
+
+def test_supervisor_ws_url_derivation() -> None:
+    from app.ha_client import supervisor_ws_urls
+
+    assert supervisor_ws_urls("http://supervisor/core/api") == [
+        "ws://supervisor/core/websocket",
+        "ws://127.0.0.1:8123/api/websocket",
+    ]
+    assert supervisor_ws_urls("https://gmeini-ha.duckdns.org/api") == [
+        "wss://gmeini-ha.duckdns.org/api/websocket"
+    ]
+    assert supervisor_ws_urls("http://127.0.0.1:8123/api") == [
+        "ws://127.0.0.1:8123/api/websocket"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ha_camera_discovery_and_snapshot_proxy(tmp_path: Path) -> None:
+    import httpx
+
+    fake_png = b"\x89PNG\r\n\x1a\nFAKE_SNAPSHOT_BYTES"
+
+    async def handle_template(_request: web.Request) -> web.Response:
+        return web.json_response(
+            [
+                {
+                    "entity_id": "camera.haustur_hausture",
+                    "friendly_name": "Haustüre",
+                    "state": "streaming",
+                    "area": "Haustür",
+                    "brand": "Google Nest",
+                    "model_name": "Doorbell",
+                    "supported_features": 2,
+                },
+                {
+                    "entity_id": "camera.garage_garage_camera",
+                    "friendly_name": "Garage Camera",
+                    "state": "streaming",
+                    "area": "Garage",
+                    "brand": "Google Nest",
+                    "model_name": "Cam",
+                    "supported_features": 2,
+                },
+            ]
+        )
+
+    async def handle_snapshot(request: web.Request) -> web.Response:
+        assert request.headers.get("Authorization") == "Bearer test-ha-token"
+        return web.Response(body=fake_png, content_type="image/png")
+
+    mock_ha = web.Application()
+    mock_ha.router.add_post("/api/template", handle_template)
+    mock_ha.router.add_get(
+        "/api/camera_proxy/camera.haustur_hausture", handle_snapshot
+    )
+
+    runner = web.AppRunner(mock_ha)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    try:
+        settings = AppSettings(
+            data_dir=tmp_path,
+            devices_file=tmp_path / "devices.json",
+            subnet="192.168.178.0/24",
+            scan_timeout=0.5,
+            gen1_poll_interval=60,
+            fronius_poll_interval=60,
+            supervisor_token="test-ha-token",
+            supervisor_api_base=f"http://127.0.0.1:{port}/api",
+            arp_table_path=tmp_path / "arp",
+        )
+        app = create_app(settings)
+        app.state.runtime.store.load_sync()
+
+        async with aiohttp.ClientSession() as session:
+            cams = await app.state.runtime.ha_client.fetch_cameras(session)
+        assert len(cams) == 2
+        assert cams[0].id == "camera.haustur_hausture"
+        assert cams[0].type == "ha_camera"
+        assert cams[0].room == "Haustür"
+        assert cams[0].vendor == "Google Nest"
+        assert cams[1].id == "camera.garage_garage_camera"
+        assert cams[1].room == "Garage"
+
+        await app.state.runtime.store.merge_scan_results(cams)
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            snap = await client.get("/api/cameras/camera.haustur_hausture/snapshot")
+            assert snap.status_code == 200
+            assert snap.content == fake_png
+            assert "image/png" in snap.headers.get("content-type", "")
+
+            missing = await client.get("/api/cameras/camera.unknown/snapshot")
+            assert missing.status_code == 404
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_doorbell_event_detection_debounce_and_ws_broadcast(tmp_path: Path) -> None:
+    from app.ha_ws import HAEventMonitor, is_doorbell_event
+
+    # 1. Event parser tests
+    matched, label = is_doorbell_event(
+        "state_changed",
+        {
+            "entity_id": "event.haustur_hausture_klingeln",
+            "old_state": {"state": "2026-12-10T10:00:00+00:00"},
+            "new_state": {
+                "state": "2026-12-11T17:50:00+00:00",
+                "attributes": {
+                    "device_class": "doorbell",
+                    "friendly_name": "Haustüre Klingeln",
+                    "event_type": "ring",
+                },
+            },
+        },
+    )
+    assert matched is True
+    assert "Haustüre" in label
+
+    # Ignore motion events
+    motion_matched, _ = is_doorbell_event(
+        "state_changed",
+        {
+            "entity_id": "event.haustur_hausture_bewegung",
+            "old_state": {"state": "2026-12-10T10:00:00+00:00"},
+            "new_state": {
+                "state": "2026-12-11T17:50:00+00:00",
+                "attributes": {"device_class": "motion", "event_type": "camera_motion"},
+            },
+        },
+    )
+    assert motion_matched is False
+
+    # Ignore initial state sync without old_state
+    init_matched, _ = is_doorbell_event(
+        "state_changed",
+        {
+            "entity_id": "event.haustur_hausture_klingeln",
+            "old_state": None,
+            "new_state": {
+                "state": "2026-12-11T17:50:00+00:00",
+                "attributes": {"device_class": "doorbell", "event_type": "ring"},
+            },
+        },
+    )
+    assert init_matched is False
+
+    # Match nest_event doorbell_chime
+    nest_matched, _ = is_doorbell_event("nest_event", {"type": "doorbell_chime"})
+    assert nest_matched is True
+
+    # 2. Debounce & broadcast test via HAEventMonitor + /api/doorbell/test
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+    await app.state.runtime.store.merge_scan_results(
+        [
+            Device(
+                id="camera.haustur_hausture",
+                type="ha_camera",
+                name="Haustüre",
+                room="Haustür",
+                vendor="Google Nest",
+                model="Doorbell",
+                ha_entity_id="camera.haustur_hausture",
+                ws_supported=True,
+                visible=True,
+            ),
+            Device(
+                id="c8:2e:18:99:88:77",
+                ip="192.168.178.88",
+                mac="c8:2e:18:99:88:77",
+                type="shelly_gen2",
+                name="Haustüre Türöffner",
+                room="Haustür",
+                visible=True,
+                ws_supported=True,
+            ),
+        ]
+    )
+
+    broadcasted: list[dict] = []
+
+    class _FakeBridge:
+        async def broadcast(self, msg: dict) -> None:
+            broadcasted.append(msg)
+
+    monitor = HAEventMonitor(
+        token="dummy",
+        api_base="http://supervisor/core/api",
+        store=app.state.runtime.store,
+        ws_bridge=_FakeBridge(),  # type: ignore[arg-type]
+        debounce_seconds=4.0,
+    )
+
+    first = await monitor.handle_event("nest_event", {"type": "doorbell_chime"})
+    second = await monitor.handle_event(
+        "state_changed",
+        {
+            "entity_id": "event.haustur_hausture_klingeln",
+            "old_state": {"state": "2026-12-10T10:00:00+00:00"},
+            "new_state": {
+                "state": "2026-12-11T17:50:00+00:00",
+                "attributes": {"device_class": "doorbell", "event_type": "ring"},
+            },
+        },
+    )
+    assert first is True
+    assert second is False  # Debounced!
+    assert len(broadcasted) == 1
+    ev = broadcasted[0]
+    assert ev["type"] == "doorbell_ring"
+    assert ev["silent"] is True
+    assert ev["camera_id"] == "camera.haustur_hausture"
+    assert ev["door_opener_id"] == "c8:2e:18:99:88:77"
+
+    # 3. End-to-end /api/doorbell/test -> WebSocket /ws client
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            init_msg = json.loads(ws.receive_text())
+            assert init_msg["type"] == "init"
+            test_resp = client.post("/api/doorbell/test", json={})
+            assert test_resp.status_code == 200
+            ws_ring = json.loads(ws.receive_text())
+            assert ws_ring["type"] == "doorbell_ring"
+            assert ws_ring["silent"] is True
+            assert ws_ring["camera_id"] == "camera.haustur_hausture"
+            assert ws_ring["door_opener_id"] == "c8:2e:18:99:88:77"
+
+
+
 
 
 

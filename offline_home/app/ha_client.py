@@ -10,9 +10,62 @@ from dataclasses import dataclass, field
 
 import aiohttp
 
+from .room_inference import infer_room_from_name
+from .storage import Device
 from .vendors import normalize_mac
 
 logger = logging.getLogger(__name__)
+
+
+def supervisor_ws_urls(api_base: str) -> list[str]:
+    """Derive ordered Home Assistant WebSocket URLs from an HTTP API base URL."""
+    base = api_base.rstrip("/")
+    urls: list[str] = []
+
+    if base == "http://supervisor/core/api":
+        urls.append("ws://supervisor/core/websocket")
+        urls.append("ws://127.0.0.1:8123/api/websocket")
+        return urls
+
+    if base.startswith("https://"):
+        ws_base = "wss://" + base[len("https://") :]
+    elif base.startswith("http://"):
+        ws_base = "ws://" + base[len("http://") :]
+    else:
+        ws_base = base
+
+    if ws_base.endswith("/core/api"):
+        urls.append(ws_base[: -len("/api")] + "/websocket")
+    elif ws_base.endswith("/api"):
+        urls.append(ws_base + "/websocket")
+    else:
+        urls.append(ws_base + "/api/websocket")
+
+    if "supervisor" in base and "ws://127.0.0.1:8123/api/websocket" not in urls:
+        urls.append("ws://127.0.0.1:8123/api/websocket")
+    return urls
+
+
+_HA_CAMERAS_TEMPLATE = """{%- set ns = namespace(items=[]) -%}
+{%- for st in states.camera -%}
+  {%- set did = device_id(st.entity_id) -%}
+  {%- set dev_area_id = device_attr(did, 'area_id') if did else '' -%}
+  {%- set area = (area_name(dev_area_id) if dev_area_id else '') or (area_name(did) if did else '') or area_name(st.entity_id) or '' -%}
+  {%- set ns.items = ns.items + [{
+    "entity_id": st.entity_id,
+    "friendly_name": st.attributes.get("friendly_name", st.name),
+    "state": st.state,
+    "area": area or "",
+    "name_by_user": (device_attr(did, "name_by_user") or "") if did else "",
+    "device_name": (device_attr(did, "name") or "") if did else "",
+    "manufacturer": (device_attr(did, "manufacturer") or "") if did else "",
+    "model": (device_attr(did, "model") or "") if did else "",
+    "brand": st.attributes.get("brand") or "",
+    "model_name": st.attributes.get("model_name") or "",
+    "supported_features": st.attributes.get("supported_features", 0)
+  }] -%}
+{%- endfor -%}
+{{ ns.items | to_json }}"""
 
 # Comprehensive Jinja2 template evaluated via POST /core/api/template.
 # Extracts device MACs (device_attr connections & identifiers + entity attributes),
@@ -420,3 +473,145 @@ class HomeAssistantClient:
             except json.JSONDecodeError:
                 pass
         return on
+
+    async def fetch_cameras(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        timeout: float = 5.0,
+    ) -> list[Device]:
+        """Discover all Home Assistant camera.* entities (e.g. Google Nest Doorbell & Cam)."""
+        if not self.token:
+            return []
+
+        raw_items: list[dict] = []
+        template_res = await self._request(
+            session,
+            "POST",
+            "/template",
+            json_body={"template": _HA_CAMERAS_TEMPLATE},
+            timeout=timeout,
+        )
+        if template_res and template_res[0] == 200:
+            try:
+                parsed = json.loads(template_res[1])
+                if isinstance(parsed, list):
+                    raw_items = [item for item in parsed if isinstance(item, dict)]
+            except json.JSONDecodeError as exc:
+                logger.warning("Ungültiges JSON von HA Kamera-Template: %s", exc)
+
+        # Fallback to /states if template returned nothing
+        if not raw_items:
+            states_res = await self._request(session, "GET", "/states", timeout=timeout)
+            if states_res and states_res[0] == 200:
+                try:
+                    states_list = json.loads(states_res[1])
+                    if isinstance(states_list, list):
+                        for st in states_list:
+                            eid = str(st.get("entity_id") or "")
+                            if not eid.startswith("camera."):
+                                continue
+                            attrs = st.get("attributes") or {}
+                            raw_items.append(
+                                {
+                                    "entity_id": eid,
+                                    "friendly_name": attrs.get("friendly_name", eid),
+                                    "state": st.get("state", "unknown"),
+                                    "area": "",
+                                    "name_by_user": "",
+                                    "device_name": "",
+                                    "manufacturer": "",
+                                    "model": "",
+                                    "brand": attrs.get("brand") or "",
+                                    "model_name": attrs.get("model_name") or "",
+                                    "supported_features": attrs.get(
+                                        "supported_features", 0
+                                    ),
+                                }
+                            )
+                except json.JSONDecodeError as exc:
+                    logger.warning("Ungültiges JSON von HA /states (Kameras): %s", exc)
+
+        cameras: list[Device] = []
+        for item in raw_items:
+            entity_id = str(item.get("entity_id") or "").strip()
+            if not entity_id.startswith("camera."):
+                continue
+
+            name = (
+                str(item.get("name_by_user") or "").strip()
+                or str(item.get("friendly_name") or "").strip()
+                or str(item.get("device_name") or "").strip()
+                or entity_id.split(".", 1)[1].replace("_", " ").title()
+            )
+            vendor = (
+                str(item.get("brand") or "").strip()
+                or str(item.get("manufacturer") or "").strip()
+                or "Home Assistant"
+            )
+            model = (
+                str(item.get("model_name") or "").strip()
+                or str(item.get("model") or "").strip()
+                or "Kamera"
+            )
+            room = str(item.get("area") or "").strip() or infer_room_from_name(
+                name, vendor=vendor, device_type="ha_camera"
+            )
+            state_str = str(item.get("state") or "").lower()
+            online = state_str not in ("unavailable", "unknown")
+
+            cameras.append(
+                Device(
+                    id=entity_id,
+                    ip="",
+                    mac=None,
+                    vendor=vendor,
+                    type="ha_camera",
+                    name=name,
+                    room=room,
+                    visible=True,
+                    web_url=None,
+                    ws_supported=True,
+                    is_new=True,
+                    model=model,
+                    ha_entity_id=entity_id,
+                    online=online,
+                )
+            )
+
+        if cameras:
+            logger.info("HA-Kameras erkannt: %d (%s)", len(cameras), ", ".join(c.id for c in cameras))
+        return cameras
+
+    async def fetch_camera_snapshot(
+        self,
+        session: aiohttp.ClientSession,
+        entity_id: str,
+        *,
+        timeout: float = 6.0,
+    ) -> tuple[bytes, str] | None:
+        """Fetch raw camera snapshot image bytes via Home Assistant camera_proxy."""
+        if not self.token or not entity_id.startswith("camera."):
+            return None
+
+        bases = [self.api_base]
+        if self.api_base != self._fallback_base:
+            bases.append(self._fallback_base)
+
+        headers = {"Authorization": f"Bearer {self.token}"}
+        for base in bases:
+            url = f"{base}/camera_proxy/{entity_id}"
+            try:
+                async with session.get(
+                    url,
+                    headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=timeout),
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.read()
+                        content_type = resp.headers.get("Content-Type", "image/jpeg")
+                        return data, content_type
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Kamera-Snapshot %s fehlgeschlagen: %s", url, exc)
+        return None
+

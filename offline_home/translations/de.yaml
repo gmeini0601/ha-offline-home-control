@@ -8,6 +8,9 @@ configuration:
   gen1_poll_interval:
     name: "Shelly Gen1 Abfrageintervall (Sekunden)"
     description: "Wie oft der Status von Shelly Gen1 Geräten lokal abgefragt wird (1–60 Sekunden)."
+  admin_pin:
+    name: "Admin-PIN für Bearbeitungsansicht"
+    description: "PIN zum Umschalten aus der Familien-Ansicht in die Bearbeitungsansicht (Standard: 0601)."
   shelly_cloud_server:
     name: "Shelly Cloud Server (optional)"
     description: "Server-URL aus der Shelly Smart Control App (z. B. https://shelly-42-eu.shelly.cloud) für den einmaligen Raum-Import."

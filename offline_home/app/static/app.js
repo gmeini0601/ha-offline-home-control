@@ -3,7 +3,7 @@
 (() => {
   "use strict";
 
-  const FAMILY_STORAGE_KEY = "ohc_family_mode";
+  const ADMIN_UNLOCKED_SESSION_KEY = "ohc_admin_unlocked";
   const FAMILY_LOCK_STORAGE_KEY = "ohc_family_locked";
   const PIN_FAVORITES_STORAGE_KEY = "ohc_pin_favorites";
   const VOICE_TTS_STORAGE_KEY = "ohc_voice_tts";
@@ -18,7 +18,7 @@
     scanning: false,
     resyncing: false,
     cloudImporting: false,
-    familyMode: false,
+    familyMode: true,
     familyLocked: false,
     pinFavorites: true,
     voiceTts: false,
@@ -31,6 +31,11 @@
     pendingConfirmAction: null,
     pendingVoiceText: "",
     lastUndoActions: [],
+    pinBuffer: "",
+    pinBusy: false,
+    activeCameraId: null,
+    activeCameraDoorOpenerId: null,
+    activeCameraDoorOpenerName: null,
   };
 
   let ws = null;
@@ -38,11 +43,18 @@
   let wsPingTimer = null;
   let speechRecognition = null;
   let isListening = false;
+  let cameraWs = null;
+  let cameraPc = null;
+  let cameraFallbackTimer = null;
+  let cameraSnapshotTimer = null;
+  let cameraStreamSeq = 0;
 
   // DOM References
   const elConnectionDot = document.getElementById("connection-dot");
   const elConnectionLabel = document.getElementById("connection-label");
   const elFamilyModeBtn = document.getElementById("family-mode-btn");
+  const elFamilyToggleIcon = document.getElementById("family-toggle-icon");
+  const elFamilyToggleLabel = document.getElementById("family-toggle-label");
   const elScanBtn = document.getElementById("scan-btn");
   const elScanBtnLabel = document.getElementById("scan-btn-label");
   const elScanNewBadge = document.getElementById("scan-new-badge");
@@ -58,6 +70,7 @@
   const elResyncNamesLabel = document.getElementById("resync-names-label");
   const elShellyCloudBtn = document.getElementById("shelly-cloud-btn");
   const elShellyCloudLabel = document.getElementById("shelly-cloud-label");
+  const elDoorbellTestBtn = document.getElementById("doorbell-test-btn");
   const elMarkSeenBtn = document.getElementById("mark-seen-btn");
   const elDeviceGrid = document.getElementById("device-grid");
   const elEmptyState = document.getElementById("empty-state");
@@ -92,6 +105,30 @@
   const elConfirmCancelBtn = document.getElementById("confirm-cancel-btn");
   const elConfirmOkBtn = document.getElementById("confirm-ok-btn");
 
+  // PIN Modal Refs
+  const elPinBackdrop = document.getElementById("pin-modal-backdrop");
+  const elPinSheet = document.getElementById("pin-sheet");
+  const elPinCloseBtn = document.getElementById("pin-close-btn");
+  const elPinDots = document.getElementById("pin-dots");
+  const elPinError = document.getElementById("pin-error");
+  const elPinKeypad = document.getElementById("pin-keypad");
+
+  // Camera & Silent Doorbell Modal Refs
+  const elCameraBackdrop = document.getElementById("camera-modal-backdrop");
+  const elCameraDoorbellBanner = document.getElementById("camera-doorbell-banner");
+  const elCameraDoorbellTitle = document.getElementById("camera-doorbell-title");
+  const elCameraTitle = document.getElementById("camera-modal-title");
+  const elCameraSubtitle = document.getElementById("camera-modal-subtitle");
+  const elCameraCloseBtn = document.getElementById("camera-close-btn");
+  const elCameraVideo = document.getElementById("camera-video");
+  const elCameraSnapshot = document.getElementById("camera-snapshot");
+  const elCameraLoading = document.getElementById("camera-loading");
+  const elCameraLoadingText = document.getElementById("camera-loading-text");
+  const elCameraStatusPill = document.getElementById("camera-status-pill");
+  const elCameraMuteBtn = document.getElementById("camera-mute-btn");
+  const elCameraReloadBtn = document.getElementById("camera-reload-btn");
+  const elCameraOpenDoorBtn = document.getElementById("camera-open-door-btn");
+
   // Voice Assistant Refs
   const elVoiceFab = document.getElementById("voice-fab");
   const elVoiceBackdrop = document.getElementById("voice-modal-backdrop");
@@ -119,6 +156,7 @@
     fronius: "Fronius Wechselrichter",
     http_web: "Lokale Weboberfläche",
     ha_entity: "Home Assistant Entität",
+    ha_camera: "Home Assistant Kamera (Live WebRTC)",
   };
 
   function isSwitchable(device) {
@@ -127,6 +165,10 @@
       device.type === "shelly_gen2" ||
       device.type === "ha_entity"
     );
+  }
+
+  function isCamera(device) {
+    return device.type === "ha_camera";
   }
 
   function hapticTap() {
@@ -171,6 +213,15 @@
     return resolved.toString();
   }
 
+  function buildCameraWsUrl(deviceId) {
+    const resolved = new URL(
+      `./ws/camera/${encodeURIComponent(deviceId)}`,
+      window.location.href
+    );
+    resolved.protocol = resolved.protocol === "https:" ? "wss:" : "ws:";
+    return resolved.toString();
+  }
+
   function showToast(message, variant = "info") {
     const toast = document.createElement("div");
     toast.className = `toast ${variant}`;
@@ -186,6 +237,27 @@
   function getDeviceIconSvg(device) {
     const vendor = (device.vendor || "").toLowerCase();
     const name = (device.name || "").toLowerCase();
+    const model = (device.model || "").toLowerCase();
+
+    if (isCamera(device)) {
+      if (
+        name.includes("haustür") ||
+        name.includes("haustur") ||
+        name.includes("klingel") ||
+        model.includes("doorbell")
+      ) {
+        return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="6" y="2" width="12" height="20" rx="4"/>
+          <circle cx="12" cy="9" r="3"/>
+          <circle cx="12" cy="17" r="1.5" fill="currentColor"/>
+        </svg>`;
+      }
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14.5 7H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h9.5a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2Z"/>
+        <path d="m16.5 10.5 4.5-2.5v8l-4.5-2.5"/>
+        <circle cx="8" cy="12" r="1.5" fill="currentColor"/>
+      </svg>`;
+    }
 
     if (device.type === "fronius") {
       return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -350,34 +422,12 @@
     const paramVal = params.get("family");
     const lockVal = params.get("lock");
 
-    if (paramVal === "1" || paramVal === "true") {
-      state.familyMode = true;
-      try {
-        window.localStorage.setItem(FAMILY_STORAGE_KEY, "1");
-      } catch (_err) {
-        // Ignore
-      }
-    } else if (paramVal === "0" || paramVal === "false") {
-      state.familyMode = false;
-      try {
-        window.localStorage.setItem(FAMILY_STORAGE_KEY, "0");
-      } catch (_err) {
-        // Ignore
-      }
-    } else {
-      try {
-        state.familyMode = window.localStorage.getItem(FAMILY_STORAGE_KEY) === "1";
-      } catch (_err) {
-        state.familyMode = false;
-      }
-    }
-
+    // Lock flag (?family=1&lock=1) permanently hides the Edit/PIN button on kiosk/family devices
     if (lockVal === "1" || lockVal === "true") {
-      state.familyMode = true;
       state.familyLocked = true;
       try {
-        window.localStorage.setItem(FAMILY_STORAGE_KEY, "1");
         window.localStorage.setItem(FAMILY_LOCK_STORAGE_KEY, "1");
+        window.sessionStorage.removeItem(ADMIN_UNLOCKED_SESSION_KEY);
       } catch (_err) {
         // Ignore
       }
@@ -390,11 +440,29 @@
       }
     } else {
       try {
-        state.familyLocked =
-          state.familyMode && window.localStorage.getItem(FAMILY_LOCK_STORAGE_KEY) === "1";
+        state.familyLocked = window.localStorage.getItem(FAMILY_LOCK_STORAGE_KEY) === "1";
       } catch (_err) {
         state.familyLocked = false;
       }
+    }
+
+    // Default: ALWAYS start in Family Mode unless unlocked in the current browser session
+    let sessionUnlocked = false;
+    try {
+      sessionUnlocked = window.sessionStorage.getItem(ADMIN_UNLOCKED_SESSION_KEY) === "1";
+    } catch (_err) {
+      sessionUnlocked = false;
+    }
+
+    if (paramVal === "1" || paramVal === "true" || state.familyLocked) {
+      state.familyMode = true;
+      try {
+        window.sessionStorage.removeItem(ADMIN_UNLOCKED_SESSION_KEY);
+      } catch (_err) {
+        // Ignore
+      }
+    } else {
+      state.familyMode = !sessionUnlocked;
     }
 
     applyFamilyModeUi();
@@ -404,8 +472,27 @@
     document.body.classList.toggle("family-mode", state.familyMode);
     document.body.classList.toggle("family-locked", state.familyMode && state.familyLocked);
     if (elFamilyModeBtn) {
-      elFamilyModeBtn.classList.toggle("active", state.familyMode);
-      elFamilyModeBtn.setAttribute("aria-pressed", String(state.familyMode));
+      const unlocked = !state.familyMode;
+      elFamilyModeBtn.classList.toggle("unlocked", unlocked);
+      elFamilyModeBtn.classList.toggle("active", false);
+      elFamilyModeBtn.setAttribute("aria-pressed", String(unlocked));
+      elFamilyModeBtn.title = unlocked
+        ? "Zurück zur Familien-Ansicht (Bearbeitung sperren)"
+        : "Bearbeitungsansicht per PIN entsperren";
+    }
+    if (elFamilyToggleLabel) {
+      elFamilyToggleLabel.textContent = state.familyMode ? "Bearbeiten" : "Sperren";
+    }
+    if (elFamilyToggleIcon) {
+      elFamilyToggleIcon.innerHTML = state.familyMode
+        ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>`
+        : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+            <path d="M7 11V7a5 5 0 0 1 9.9-1"/>
+          </svg>`;
     }
     if (state.familyMode) {
       if (state.activeFilter === "new" || state.activeFilter === "hidden") {
@@ -417,24 +504,135 @@
     }
   }
 
-  function toggleFamilyMode() {
-    if (state.familyLocked) return;
-    state.familyMode = !state.familyMode;
+  function lockToFamilyMode() {
+    state.familyMode = true;
     try {
-      window.localStorage.setItem(FAMILY_STORAGE_KEY, state.familyMode ? "1" : "0");
+      window.sessionStorage.removeItem(ADMIN_UNLOCKED_SESSION_KEY);
     } catch (_err) {
       // Ignore
     }
-    if (state.familyMode) {
-      state.userPickedFilter = false;
-      applyDefaultFamilyTabIfNeeded();
-    }
+    state.userPickedFilter = false;
+    applyDefaultFamilyTabIfNeeded();
     applyFamilyModeUi();
     renderDevices();
-    showToast(
-      state.familyMode ? "Familien-Ansicht aktiviert" : "Verwaltungs-Ansicht aktiviert",
-      "info"
-    );
+    showToast("Familien-Ansicht aktiv (gesperrt)", "info");
+  }
+
+  function unlockAdminMode() {
+    state.familyMode = false;
+    try {
+      window.sessionStorage.setItem(ADMIN_UNLOCKED_SESSION_KEY, "1");
+    } catch (_err) {
+      // Ignore
+    }
+    closePinModal();
+    applyFamilyModeUi();
+    renderDevices();
+    showToast("Bearbeitungsansicht entsperrt", "success");
+  }
+
+  function toggleFamilyMode() {
+    if (state.familyLocked) return;
+    if (state.familyMode) {
+      openPinModal();
+    } else {
+      lockToFamilyMode();
+    }
+  }
+
+  // PIN Unlock Modal Logic
+  function renderPinDots() {
+    if (!elPinDots) return;
+    const count = Math.max(4, Math.min(8, state.pinBuffer.length));
+    let html = "";
+    for (let i = 0; i < count; i += 1) {
+      const filled = i < state.pinBuffer.length;
+      html += `<span class="pin-dot ${filled ? "filled" : ""}"></span>`;
+    }
+    elPinDots.innerHTML = html;
+  }
+
+  function setPinError(message) {
+    if (!elPinError) return;
+    if (!message) {
+      elPinError.textContent = "";
+      elPinError.classList.add("hidden");
+      return;
+    }
+    elPinError.textContent = message;
+    elPinError.classList.remove("hidden");
+  }
+
+  function openPinModal() {
+    state.pinBuffer = "";
+    state.pinBusy = false;
+    setPinError("");
+    renderPinDots();
+    elPinBackdrop.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+  }
+
+  function closePinModal() {
+    state.pinBuffer = "";
+    state.pinBusy = false;
+    setPinError("");
+    elPinBackdrop.classList.add("hidden");
+    if (elCameraBackdrop.classList.contains("hidden")) {
+      document.body.style.overflow = "";
+    }
+  }
+
+  async function verifyPinInput({ silent = false } = {}) {
+    if (state.pinBusy || !state.pinBuffer) return;
+    state.pinBusy = true;
+    const candidate = state.pinBuffer;
+    try {
+      const resp = await fetch("./api/auth/verify-pin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: candidate }),
+      });
+      if (resp.ok) {
+        hapticTap();
+        unlockAdminMode();
+        return;
+      }
+      if (!silent) {
+        const data = await resp.json().catch(() => ({}));
+        setPinError(data.detail || "Falsche PIN.");
+        state.pinBuffer = "";
+        renderPinDots();
+        if (elPinSheet) {
+          elPinSheet.classList.remove("pin-shake");
+          void elPinSheet.offsetWidth;
+          elPinSheet.classList.add("pin-shake");
+        }
+      }
+    } catch (_err) {
+      if (!silent) {
+        setPinError("PIN-Prüfung fehlgeschlagen — Server nicht erreichbar.");
+      }
+    } finally {
+      state.pinBusy = false;
+    }
+  }
+
+  function handlePinDigit(digit) {
+    if (state.pinBusy || state.pinBuffer.length >= 8) return;
+    setPinError("");
+    state.pinBuffer += digit;
+    renderPinDots();
+    // Auto-unlock smoothly on 4 digits (default PIN length), without erroring if user has a longer PIN
+    if (state.pinBuffer.length === 4) {
+      verifyPinInput({ silent: true });
+    }
+  }
+
+  function handlePinBackspace() {
+    if (state.pinBusy || !state.pinBuffer.length) return;
+    setPinError("");
+    state.pinBuffer = state.pinBuffer.slice(0, -1);
+    renderPinDots();
   }
 
   function togglePinFavorites() {
@@ -654,6 +852,10 @@
     if (elShellyCloudBtn) {
       elShellyCloudBtn.classList.toggle("hidden", state.familyMode || !hasAnyDevices);
     }
+    if (elDoorbellTestBtn) {
+      const hasCameras = state.devices.some(isCamera);
+      elDoorbellTestBtn.classList.toggle("hidden", state.familyMode || !hasCameras);
+    }
     updateResyncUi();
     elMarkSeenBtn.classList.toggle("hidden", !showMarkSeen);
     elContextBar.classList.remove("hidden");
@@ -714,6 +916,7 @@
     elDeviceGrid.innerHTML = filtered
       .map((device) => {
         const switchable = isSwitchable(device);
+        const camera = isCamera(device);
         const isOnline = device.online !== false;
         const isOn = switchable && isOnline && device.is_on === true;
         const isBusy = state.busyIds.has(device.id);
@@ -722,7 +925,8 @@
 
         const tileClasses = ["device-tile"];
         if (isOn) tileClasses.push("is-on");
-        if (device.type === "fronius") tileClasses.push("type-fronius");
+        if (camera) tileClasses.push("type-camera");
+        else if (device.type === "fronius") tileClasses.push("type-fronius");
         else if (!switchable) tileClasses.push("type-web");
         if (!isOnline) tileClasses.push("is-offline");
         if (isBusy) tileClasses.push("is-busy");
@@ -735,7 +939,9 @@
           "Lokal";
 
         let stateLabel = "";
-        if (switchable) {
+        if (camera) {
+          stateLabel = isOnline ? "Live-Ansicht" : "Offline";
+        } else if (switchable) {
           if (!isOnline) {
             stateLabel = "Offline";
           } else if (device.is_on === true) {
@@ -752,11 +958,13 @@
         }
 
         const safetyBadge =
-          switchable && safetyMode === "readonly"
-            ? `<span class="safety-pill readonly" title="Nur Messen (Schaltschutz)">🔒 Messen</span>`
-            : switchable && safetyMode === "confirm"
-              ? `<span class="safety-pill confirm" title="Schalten mit Bestätigung">🛡️</span>`
-              : "";
+          camera && isOnline
+            ? `<span class="camera-live-badge"><span class="camera-live-dot" aria-hidden="true"></span>LIVE</span>`
+            : switchable && safetyMode === "readonly"
+              ? `<span class="safety-pill readonly" title="Nur Messen (Schaltschutz)">🔒 Messen</span>`
+              : switchable && safetyMode === "confirm"
+                ? `<span class="safety-pill confirm" title="Schalten mit Bestätigung">🛡️</span>`
+                : "";
 
         const powerText = formatPower(device.power_w);
         const showPower =
@@ -907,7 +1115,9 @@
   function closeConfirmModal() {
     state.pendingConfirmAction = null;
     elConfirmBackdrop.classList.add("hidden");
-    document.body.style.overflow = "";
+    if (!elCameraBackdrop || elCameraBackdrop.classList.contains("hidden")) {
+      document.body.style.overflow = "";
+    }
   }
 
   function requestToggleDevice(device) {
@@ -1409,15 +1619,22 @@
 
     renderRoomSuggestions((device.room || "").trim());
 
-    const metaItems = [
-      { label: "IP-Adresse", value: device.ip || "—" },
-      { label: "MAC-Adresse", value: device.mac ? device.mac.toUpperCase() : "—" },
-      { label: "Hersteller", value: device.vendor || "Unbekannt" },
-      {
-        label: "Modell / Firmware",
-        value: [device.model, device.firmware].filter(Boolean).join(" · ") || "—",
-      },
-    ];
+    const metaItems = isCamera(device)
+      ? [
+          { label: "HA-Entität", value: device.ha_entity_id || device.id },
+          { label: "Stream", value: "WebRTC + Snapshot" },
+          { label: "Hersteller", value: device.vendor || "Home Assistant" },
+          { label: "Modell", value: device.model || "Kamera" },
+        ]
+      : [
+          { label: "IP-Adresse", value: device.ip || "—" },
+          { label: "MAC-Adresse", value: device.mac ? device.mac.toUpperCase() : "—" },
+          { label: "Hersteller", value: device.vendor || "Unbekannt" },
+          {
+            label: "Modell / Firmware",
+            value: [device.model, device.firmware].filter(Boolean).join(" · ") || "—",
+          },
+        ];
 
     let metaHtml = metaItems
       .map(
@@ -1528,6 +1745,400 @@
     }
   }
 
+  // Live Camera WebRTC & Silent Doorbell Pop-up Logic
+  function setCameraStatus(label, variant = "") {
+    if (!elCameraStatusPill) return;
+    elCameraStatusPill.textContent = label;
+    elCameraStatusPill.classList.remove("live", "error");
+    if (variant) {
+      elCameraStatusPill.classList.add(variant);
+    }
+  }
+
+  function updateCameraMuteUi() {
+    if (!elCameraMuteBtn || !elCameraVideo) return;
+    const muted = Boolean(elCameraVideo.muted);
+    elCameraMuteBtn.textContent = muted ? "🔇 Ton aus" : "🔊 Ton an";
+    elCameraMuteBtn.setAttribute("aria-pressed", String(muted));
+  }
+
+  function findLocalDoorOpenerForCamera(device) {
+    if (!device) return null;
+    const hay = `${device.id} ${device.name || ""} ${device.room || ""} ${device.model || ""}`.toLowerCase();
+    const isDoorbellCam =
+      hay.includes("haustür") ||
+      hay.includes("haustur") ||
+      hay.includes("klingel") ||
+      hay.includes("doorbell");
+    if (!isDoorbellCam) return null;
+
+    return (
+      state.devices.find((d) => {
+        if (!d.visible || !isSwitchable(d) || d.safety_mode === "readonly") return false;
+        const dh = `${d.id} ${d.name || ""} ${d.room || ""} ${d.ha_entity_id || ""}`.toLowerCase();
+        return (
+          dh.includes("haustür") ||
+          dh.includes("haustur") ||
+          dh.includes("haustuer") ||
+          dh.includes("türöffner") ||
+          dh.includes("tueroeffner")
+        );
+      }) || null
+    );
+  }
+
+  function stopCameraStream() {
+    cameraStreamSeq += 1;
+    if (cameraFallbackTimer) {
+      clearTimeout(cameraFallbackTimer);
+      cameraFallbackTimer = null;
+    }
+    if (cameraSnapshotTimer) {
+      clearInterval(cameraSnapshotTimer);
+      cameraSnapshotTimer = null;
+    }
+    if (cameraWs) {
+      try {
+        cameraWs.close();
+      } catch (_err) {
+        // Ignore
+      }
+      cameraWs = null;
+    }
+    if (cameraPc) {
+      try {
+        cameraPc.ontrack = null;
+        cameraPc.onicecandidate = null;
+        cameraPc.onconnectionstatechange = null;
+        cameraPc.close();
+      } catch (_err) {
+        // Ignore
+      }
+      cameraPc = null;
+    }
+    if (elCameraVideo) {
+      try {
+        elCameraVideo.pause();
+        elCameraVideo.srcObject = null;
+      } catch (_err) {
+        // Ignore
+      }
+    }
+  }
+
+  function startCameraSnapshotFallback(deviceId, seq, reasonText) {
+    if (seq !== cameraStreamSeq) return;
+    if (cameraFallbackTimer) {
+      clearTimeout(cameraFallbackTimer);
+      cameraFallbackTimer = null;
+    }
+    if (cameraWs) {
+      try {
+        cameraWs.close();
+      } catch (_err) {
+        // Ignore
+      }
+      cameraWs = null;
+    }
+    if (cameraPc) {
+      try {
+        cameraPc.close();
+      } catch (_err) {
+        // Ignore
+      }
+      cameraPc = null;
+    }
+
+    elCameraVideo.classList.add("hidden");
+    elCameraSnapshot.classList.remove("hidden");
+    elCameraLoading.classList.add("hidden");
+    setCameraStatus(reasonText || "Standbild", "");
+
+    const refresh = () => {
+      if (seq !== cameraStreamSeq) return;
+      elCameraSnapshot.src = `./api/cameras/${encodeURIComponent(deviceId)}/snapshot?t=${Date.now()}`;
+    };
+    elCameraSnapshot.onerror = () => {
+      if (seq !== cameraStreamSeq) return;
+      setCameraStatus("Kein Bild verfügbar", "error");
+    };
+    refresh();
+    cameraSnapshotTimer = window.setInterval(refresh, 4000);
+  }
+
+  function startCameraWebRTC(deviceId) {
+    stopCameraStream();
+    const seq = cameraStreamSeq;
+
+    elCameraSnapshot.classList.add("hidden");
+    elCameraVideo.classList.remove("hidden");
+    elCameraVideo.muted = true;
+    updateCameraMuteUi();
+    elCameraLoading.classList.remove("hidden");
+    elCameraLoadingText.textContent = "Verbinde Live-Stream…";
+    setCameraStatus("Verbinde…", "");
+
+    if (typeof window.RTCPeerConnection !== "function") {
+      startCameraSnapshotFallback(deviceId, seq, "Standbild (kein WebRTC)");
+      return;
+    }
+
+    let gotVideoTrack = false;
+    let remoteDescriptionSet = false;
+    const queuedRemoteCandidates = [];
+    const mediaStream = new MediaStream();
+
+    cameraFallbackTimer = window.setTimeout(() => {
+      if (!gotVideoTrack && seq === cameraStreamSeq) {
+        startCameraSnapshotFallback(deviceId, seq, "Standbild (Fallback)");
+      }
+    }, 14000);
+
+    try {
+      cameraWs = new WebSocket(buildCameraWsUrl(deviceId));
+    } catch (_err) {
+      startCameraSnapshotFallback(deviceId, seq, "Standbild");
+      return;
+    }
+
+    cameraWs.addEventListener("message", async (event) => {
+      if (seq !== cameraStreamSeq) return;
+      let msg;
+      try {
+        msg = JSON.parse(event.data);
+      } catch (_err) {
+        return;
+      }
+
+      if (msg.type === "config") {
+        const cfg = msg.config || {};
+        const rtcConfig = cfg.configuration || {
+          iceServers: [{ urls: ["stun:stun.home-assistant.io:3478"] }],
+        };
+        try {
+          cameraPc = new RTCPeerConnection(rtcConfig);
+          // Required by Google Nest SDM WebRTC: audio + video recvonly + dataChannel before createOffer
+          cameraPc.addTransceiver("audio", { direction: "recvonly" });
+          cameraPc.addTransceiver("video", { direction: "recvonly" });
+          if (cfg.dataChannel) {
+            cameraPc.createDataChannel(cfg.dataChannel);
+          }
+
+          cameraPc.ontrack = (ev) => {
+            if (seq !== cameraStreamSeq) return;
+            if (ev.streams && ev.streams[0]) {
+              elCameraVideo.srcObject = ev.streams[0];
+            } else if (ev.track) {
+              mediaStream.addTrack(ev.track);
+              elCameraVideo.srcObject = mediaStream;
+            }
+            if (ev.track && ev.track.kind === "video") {
+              gotVideoTrack = true;
+              if (cameraFallbackTimer) {
+                clearTimeout(cameraFallbackTimer);
+                cameraFallbackTimer = null;
+              }
+              elCameraLoading.classList.add("hidden");
+              setCameraStatus("● LIVE", "live");
+            }
+            elCameraVideo.play().catch(() => {});
+          };
+
+          cameraPc.onicecandidate = (ev) => {
+            if (seq !== cameraStreamSeq || !ev.candidate || !cameraWs) return;
+            if (cameraWs.readyState === WebSocket.OPEN) {
+              cameraWs.send(
+                JSON.stringify({
+                  type: "candidate",
+                  candidate: ev.candidate.toJSON(),
+                })
+              );
+            }
+          };
+
+          cameraPc.onconnectionstatechange = () => {
+            if (!cameraPc || seq !== cameraStreamSeq) return;
+            if (cameraPc.connectionState === "connected") {
+              elCameraLoading.classList.add("hidden");
+              setCameraStatus("● LIVE", "live");
+            } else if (
+              cameraPc.connectionState === "failed" ||
+              cameraPc.connectionState === "disconnected"
+            ) {
+              if (!gotVideoTrack) {
+                startCameraSnapshotFallback(deviceId, seq, "Standbild (Fallback)");
+              } else {
+                setCameraStatus("Verbindung unterbrochen", "error");
+              }
+            }
+          };
+
+          const offer = await cameraPc.createOffer();
+          await cameraPc.setLocalDescription(offer);
+          if (cameraWs && cameraWs.readyState === WebSocket.OPEN) {
+            cameraWs.send(JSON.stringify({ type: "offer", sdp: offer.sdp }));
+          }
+        } catch (_err) {
+          startCameraSnapshotFallback(deviceId, seq, "Standbild");
+        }
+      } else if (msg.type === "answer" && msg.sdp && cameraPc) {
+        try {
+          await cameraPc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+          remoteDescriptionSet = true;
+          while (queuedRemoteCandidates.length > 0) {
+            const cand = queuedRemoteCandidates.shift();
+            await cameraPc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          }
+        } catch (_err) {
+          startCameraSnapshotFallback(deviceId, seq, "Standbild");
+        }
+      } else if (msg.type === "candidate" && msg.candidate && cameraPc) {
+        if (remoteDescriptionSet) {
+          cameraPc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
+        } else {
+          queuedRemoteCandidates.push(msg.candidate);
+        }
+      } else if (msg.type === "error") {
+        if (!gotVideoTrack) {
+          startCameraSnapshotFallback(deviceId, seq, "Standbild");
+        } else {
+          setCameraStatus(msg.message || "Stream-Fehler", "error");
+        }
+      }
+    });
+
+    cameraWs.addEventListener("error", () => {
+      if (!gotVideoTrack && seq === cameraStreamSeq) {
+        startCameraSnapshotFallback(deviceId, seq, "Standbild");
+      }
+    });
+  }
+
+  function openCameraModal(
+    device,
+    {
+      isDoorbell = false,
+      doorbellTitle = "",
+      doorOpenerId = null,
+      doorOpenerName = null,
+    } = {}
+  ) {
+    if (!device || !device.id) return;
+
+    state.activeCameraId = device.id;
+    let resolvedOpenerId = doorOpenerId;
+    let resolvedOpenerName = doorOpenerName;
+    if (!resolvedOpenerId) {
+      const localOpener = findLocalDoorOpenerForCamera(device);
+      if (localOpener) {
+        resolvedOpenerId = localOpener.id;
+        resolvedOpenerName = localOpener.name;
+      }
+    }
+    state.activeCameraDoorOpenerId = resolvedOpenerId || null;
+    state.activeCameraDoorOpenerName = resolvedOpenerName || "Haustüre";
+
+    elCameraTitle.textContent = device.name || "Kamera";
+    elCameraSubtitle.textContent =
+      [device.room, device.vendor, device.model].filter(Boolean).join(" · ") ||
+      "Live-Ansicht";
+
+    if (isDoorbell) {
+      elCameraDoorbellTitle.textContent =
+        doorbellTitle || `Es klingelt an der ${device.name || "Haustüre"}!`;
+      elCameraDoorbellBanner.classList.remove("hidden");
+    } else {
+      elCameraDoorbellBanner.classList.add("hidden");
+    }
+
+    if (state.activeCameraDoorOpenerId) {
+      elCameraOpenDoorBtn.textContent = `🔓 ${state.activeCameraDoorOpenerName} öffnen`;
+      elCameraOpenDoorBtn.classList.remove("hidden");
+    } else {
+      elCameraOpenDoorBtn.classList.add("hidden");
+    }
+
+    elCameraBackdrop.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    startCameraWebRTC(device.id);
+  }
+
+  function closeCameraModal() {
+    stopCameraStream();
+    state.activeCameraId = null;
+    state.activeCameraDoorOpenerId = null;
+    state.activeCameraDoorOpenerName = null;
+    elCameraBackdrop.classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+
+  async function executeOpenDoor() {
+    if (!state.activeCameraDoorOpenerId) return;
+    try {
+      const resp = await fetch("./api/doorbell/open-door", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ device_id: state.activeCameraDoorOpenerId }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      if (data.device) {
+        upsertDevice(data.device);
+        renderDevices();
+      }
+      showToast(`${state.activeCameraDoorOpenerName || "Haustüre"} wurde geöffnet`, "success");
+    } catch (err) {
+      showToast(`Türöffner fehlgeschlagen: ${err.message}`, "error");
+    }
+  }
+
+  async function triggerDoorbellTest() {
+    try {
+      const resp = await fetch("./api/doorbell/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+    } catch (err) {
+      showToast(`Klingel-Test fehlgeschlagen: ${err.message}`, "error");
+    }
+  }
+
+  function handleDoorbellRing(msg) {
+    // Strictly SILENT: no audio chime and no forced vibration so smartphone DND ("Nicht stören") is always respected!
+    const camId = msg.camera_id;
+    let cameraDevice = camId
+      ? state.devices.find((d) => d.id === camId || d.ha_entity_id === camId)
+      : null;
+    if (!cameraDevice && camId) {
+      cameraDevice = {
+        id: camId,
+        type: "ha_camera",
+        name: msg.camera_name || "Haustüre",
+        room: msg.camera_room || "",
+        vendor: "Google Nest",
+        model: "Doorbell",
+      };
+    }
+
+    if (cameraDevice) {
+      openCameraModal(cameraDevice, {
+        isDoorbell: true,
+        doorbellTitle: msg.title || "Es klingelt an der Haustüre!",
+        doorOpenerId: msg.door_opener_id || null,
+        doorOpenerName: msg.door_opener_name || null,
+      });
+    } else {
+      showToast(msg.title || "Es klingelt an der Haustüre!", "info");
+    }
+  }
+
   // Live WebSocket Connection
   function connectWebSocket() {
     if (wsReconnectTimer) {
@@ -1590,6 +2201,8 @@
       } else if (msg.type === "scan_status") {
         state.scanning = Boolean(msg.scanning);
         updateScanUi();
+      } else if (msg.type === "doorbell_ring") {
+        handleDoorbellRing(msg);
       } else if (msg.type === "error" && msg.message) {
         showToast(msg.message, "error");
       }
@@ -1640,6 +2253,9 @@
   if (elShellyCloudBtn) {
     elShellyCloudBtn.addEventListener("click", importShellyCloud);
   }
+  if (elDoorbellTestBtn) {
+    elDoorbellTestBtn.addEventListener("click", triggerDoorbellTest);
+  }
   elMarkSeenBtn.addEventListener("click", markAllSeen);
 
   elFilterPills.addEventListener("click", (event) => {
@@ -1671,7 +2287,9 @@
     const device = state.devices.find((d) => d.id === tile.dataset.deviceId);
     if (!device) return;
 
-    if (isSwitchable(device)) {
+    if (isCamera(device)) {
+      openCameraModal(device, { isDoorbell: false });
+    } else if (isSwitchable(device)) {
       requestToggleDevice(device);
     } else if (device.web_url) {
       window.open(device.web_url, "_blank", "noopener,noreferrer");
@@ -1722,6 +2340,66 @@
       closeEditModal();
     }
   });
+
+  // PIN Modal Listeners
+  if (elPinCloseBtn) {
+    elPinCloseBtn.addEventListener("click", closePinModal);
+  }
+  if (elPinBackdrop) {
+    elPinBackdrop.addEventListener("click", (event) => {
+      if (event.target === elPinBackdrop) closePinModal();
+    });
+  }
+  if (elPinKeypad) {
+    elPinKeypad.addEventListener("click", (event) => {
+      const key = event.target.closest(".pin-key");
+      if (!key) return;
+      if (key.dataset.pinDigit !== undefined) {
+        handlePinDigit(key.dataset.pinDigit);
+      } else if (key.dataset.pinAction === "backspace") {
+        handlePinBackspace();
+      } else if (key.dataset.pinAction === "submit") {
+        verifyPinInput({ silent: false });
+      }
+    });
+  }
+
+  // Camera Modal Listeners
+  if (elCameraCloseBtn) {
+    elCameraCloseBtn.addEventListener("click", closeCameraModal);
+  }
+  if (elCameraBackdrop) {
+    elCameraBackdrop.addEventListener("click", (event) => {
+      if (event.target === elCameraBackdrop) closeCameraModal();
+    });
+  }
+  if (elCameraMuteBtn) {
+    elCameraMuteBtn.addEventListener("click", () => {
+      if (!elCameraVideo) return;
+      elCameraVideo.muted = !elCameraVideo.muted;
+      updateCameraMuteUi();
+    });
+  }
+  if (elCameraReloadBtn) {
+    elCameraReloadBtn.addEventListener("click", () => {
+      if (state.activeCameraId) {
+        startCameraWebRTC(state.activeCameraId);
+      }
+    });
+  }
+  if (elCameraOpenDoorBtn) {
+    elCameraOpenDoorBtn.addEventListener("click", () => {
+      if (!state.activeCameraDoorOpenerId) return;
+      const targetName = state.activeCameraDoorOpenerName || "Haustüre";
+      openConfirmModal({
+        title: "Haustüre öffnen?",
+        subtitle: "Sicherheitsabfrage",
+        message: `Möchtest du „${targetName}“ jetzt wirklich öffnen?`,
+        okLabel: "Ja, öffnen",
+        onConfirm: executeOpenDoor,
+      });
+    });
+  }
 
   // Confirm Modal Listeners
   elConfirmCloseBtn.addEventListener("click", closeConfirmModal);
@@ -1775,9 +2453,34 @@
   elVoiceUndoBtn.addEventListener("click", undoLastVoiceCommand);
 
   document.addEventListener("keydown", (event) => {
+    // Allow direct keyboard typing when PIN modal is open
+    if (elPinBackdrop && !elPinBackdrop.classList.contains("hidden")) {
+      if (event.key >= "0" && event.key <= "9") {
+        event.preventDefault();
+        handlePinDigit(event.key);
+        return;
+      }
+      if (event.key === "Backspace") {
+        event.preventDefault();
+        handlePinBackspace();
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        verifyPinInput({ silent: false });
+        return;
+      }
+      if (event.key === "Escape") {
+        closePinModal();
+        return;
+      }
+    }
+
     if (event.key !== "Escape") return;
     if (!elConfirmBackdrop.classList.contains("hidden")) {
       closeConfirmModal();
+    } else if (elCameraBackdrop && !elCameraBackdrop.classList.contains("hidden")) {
+      closeCameraModal();
     } else if (!elVoiceBackdrop.classList.contains("hidden")) {
       closeVoiceModal();
     } else if (!elModalBackdrop.classList.contains("hidden")) {

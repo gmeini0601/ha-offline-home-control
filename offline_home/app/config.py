@@ -27,6 +27,7 @@ class AppSettings:
     shelly_cloud_key: str = ""
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
+    admin_pin: str = "0601"
 
 
 def load_settings() -> AppSettings:
@@ -114,6 +115,12 @@ def load_settings() -> AppSettings:
         or "gemini-2.5-flash"
     ).strip()
 
+    admin_pin = str(
+        os.environ.get("ADMIN_PIN")
+        or options.get("admin_pin")
+        or "0601"
+    ).strip() or "0601"
+
     return AppSettings(
         data_dir=data_dir,
         devices_file=data_dir / "devices.json",
@@ -130,4 +137,5 @@ def load_settings() -> AppSettings:
         shelly_cloud_key=shelly_cloud_key,
         gemini_api_key=gemini_api_key,
         gemini_model=gemini_model,
+        admin_pin=admin_pin,
     )

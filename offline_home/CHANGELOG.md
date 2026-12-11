@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0
+
+- **Google Nest Kameras & Live-WebRTC-Ansicht (`ha_camera`):**
+  - Automatische Erkennung aller Home-Assistant-Kameras (z. B. **Google Nest Doorbell** und **Google Nest Cam Garage**) direkt beim Add-on-Start sowie bei jedem Netzwerk-Scan/Abgleich
+  - Neue Kamera-Kacheln mit **LIVE**-Badge; Tippen öffnet den Live-Stream per **WebRTC-Signaling über Home Assistant** (`/ws/camera/{id}`, inkl. Nest-SDM-`dataSendChannel` & sauberem Stream-Stopp beim Schließen für maximale Akku-Laufzeit) mit automatischem Snapshot-Fallback (`GET /api/cameras/{id}/snapshot`)
+- **Lautloses Türklingel-Pop-up (respektiert „Nicht stören“):**
+  - Hintergrund-Listener auf Home Assistant WebSocket (`state_changed` für Klingel-Events wie `event.*_klingeln` & `nest_event` `doorbell_chime`) mit 4-Sekunden-Debounce
+  - Öffnet automatisch das Live-Kamerabild der Haustüre **vollständig lautlos** (kein Klingelton, keine erzwungene Vibration — Smartphone-„Nicht stören“-Modus wird immer respektiert), optional mit geschütztem **„🔓 Haustüre öffnen“**-Button (1-Tipp-Bestätigung) und Admin-Button **„🔔 Klingel testen“** (`POST /api/doorbell/test`)
+- **Standard-Familienmodus mit PIN-Schutz (`admin_pin`):**
+  - Die App startet jetzt standardmäßig immer im sicheren **Familien-Modus**
+  - Umschalten in die Bearbeitungsansicht erfordert eine **PIN-Eingabe** über Touch-Ziffernblock oder Tastatur (serverseitig geprüft über `POST /api/auth/verify-pin`, konfigurierbar in den Add-on-Einstellungen, Start-PIN: `0601`; Entsperrung gilt nur für die laufende Browser-Sitzung)
+
 ## 1.1.0
 
 - **Schaltschutz pro Gerät (`safety_mode`):**

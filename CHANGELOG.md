@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0
+
+- Google Nest & Home Assistant Kameras (`ha_camera`) mit Live-WebRTC-Stream (`/ws/camera/{id}`) & Snapshot-Fallback, lautloses Türklingel-Pop-up (respektiert Smartphone-„Nicht stören“-Modus, inkl. optionalem Türöffner & Test-Button) sowie Standard-Start im Familien-Modus mit konfigurierbarer PIN-Abfrage (`admin_pin`, Standard `0601`).
+
 ## 1.1.0
 
 - Schaltschutz pro Gerät (`normal`/`confirm`/`readonly`), lokale Fronius Live-Energie-Leiste, verriegelter Familien-Modus (`?family=1&lock=1`), „Nur aktive Geräte“-Filter, „Raum ausschalten“ sowie hybride Sprach- & Befehlssteuerung (Offline-Parser + optionaler Gemini-Flash-Fallback).

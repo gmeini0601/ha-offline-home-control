@@ -1669,3 +1669,326 @@ body.family-locked #family-mode-btn {
   margin-top: 10px;
 }
 
+/* v1.2.0: Admin unlock button state, Camera tiles, PIN-pad, Live Camera & Silent Doorbell Modal */
+#confirm-modal-backdrop {
+  z-index: 140;
+}
+
+.family-toggle-btn.unlocked {
+  background: rgba(255, 213, 114, 0.16);
+  color: #ffd572;
+  border-color: rgba(255, 213, 114, 0.42);
+}
+
+.doorbell-test-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(165, 180, 252, 0.34);
+  background: rgba(165, 180, 252, 0.13);
+  color: #c7d2fe;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+
+.doorbell-test-btn:hover {
+  background: rgba(165, 180, 252, 0.22);
+}
+
+.doorbell-test-btn:active {
+  transform: scale(0.97);
+}
+
+/* Camera Tile */
+.device-tile.type-camera {
+  background: linear-gradient(145deg, #21233c 0%, #17192c 100%);
+  border-color: rgba(165, 180, 252, 0.3);
+}
+
+.device-tile.type-camera:hover {
+  filter: brightness(1.07);
+}
+
+.device-tile.type-camera .tile-icon {
+  background: rgba(165, 180, 252, 0.18);
+  color: #a5b4fc;
+}
+
+.camera-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.76rem;
+  font-weight: 650;
+  color: #c7d2fe;
+}
+
+.camera-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #81c995;
+  box-shadow: 0 0 0 3px rgba(129, 201, 149, 0.2);
+}
+
+/* PIN Unlock Modal */
+.pin-sheet {
+  max-width: 390px;
+}
+
+.pin-display {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: 4px 0 18px;
+}
+
+.pin-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-height: 28px;
+}
+
+.pin-dot {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid rgba(168, 199, 250, 0.45);
+  background: transparent;
+  transition: background 0.12s ease, transform 0.12s ease, border-color 0.12s ease;
+}
+
+.pin-dot.filled {
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
+  transform: scale(1.1);
+}
+
+.pin-error {
+  margin: 10px 0 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--danger);
+}
+
+.pin-keypad {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  max-width: 280px;
+  margin: 0 auto;
+}
+
+.pin-key {
+  height: 56px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 1.3rem;
+  font-weight: 650;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.12s ease, transform 0.1s ease;
+}
+
+.pin-key:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.pin-key:active {
+  transform: scale(0.94);
+  background: rgba(168, 199, 250, 0.22);
+}
+
+.pin-key-aux {
+  color: var(--text-secondary);
+  font-size: 1.1rem;
+}
+
+.pin-key-ok {
+  background: var(--accent-blue);
+  color: var(--accent-blue-ink);
+  border-color: transparent;
+}
+
+.pin-key-ok:hover {
+  filter: brightness(1.06);
+  background: var(--accent-blue);
+}
+
+.pin-shake {
+  animation: pin-shake 0.32s ease-in-out;
+}
+
+@keyframes pin-shake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  20%, 60% {
+    transform: translateX(-8px);
+  }
+  40%, 80% {
+    transform: translateX(8px);
+  }
+}
+
+/* Live Camera & Silent Doorbell Modal */
+.camera-sheet {
+  max-width: 620px;
+}
+
+.camera-modal-header {
+  margin-bottom: 12px;
+}
+
+.camera-doorbell-banner {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 14px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(255, 213, 114, 0.2), rgba(165, 180, 252, 0.16));
+  border: 1px solid rgba(255, 213, 114, 0.45);
+}
+
+.doorbell-banner-icon {
+  font-size: 1.35rem;
+  line-height: 1;
+}
+
+.doorbell-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.doorbell-banner-text strong {
+  font-size: 0.94rem;
+  color: #fff3d1;
+}
+
+.doorbell-banner-text span {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.camera-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  max-height: 58vh;
+  background: #07090d;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.camera-stage video,
+.camera-stage img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #07090d;
+}
+
+.camera-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(7, 9, 13, 0.78);
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
+
+.camera-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid rgba(168, 199, 250, 0.25);
+  border-top-color: var(--accent-blue);
+  animation: spin 0.9s linear infinite;
+}
+
+.camera-status-pill {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(12, 16, 24, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-primary);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  backdrop-filter: blur(8px);
+}
+
+.camera-status-pill.live {
+  background: rgba(20, 48, 30, 0.85);
+  border-color: rgba(129, 201, 149, 0.55);
+  color: #a8e6b8;
+}
+
+.camera-status-pill.error {
+  background: rgba(68, 28, 30, 0.85);
+  border-color: rgba(242, 139, 130, 0.5);
+  color: #f8b4ae;
+}
+
+.camera-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.camera-ctrl-btn {
+  padding: 10px 14px;
+  font-size: 0.84rem;
+}
+
+.door-open-btn {
+  margin-left: auto;
+  padding: 10px 16px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(135deg, #ffd572, #f5b942);
+  color: #261d06;
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(255, 213, 114, 0.25);
+  transition: filter 0.14s ease, transform 0.12s ease;
+}
+
+.door-open-btn:hover {
+  filter: brightness(1.06);
+}
+
+.door-open-btn:active {
+  transform: scale(0.96);
+}
+
+
