@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.2
+
+- **Fix für fehlenden Live-Ton bei Google-Nest-Kameras:**
+  - WebRTC-`ontrack` führt jetzt alle eingehenden Audio- und Video-Tracks sauber in einem gemeinsamen `MediaStream` zusammen (zuvor hat der getrennt ankommende Videostream bei Google Nest den Audiostream überschrieben).
+  - Manuelles Öffnen einer Kamera-Kachel startet nun direkt mit aktiviertem Live-Ton (mit sauberem Autoplay-Fallback); das automatische Türklingel-Pop-up bleibt weiterhin 100 % lautlos („Nicht stören“-sicher) mit 1-Tipp-Ton-Schalter.
+  - Neuer Schnellbutton **„🎙️ Sprechen“** im Kamera-Modal öffnet Google Home für Gegensprechen (da die Google Nest SDM API für Drittanbieter kein 2-Wege-Audio freigibt).
+
 ## 1.2.1
 
 - **Push-to-Livebild & Deep-Link-Unterstützung (`?doorbell=1`, `?camera=...`):**

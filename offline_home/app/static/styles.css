@@ -1991,4 +1991,19 @@ body.family-locked #family-mode-btn {
   transform: scale(0.96);
 }
 
+.camera-talk-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.camera-audio-note {
+  margin: 10px 2px 0;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+
 

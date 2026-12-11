@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2
+
+- Fix für fehlenden Live-Ton bei Google-Nest-WebRTC-Kameras (gemeinsamer Audio+Video-`MediaStream`, Ton direkt beim manuellen Öffnen, Klingel-Pop-up weiterhin lautlos) plus **„🎙️ Sprechen“**-Schnelllink zu Google Home für Gegensprechen.
+
 ## 1.2.1
 
 - Push-to-Livebild für Home Assistant Companion App (45-Sekunden-`recent_doorbell`-Erkennung beim Öffnen über HA Ingress) sowie direkte Deep-Links `?doorbell=1` und `?camera=<entity_id>`.

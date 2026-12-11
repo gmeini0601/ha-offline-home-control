@@ -127,7 +127,9 @@
   const elCameraStatusPill = document.getElementById("camera-status-pill");
   const elCameraMuteBtn = document.getElementById("camera-mute-btn");
   const elCameraReloadBtn = document.getElementById("camera-reload-btn");
+  const elCameraGoogleHomeBtn = document.getElementById("camera-google-home-btn");
   const elCameraOpenDoorBtn = document.getElementById("camera-open-door-btn");
+  const elCameraAudioNote = document.getElementById("camera-audio-note");
 
   // Voice Assistant Refs
   const elVoiceFab = document.getElementById("voice-fab");
@@ -1867,13 +1869,14 @@
     cameraSnapshotTimer = window.setInterval(refresh, 4000);
   }
 
-  function startCameraWebRTC(deviceId) {
+  function startCameraWebRTC(deviceId, { startMuted = true } = {}) {
     stopCameraStream();
     const seq = cameraStreamSeq;
 
     elCameraSnapshot.classList.add("hidden");
     elCameraVideo.classList.remove("hidden");
-    elCameraVideo.muted = true;
+    elCameraVideo.volume = 1.0;
+    elCameraVideo.muted = Boolean(startMuted);
     updateCameraMuteUi();
     elCameraLoading.classList.remove("hidden");
     elCameraLoadingText.textContent = "Verbinde Live-Stream…";
@@ -1885,9 +1888,26 @@
     }
 
     let gotVideoTrack = false;
+    let gotAudioTrack = false;
     let remoteDescriptionSet = false;
     const queuedRemoteCandidates = [];
     const mediaStream = new MediaStream();
+
+    const playCameraVideo = () => {
+      if (!elCameraVideo) return;
+      elCameraVideo.volume = 1.0;
+      const playPromise = elCameraVideo.play();
+      if (playPromise && typeof playPromise.catch === "function") {
+        playPromise.catch(() => {
+          // If browser blocks unmuted autoplay, gracefully fall back to muted playback
+          if (!elCameraVideo.muted) {
+            elCameraVideo.muted = true;
+            updateCameraMuteUi();
+            elCameraVideo.play().catch(() => {});
+          }
+        });
+      }
+    };
 
     cameraFallbackTimer = window.setTimeout(() => {
       if (!gotVideoTrack && seq === cameraStreamSeq) {
@@ -1927,22 +1947,41 @@
 
           cameraPc.ontrack = (ev) => {
             if (seq !== cameraStreamSeq) return;
+            // Always combine ALL tracks (audio + video) into a single MediaStream.
+            // Google Nest SDM delivers audio and video in separate streams/events;
+            // overwriting srcObject with ev.streams[0] would drop the audio track!
+            const incomingTracks = [];
+            if (ev.track) {
+              incomingTracks.push(ev.track);
+            }
             if (ev.streams && ev.streams[0]) {
-              elCameraVideo.srcObject = ev.streams[0];
-            } else if (ev.track) {
-              mediaStream.addTrack(ev.track);
+              for (const t of ev.streams[0].getTracks()) {
+                incomingTracks.push(t);
+              }
+            }
+            for (const track of incomingTracks) {
+              if (!mediaStream.getTracks().some((existing) => existing.id === track.id)) {
+                mediaStream.addTrack(track);
+              }
+              if (track.kind === "audio") {
+                gotAudioTrack = true;
+              }
+              if (track.kind === "video") {
+                gotVideoTrack = true;
+              }
+            }
+            if (elCameraVideo.srcObject !== mediaStream) {
               elCameraVideo.srcObject = mediaStream;
             }
-            if (ev.track && ev.track.kind === "video") {
-              gotVideoTrack = true;
+            if (gotVideoTrack) {
               if (cameraFallbackTimer) {
                 clearTimeout(cameraFallbackTimer);
                 cameraFallbackTimer = null;
               }
               elCameraLoading.classList.add("hidden");
-              setCameraStatus("● LIVE", "live");
+              setCameraStatus(gotAudioTrack ? "● LIVE · Ton" : "● LIVE", "live");
             }
-            elCameraVideo.play().catch(() => {});
+            playCameraVideo();
           };
 
           cameraPc.onicecandidate = (ev) => {
@@ -1961,7 +2000,8 @@
             if (!cameraPc || seq !== cameraStreamSeq) return;
             if (cameraPc.connectionState === "connected") {
               elCameraLoading.classList.add("hidden");
-              setCameraStatus("● LIVE", "live");
+              setCameraStatus(gotAudioTrack ? "● LIVE · Ton" : "● LIVE", "live");
+              playCameraVideo();
             } else if (
               cameraPc.connectionState === "failed" ||
               cameraPc.connectionState === "disconnected"
@@ -2052,6 +2092,16 @@
       elCameraDoorbellBanner.classList.add("hidden");
     }
 
+    const isNestCam = `${device.vendor || ""} ${device.model || ""} ${device.id || ""}`
+      .toLowerCase()
+      .includes("nest");
+    if (elCameraGoogleHomeBtn) {
+      elCameraGoogleHomeBtn.classList.toggle("hidden", !isNestCam);
+    }
+    if (elCameraAudioNote) {
+      elCameraAudioNote.classList.toggle("hidden", !isNestCam);
+    }
+
     if (state.activeCameraDoorOpenerId) {
       elCameraOpenDoorBtn.textContent = `🔓 ${state.activeCameraDoorOpenerName} öffnen`;
       elCameraOpenDoorBtn.classList.remove("hidden");
@@ -2061,7 +2111,8 @@
 
     elCameraBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
-    startCameraWebRTC(device.id);
+    // Doorbell pop-up MUST stay silent/muted (DND-safe); manual tile tap starts with audio enabled!
+    startCameraWebRTC(device.id, { startMuted: Boolean(isDoorbell) });
   }
 
   function closeCameraModal() {
@@ -2475,13 +2526,19 @@
     elCameraMuteBtn.addEventListener("click", () => {
       if (!elCameraVideo) return;
       elCameraVideo.muted = !elCameraVideo.muted;
+      elCameraVideo.volume = 1.0;
+      if (!elCameraVideo.muted) {
+        elCameraVideo.play().catch(() => {});
+      }
       updateCameraMuteUi();
     });
   }
   if (elCameraReloadBtn) {
     elCameraReloadBtn.addEventListener("click", () => {
       if (state.activeCameraId) {
-        startCameraWebRTC(state.activeCameraId);
+        startCameraWebRTC(state.activeCameraId, {
+          startMuted: Boolean(elCameraVideo && elCameraVideo.muted),
+        });
       }
     });
   }
