@@ -1397,6 +1397,13 @@
           if (isOnline && typeof extra.timer_remaining === "number" && extra.timer_remaining > 0) {
             const mins = Math.max(1, Math.ceil(extra.timer_remaining / 60));
             rightBadgeHtml = `<span class="tile-timer-badge">⏱ ${mins}m</span>`;
+          } else if (isOnline && typeof extra.sensor_temp_c === "number") {
+            const tStr = `${extra.sensor_temp_c.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C`;
+            const hStr =
+              typeof extra.sensor_humidity_pct === "number"
+                ? ` · ${Math.round(extra.sensor_humidity_pct)} %`
+                : "";
+            rightBadgeHtml = `<span class="tile-power" title="Externer Shelly Add-On Sensor">${escapeHtml(tStr + hStr)}</span>`;
           }
         } else if (device.type === "fronius") {
           const soc = typeof extra.battery_soc === "number" ? ` · Akku ${Math.round(extra.battery_soc)} %` : "";
@@ -3843,8 +3850,29 @@
         `);
       }
 
-      // Live Telemetry KPIs (Power, Energy kWh, Temperature, RSSI)
+      // Live Telemetry KPIs (Add-On Sensors, Power, Energy kWh, Internal Chip Temp, RSSI)
       const kpis = [];
+      if (Array.isArray(extra.ext_temperatures) && extra.ext_temperatures.length > 1) {
+        extra.ext_temperatures.forEach((entry, idx) => {
+          if (entry && typeof entry.tC === "number") {
+            kpis.push({
+              label: `Temperatur Sensor ${idx + 1}`,
+              val: `${entry.tC.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C`,
+            });
+          }
+        });
+      } else if (typeof extra.sensor_temp_c === "number") {
+        kpis.push({
+          label: "Temperatur (Add-On)",
+          val: `${extra.sensor_temp_c.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C`,
+        });
+      }
+      if (typeof extra.sensor_humidity_pct === "number") {
+        kpis.push({
+          label: "Luftfeuchtigkeit",
+          val: `${extra.sensor_humidity_pct.toLocaleString("de-DE", { maximumFractionDigits: 1 })} %`,
+        });
+      }
       if (device.power_w !== null && device.power_w !== undefined) {
         kpis.push({ label: "Aktuelle Leistung", val: formatPower(device.power_w) || "0 W" });
       }
@@ -3856,7 +3884,7 @@
       }
       if (typeof extra.temperature_c === "number") {
         kpis.push({
-          label: "Gerätetemperatur",
+          label: "Gerätetemperatur (intern)",
           val: `${extra.temperature_c.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C`,
         });
       }

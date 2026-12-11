@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1
+
+- **Shelly Add-On Temperatur- & Luftfeuchtigkeitssensoren:** Externe Add-On-Sensoren (Gen1 & Gen2/3/4 Plus Add-On, z. B. DS18B20/DHT22) werden jetzt direkt auf der Kachel (Temperatur & Luftfeuchtigkeit) sowie getrennt von der internen Shelly-Chip-Temperatur im Detail-Sheet angezeigt.
+
 ## 1.7.0
 
 - **Drag-&-Drop Kachel-Sortierung im Bearbeitungsmodus:** Kacheln lassen sich nach PIN-Entsperrung per langem Drücken & Ziehen (Touch & Maus, mit Auto-Scroll) frei anordnen; die Reihenfolge wird serverseitig gespeichert und per WebSocket an alle Familien-Geräte synchronisiert (im Familien-Modus geschützt). Zusätzlich zeigt die lokale PWA außerhalb des Heimnetzes einen direkten **WireGuard-Tunnel-Hinweis**, falls keine Verbindung besteht.

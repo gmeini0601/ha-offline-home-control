@@ -2653,3 +2653,64 @@ async def test_device_reorder_persistence_and_subset_isolation(tmp_path: Path) -
     reloaded_devices = await reloaded.list_devices()
     assert [d.id for d in reloaded_devices] == ["k-b", "k-a", "w-c", "w-d"]
     assert [d.sort_order for d in reloaded_devices] == [0, 1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_shelly_addon_external_temperature_and_humidity_separation(tmp_path: Path) -> None:
+    from app.controllers import extract_shelly_gen1_rich, extract_shelly_gen2_rich
+
+    # Gen2 Shelly Plus 1 + Plus Add-On (like Garagentor 2: internal PCB 38.2°C vs Add-On 7.8°C & 63.4% RH)
+    gen2_full = {
+        "switch:0": {"output": False, "temperature": {"tC": 38.2, "tF": 100.8}},
+        "temperature:100": {"id": 100, "tC": 7.8, "tF": 46.0},
+        "humidity:100": {"id": 100, "rh": 63.4},
+        "wifi": {"rssi": -68},
+    }
+    caps2, extra2 = extract_shelly_gen2_rich(gen2_full)
+    assert "ext_temperature" in caps2
+    assert "humidity" in caps2
+    assert extra2["sensor_temp_c"] == 7.8
+    assert extra2["sensor_humidity_pct"] == 63.4
+    assert extra2["temperature_c"] == 38.2  # Internal chip temp stays separate
+
+    # Partial NotifyStatus with ONLY switch:0 must NOT overwrite sensor_temp_c when merged in DeviceStore
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    await store.merge_scan_results(
+        [Device(id="cc:7b:5c:0b:de:44", ip="192.168.178.75", type="shelly_gen2", name="Garagentor 2", room="Garage")]
+    )
+    await store.update_runtime_state("cc:7b:5c:0b:de:44", is_on=False, online=True, capabilities=caps2, extra=extra2)
+
+    partial_caps, partial_extra = extract_shelly_gen2_rich(
+        {"switch:0": {"output": False, "temperature": {"tC": 39.1}}}
+    )
+    dev, _ = await store.update_runtime_state(
+        "cc:7b:5c:0b:de:44", online=True, capabilities=partial_caps, extra=partial_extra
+    )
+    assert dev is not None
+    assert dev.extra["sensor_temp_c"] == 7.8
+    assert dev.extra["sensor_humidity_pct"] == 63.4
+    assert dev.extra["temperature_c"] == 39.1
+
+    # Partial NotifyStatus with ONLY temperature:100 updates sensor_temp_c live
+    temp_caps, temp_extra = extract_shelly_gen2_rich({"temperature:100": {"id": 100, "tC": 8.1}})
+    dev2, changed2 = await store.update_runtime_state(
+        "cc:7b:5c:0b:de:44", online=True, capabilities=temp_caps, extra=temp_extra
+    )
+    assert changed2 is True
+    assert dev2 is not None and dev2.extra["sensor_temp_c"] == 8.1
+
+    # Gen1 Temperature/Humidity Add-On
+    gen1_payload = {
+        "relays": [{"ison": False}],
+        "tmp": {"tC": 41.5},
+        "ext_temperature": {"0": {"hwID": "abc", "tC": 7.4}},
+        "ext_humidity": {"0": {"hwID": "abc", "hum": 58.2}},
+    }
+    caps1, extra1 = extract_shelly_gen1_rich(gen1_payload)
+    assert "ext_temperature" in caps1
+    assert "humidity" in caps1
+    assert extra1["sensor_temp_c"] == 7.4
+    assert extra1["sensor_humidity_pct"] == 58.2
+    assert extra1["temperature_c"] == 41.5
+

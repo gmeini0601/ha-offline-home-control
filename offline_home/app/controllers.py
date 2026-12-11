@@ -349,6 +349,40 @@ def extract_shelly_gen1_rich(
         except (TypeError, ValueError):
             pass
 
+    # Shelly Gen1 Temperature/Humidity Add-On (ext_temperature / ext_humidity)
+    ext_temps = payload.get("ext_temperature")
+    if isinstance(ext_temps, dict):
+        parsed_ext_temps: list[dict[str, Any]] = []
+        for key in sorted(ext_temps.keys(), key=lambda x: (len(str(x)), str(x))):
+            entry = ext_temps.get(key)
+            if isinstance(entry, dict) and entry.get("tC") is not None:
+                try:
+                    val = round(float(entry["tC"]), 1)
+                    if -60.0 <= val <= 150.0:
+                        parsed_ext_temps.append({"id": str(key), "tC": val})
+                except (TypeError, ValueError):
+                    pass
+        if parsed_ext_temps:
+            extra["sensor_temp_c"] = parsed_ext_temps[0]["tC"]
+            if len(parsed_ext_temps) > 1:
+                extra["ext_temperatures"] = parsed_ext_temps
+            caps.add("ext_temperature")
+            caps.add("temperature")
+
+    ext_hums = payload.get("ext_humidity")
+    if isinstance(ext_hums, dict):
+        for key in sorted(ext_hums.keys(), key=lambda x: (len(str(x)), str(x))):
+            entry = ext_hums.get(key)
+            if isinstance(entry, dict) and entry.get("hum") is not None:
+                try:
+                    val = round(float(entry["hum"]), 1)
+                    if 0.0 <= val <= 100.0:
+                        extra["sensor_humidity_pct"] = val
+                        caps.add("humidity")
+                        break
+                except (TypeError, ValueError):
+                    pass
+
     wifi = payload.get("wifi_sta")
     if isinstance(wifi, dict) and wifi.get("rssi") is not None:
         try:
@@ -428,6 +462,51 @@ def extract_shelly_gen2_rich(
         elif "timer_duration" in block and not block.get("timer_duration"):
             extra["timer_remaining"] = 0
         break
+
+    # Shelly Gen2/3/4 Plus Add-On external temperature sensors (temperature:100, temperature:101, ...)
+    temp_keys = sorted(
+        (k for k in payload.keys() if isinstance(k, str) and k.startswith("temperature:")),
+        key=lambda k: int(k.split(":", 1)[1]) if k.split(":", 1)[1].isdigit() else 9999,
+    )
+    parsed_addon_temps: list[dict[str, Any]] = []
+    for tkey in temp_keys:
+        tblock = payload.get(tkey)
+        if not isinstance(tblock, dict):
+            continue
+        if tblock.get("errors"):
+            continue
+        if tblock.get("tC") is not None:
+            try:
+                val = round(float(tblock["tC"]), 1)
+                if -60.0 <= val <= 150.0:
+                    parsed_addon_temps.append({"id": tkey.split(":", 1)[1], "tC": val})
+            except (TypeError, ValueError):
+                pass
+    if parsed_addon_temps:
+        extra["sensor_temp_c"] = parsed_addon_temps[0]["tC"]
+        if len(parsed_addon_temps) > 1:
+            extra["ext_temperatures"] = parsed_addon_temps
+        caps.add("ext_temperature")
+        caps.add("temperature")
+
+    # Shelly Gen2/3/4 Plus Add-On external humidity sensors (humidity:100, ...)
+    hum_keys = sorted(
+        (k for k in payload.keys() if isinstance(k, str) and k.startswith("humidity:")),
+        key=lambda k: int(k.split(":", 1)[1]) if k.split(":", 1)[1].isdigit() else 9999,
+    )
+    for hkey in hum_keys:
+        hblock = payload.get(hkey)
+        if not isinstance(hblock, dict) or hblock.get("errors"):
+            continue
+        if hblock.get("rh") is not None:
+            try:
+                val = round(float(hblock["rh"]), 1)
+                if 0.0 <= val <= 100.0:
+                    extra["sensor_humidity_pct"] = val
+                    caps.add("humidity")
+                    break
+            except (TypeError, ValueError):
+                pass
 
     wifi = payload.get("wifi")
     if isinstance(wifi, dict) and wifi.get("rssi") is not None:

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.1
+
+- **Shelly Add-On Temperatur- & Luftfeuchtigkeits-Sensoren (Gen1 & Gen2/3/4 Plus Add-On):**
+  - Externe Shelly-Add-On-Sensoren (`temperature:100+` / `humidity:100+` bei Gen2/3/4 sowie `ext_temperature` / `ext_humidity` bei Gen1, z. B. am Garagentor-Shelly) werden jetzt separat von der internen Chip-Temperatur ausgelesen, in Echtzeit per WebSocket aktualisiert und direkt auf der Gerätekachel (z. B. `7,8 °C · 63 %`) sowie im Detail-Sheet als **„Temperatur (Add-On)“** & **„Luftfeuchtigkeit“** angezeigt.
+  - Die interne Shelly-Elektronik-Temperatur (~38 °C) ist im Detail-Sheet nun eindeutig als **„Gerätetemperatur (intern)“** beschriftet.
+
 ## 1.7.0
 
 - **Kacheln per Drag-&-Drop im Bearbeitungsmodus sortieren:**
