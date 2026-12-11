@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1
+
+- Home-Assistant-Supervisor-Kompatibilität an das funktionierende `ai-trading-sim`-Muster angeglichen:
+  - Ungültiges `webui`-Feld entfernt und `config.yaml` um `init: true`, `stage: stable`, `map: [share:rw]`, `panel_admin: false`, `watchdog`, `backup: hot`, `log_level` sowie sauber gequotete `schema`-Ausdrücke ergänzt
+  - `build.yaml` entfernt und `Dockerfile` direkt auf `FROM python:3.12-slim` mit `HEALTHCHECK`, `io.hass.*`- und OCI-Labels umgestellt
+  - Ordnerstruktur bereinigt (`tests/` nach `offline_home/tests/` verschoben, `.dockerignore` und `offline_home/README.md` ergänzt)
+
 ## 1.0.0
 
 - Erstveröffentlichung von **Offline Home Control**

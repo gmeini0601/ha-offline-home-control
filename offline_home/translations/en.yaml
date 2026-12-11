@@ -1,10 +1,13 @@
 configuration:
   subnet:
-    name: Local Subnet
-    description: Subnet in CIDR format to scan for local devices (default 192.168.178.0/24).
+    name: "Local Subnet"
+    description: "Subnet in CIDR format to scan for local devices (default: 192.168.178.0/24)."
   scan_timeout:
-    name: Scan Timeout (seconds)
-    description: Timeout per connection check during network scanning.
+    name: "Scan Timeout (seconds)"
+    description: "Timeout per connection check during network scanning (0.3–5.0 seconds)."
   gen1_poll_interval:
-    name: Shelly Gen1 Poll Interval (seconds)
-    description: How frequently Shelly Gen1 devices are polled locally.
+    name: "Shelly Gen1 Poll Interval (seconds)"
+    description: "How frequently Shelly Gen1 devices are polled locally (1–60 seconds)."
+  log_level:
+    name: "Log Level"
+    description: "Verbosity of the system logs (debug, info, warning, error)."
