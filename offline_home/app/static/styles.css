@@ -4458,4 +4458,70 @@ html[data-theme="light"] .detail-switch-row.is-warn-locked .detail-switch-sub {
   color: #b45309;
 }
 
+/* ============================================================================
+   Circular Horizontal View-Swipe Transitions (v1.9.4)
+   ============================================================================ */
+
+.app-shell {
+  overflow-x: clip;
+}
+
+.main-content {
+  will-change: transform, opacity;
+}
+
+@keyframes swipeEnterFromRight {
+  from {
+    opacity: 0.45;
+    transform: translate3d(34px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes swipeEnterFromLeft {
+  from {
+    opacity: 0.45;
+    transform: translate3d(-34px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes viewTitlePop {
+  0% {
+    opacity: 0.6;
+    transform: translateY(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.swipe-enter-from-right {
+  animation: swipeEnterFromRight 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.swipe-enter-from-left {
+  animation: swipeEnterFromLeft 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.view-title-pop {
+  animation: viewTitlePop 0.22s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .swipe-enter-from-right,
+  .swipe-enter-from-left,
+  .view-title-pop {
+    animation: none;
+  }
+}
+
+
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.4
+
+- **Wischgeste Rechts/Links für Ansichts- & Raumwechsel (voll rotierend ohne Anschlag):** Einfach im Hauptbereich nach links oder rechts wischen, um flüssig durch **★ Favoriten**, **Alle Geräte** und alle **Räume** (z. B. *Heizungskeller → Kellerflur → Marcus → Partykeller → …*) endlos durchzurotieren – mit sanfter Gleit-Animation, haptischem Feedback, Android-Rand-Schutz (für System-Zurückgeste) und Konfliktschutz für vertikales Scrollen, Energiescrollleiste & Drag-&-Drop-Sortierung.
+
 ## 1.9.3
 
 - **Fronius GEN24 Live-Diagnose, BYD HVS Status & Kalibrierungs-Steuerung:**

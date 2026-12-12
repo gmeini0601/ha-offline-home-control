@@ -5570,6 +5570,254 @@
     handleTileInteraction(tile);
   });
 
+  // ============================================================================
+  // Horizontal Swipe Gesture: Circular View/Room Switching (Wrap-around)
+  // ============================================================================
+  const elMainContent = document.querySelector(".main-content");
+  let viewSwipeAnimTimer = null;
+
+  function hasOpenOverlay() {
+    return Boolean(
+      document.querySelector(
+        ".modal-backdrop:not(.hidden), .nav-drawer-backdrop:not(.hidden)"
+      )
+    );
+  }
+
+  function hasHorizontalScrollAncestor(target) {
+    let el = target instanceof Element ? target : null;
+    while (el && el !== document.body && el !== document.documentElement) {
+      if (
+        el.matches(
+          ".top-bar, .energy-bar, .voice-fab, input, textarea, select, [data-no-swipe]"
+        )
+      ) {
+        return true;
+      }
+      if (el.scrollWidth > el.clientWidth + 6) {
+        const ox = window.getComputedStyle(el).overflowX;
+        if (ox === "auto" || ox === "scroll") {
+          return true;
+        }
+      }
+      el = el.parentElement;
+    }
+    return false;
+  }
+
+  function getSwipeableViews() {
+    const views = [];
+    const hasFavs = state.devices.some((d) => d.visible && Boolean(d.favorite));
+    if (hasFavs || state.activeFilter === "favorites") {
+      views.push("favorites");
+    }
+    views.push("all");
+    const rooms = computeRooms();
+    for (const room of rooms) {
+      views.push(`room:${room}`);
+    }
+    return views;
+  }
+
+  function switchViewBySwipe(delta) {
+    const views = getSwipeableViews();
+    if (views.length < 2) return false;
+
+    const curIdx = views.indexOf(state.activeFilter);
+    let nextIdx;
+    if (curIdx < 0) {
+      nextIdx = delta > 0 ? 0 : views.length - 1;
+    } else {
+      nextIdx = (curIdx + delta + views.length) % views.length;
+    }
+
+    const nextFilter = views[nextIdx];
+    if (nextFilter === state.activeFilter) return false;
+
+    state.activeFilter = nextFilter;
+    renderFilterPills();
+    renderDevices();
+
+    if (window.scrollY > 40) {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+
+    hapticTap();
+
+    const animTarget = elMainContent || elDeviceGrid;
+    if (animTarget) {
+      if (viewSwipeAnimTimer) {
+        window.clearTimeout(viewSwipeAnimTimer);
+        viewSwipeAnimTimer = null;
+      }
+      animTarget.classList.remove("swipe-enter-from-right", "swipe-enter-from-left");
+      // Force reflow so rapid consecutive swipes re-trigger the transition cleanly
+      void animTarget.offsetWidth;
+      animTarget.classList.add(
+        delta > 0 ? "swipe-enter-from-right" : "swipe-enter-from-left"
+      );
+      viewSwipeAnimTimer = window.setTimeout(() => {
+        animTarget.classList.remove("swipe-enter-from-right", "swipe-enter-from-left");
+        viewSwipeAnimTimer = null;
+      }, 240);
+    }
+
+    if (elHeaderViewTitle) {
+      elHeaderViewTitle.classList.remove("view-title-pop");
+      void elHeaderViewTitle.offsetWidth;
+      elHeaderViewTitle.classList.add("view-title-pop");
+    }
+    return true;
+  }
+
+  let viewSwipe = null;
+
+  function resetSwipePreview(animated) {
+    if (!elMainContent) return;
+    if (animated) {
+      elMainContent.style.transition = "transform 0.18s ease-out, opacity 0.18s ease-out";
+      elMainContent.style.transform = "";
+      elMainContent.style.opacity = "";
+      window.setTimeout(() => {
+        if (!viewSwipe || !viewSwipe.horizontal) {
+          elMainContent.style.transition = "";
+        }
+      }, 190);
+    } else {
+      elMainContent.style.transition = "";
+      elMainContent.style.transform = "";
+      elMainContent.style.opacity = "";
+    }
+  }
+
+  document.addEventListener(
+    "touchstart",
+    (event) => {
+      if (event.touches.length !== 1) {
+        if (viewSwipe && viewSwipe.horizontal) resetSwipePreview(false);
+        viewSwipe = null;
+        return;
+      }
+      if (
+        hasOpenOverlay() ||
+        document.body.classList.contains("is-dragging") ||
+        (dragState && dragState.active)
+      ) {
+        viewSwipe = null;
+        return;
+      }
+      const touch = event.touches[0];
+      // Leave outermost 24 px edges free for Android's system Back gesture
+      const edgeGuard = 24;
+      if (
+        touch.clientX < edgeGuard ||
+        touch.clientX > window.innerWidth - edgeGuard
+      ) {
+        viewSwipe = null;
+        return;
+      }
+      if (hasHorizontalScrollAncestor(event.target)) {
+        viewSwipe = null;
+        return;
+      }
+      viewSwipe = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        lastX: touch.clientX,
+        lastY: touch.clientY,
+        startTime: Date.now(),
+        horizontal: false,
+        aborted: false,
+      };
+    },
+    { passive: true }
+  );
+
+  document.addEventListener(
+    "touchmove",
+    (event) => {
+      if (!viewSwipe || viewSwipe.aborted) return;
+      if (
+        event.touches.length !== 1 ||
+        document.body.classList.contains("is-dragging") ||
+        (dragState && dragState.active) ||
+        hasOpenOverlay()
+      ) {
+        if (viewSwipe.horizontal) resetSwipePreview(false);
+        viewSwipe = null;
+        return;
+      }
+
+      const touch = event.touches[0];
+      const dx = touch.clientX - viewSwipe.startX;
+      const dy = touch.clientY - viewSwipe.startY;
+      viewSwipe.lastX = touch.clientX;
+      viewSwipe.lastY = touch.clientY;
+
+      if (!viewSwipe.horizontal) {
+        const dist = Math.hypot(dx, dy);
+        if (dist < 14) return;
+        if (Math.abs(dy) * 1.15 >= Math.abs(dx)) {
+          // Vertical scroll intent -> abort swipe tracking
+          viewSwipe.aborted = true;
+          return;
+        }
+        if (Math.abs(dx) > Math.abs(dy) * 1.35) {
+          viewSwipe.horizontal = true;
+          // Cancel any pending long-press so a horizontal swipe never opens detail/drag
+          cancelPendingLongPress();
+          if (dragState && !dragState.active) {
+            dragState = null;
+          }
+        } else {
+          return;
+        }
+      }
+
+      if (viewSwipe.horizontal && elMainContent) {
+        const damped = Math.sign(dx) * Math.min(44, Math.abs(dx) * 0.3);
+        const fade = Math.max(0.82, 1 - Math.abs(dx) / 520);
+        elMainContent.style.transition = "none";
+        elMainContent.style.transform = `translate3d(${damped.toFixed(1)}px, 0, 0)`;
+        elMainContent.style.opacity = fade.toFixed(3);
+      }
+    },
+    { passive: true }
+  );
+
+  function finishViewSwipe(cancelled) {
+    if (!viewSwipe) return;
+    const current = viewSwipe;
+    viewSwipe = null;
+
+    if (cancelled || current.aborted || !current.horizontal) {
+      if (current.horizontal) resetSwipePreview(true);
+      return;
+    }
+
+    const dx = current.lastX - current.startX;
+    const dy = current.lastY - current.startY;
+    const elapsed = Math.max(1, Date.now() - current.startTime);
+    const absDx = Math.abs(dx);
+    const absDy = Math.abs(dy);
+
+    const committed =
+      absDx > absDy * 1.35 &&
+      (absDx >= 54 || (absDx >= 32 && elapsed < 260));
+
+    if (committed) {
+      resetSwipePreview(false);
+      armSuppressNextClick();
+      // Swipe left (dx < 0) -> next view; Swipe right (dx > 0) -> previous view
+      switchViewBySwipe(dx < 0 ? 1 : -1);
+    } else {
+      resetSwipePreview(true);
+    }
+  }
+
+  document.addEventListener("touchend", () => finishViewSwipe(false), { passive: true });
+  document.addEventListener("touchcancel", () => finishViewSwipe(true), { passive: true });
+
   if (elEditSafetySegmented) {
     elEditSafetySegmented.addEventListener("click", (event) => {
       const opt = event.target.closest(".safety-opt");
