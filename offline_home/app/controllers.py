@@ -1718,6 +1718,60 @@ class DeviceControllerManager:
             service = "turn_on" if req.on else "turn_off"
             payload = {"entity_id": eid}
             extra_patch["boost"] = req.on
+        elif action == "wallbox_next_trip_time" and req.trigger_time:
+            raw_time = str(req.trigger_time).strip()
+            parts = raw_time.split(":")
+            if len(parts) < 2:
+                raise ValueError("Ungültige Uhrzeit (Format HH:MM erwartet).")
+            try:
+                hh = int(parts[0])
+                mm = int(parts[1])
+                ss = int(parts[2]) if len(parts) >= 3 else 0
+            except ValueError as exc:
+                raise ValueError("Ungültige Uhrzeit (Format HH:MM erwartet).") from exc
+            if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
+                raise ValueError("Uhrzeit außerhalb des gültigen Bereichs (00:00–23:59).")
+            hh_mm = f"{hh:02d}:{mm:02d}"
+            trigger_hms = f"{hh:02d}:{mm:02d}:{ss:02d}"
+
+            ha_dev_id = str(device.extra.get("ha_device_id") or "").strip()
+            if not ha_dev_id:
+                lookup_eid = entities.get("charging_mode") or device.ha_entity_id
+                if lookup_eid:
+                    session_tmp = self._http_session
+                    owns_tmp = False
+                    if session_tmp is None:
+                        session_tmp = aiohttp.ClientSession()
+                        owns_tmp = True
+                    try:
+                        ha_dev_id = (
+                            await self.ha_client.get_device_id_for_entity(
+                                session_tmp, lookup_eid, timeout=5.0
+                            )
+                            or ""
+                        )
+                    finally:
+                        if owns_tmp:
+                            await session_tmp.close()
+            if not ha_dev_id:
+                raise ValueError("Home-Assistant-Geräte-ID für den Wattpilot konnte nicht ermittelt werden.")
+            domain = "wattpilot"
+            service = "set_next_trip"
+            payload = {"device_id": ha_dev_id, "trigger_time": trigger_hms}
+            extra_patch["ha_device_id"] = ha_dev_id
+            extra_patch["next_trip_time"] = hh_mm
+        elif action == "wallbox_next_trip_kwh" and req.energy_kwh is not None:
+            eid = entities.get("next_trip_charging")
+            if not eid:
+                raise ValueError("Next-Trip-Energie-Entity fehlt.")
+            kwh = max(1.0, min(150.0, round(float(req.energy_kwh), 1)))
+            wh = int(round(kwh * 1000))
+            domain, service, payload = (
+                "number",
+                "set_value",
+                {"entity_id": eid, "value": wh},
+            )
+            extra_patch["next_trip_kwh"] = kwh
         elif action == "climate_temperature" and req.temperature is not None:
             eid = entities.get("climate") or device.ha_entity_id
             temp = round(float(req.temperature), 1)

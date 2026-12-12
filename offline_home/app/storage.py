@@ -132,6 +132,8 @@ class DeviceControlRequest(BaseModel):
     hvac_mode: str | None = None
     mode: str | None = None
     current_a: int | None = None
+    trigger_time: str | None = None
+    energy_kwh: float | None = None
     entity_id: str | None = None
     value: Any = None
 

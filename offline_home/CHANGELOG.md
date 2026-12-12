@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.7
+
+- **Fronius Wattpilot: Echte Lademenge statt verzerrtem Tageszähler & einstellbare Next-Trip-Abfahrtszeit:**
+  - **Plausible Lademenge (`Aktuelle Ladung` / `Letzte Ladung` & `Gesamt geladen`):** Verwendet jetzt direkt die Hardware-Zähler des Wattpilot (`connection_charged` und `totally_charged`) statt der Home-Assistant-Riemann-Summe (`energie_heute`), die nach einem Router-Neustart künstlich zu hoch springen konnte.
+  - **Next Trip Abfahrtszeit & Ziel-Energie:** Im Wattpilot-Detail-Dialog lässt sich jetzt direkt eine **Abfahrtszeit (`HH:MM`)** über den HA-Dienst `wattpilot.set_next_trip` sowie die **Ziel-Energiemenge in kWh** (`−` / `+` in 5-kWh-Schritten) einstellen – auch per KI-Sprachsteuerung.
+  - **Deutsche Statusanzeige** (*Lädt*, *Bereit*, *Fertig*, *Wartet auf Auto*) und Schutz der Zeitauswahl vor Hintergrund-Aktualisierungen.
+
 ## 1.8.6
 
 - **Klare Temperatur-Anzeige bei der Viessmann Vitocal Wärmepumpe (Vorlauf statt irreführendem „Aktuell: 32,3 °C“):**

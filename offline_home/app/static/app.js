@@ -1561,7 +1561,10 @@
       activeDetailDeviceId === updatedDevice.id &&
       elDetailBackdrop &&
       !elDetailBackdrop.classList.contains("hidden") &&
-      !(document.activeElement && document.activeElement.type === "range")
+      !(
+        document.activeElement &&
+        (document.activeElement.type === "range" || document.activeElement.type === "time")
+      )
     ) {
       renderDetailModal(updatedDevice);
     }
@@ -4028,14 +4031,34 @@
 
     // 3) Fronius Wattpilot Wallbox Sheet
     if (device.type === "ha_wallbox") {
+      const carStateMap = {
+        charging: "Lädt",
+        idle: "Bereit",
+        complete: "Fertig",
+        waitcar: "Wartet auf Auto",
+        "no car": "Kein Auto",
+      };
+      const rawCarState = String(extra.car_state || "Idle");
+      const niceCarState = carStateMap[rawCarState.toLowerCase()] || rawCarState;
+      const isCarConn = Boolean(
+        extra.car_connected_bool ??
+          (rawCarState.toLowerCase() !== "idle" &&
+            String(extra.car_connected || "").toLowerCase() !== "no car")
+      );
+      const sessionKwh =
+        typeof extra.session_kwh === "number"
+          ? extra.session_kwh
+          : typeof extra.day_kwh === "number"
+            ? extra.day_kwh
+            : null;
       const kpis = [
-        { label: "Status", val: extra.car_state || "Bereit" },
+        { label: "Status", val: niceCarState },
         { label: "Ladeleistung", val: formatPower(device.power_w ?? 0) || "0 W" },
       ];
-      if (typeof extra.day_kwh === "number") {
+      if (sessionKwh !== null) {
         kpis.push({
-          label: "Heute geladen",
-          val: `${extra.day_kwh.toLocaleString("de-DE", { maximumFractionDigits: 2 })} kWh`,
+          label: isCarConn ? "Aktuelle Ladung" : "Letzte Ladung",
+          val: `${sessionKwh.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kWh`,
         });
       }
       if (typeof extra.total_kwh === "number") {
@@ -4044,6 +4067,16 @@
           val: `${extra.total_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh`,
         });
       }
+      const nextTripTime =
+        typeof extra.next_trip_time === "string" && /^\d{2}:\d{2}/.test(extra.next_trip_time)
+          ? extra.next_trip_time.slice(0, 5)
+          : "07:00";
+      const nextTripKwh =
+        typeof extra.next_trip_kwh === "number" ? extra.next_trip_kwh : null;
+      const hasNextTripKwh =
+        nextTripKwh !== null && extra.entities && extra.entities.next_trip_charging;
+      const nextTripActive = String(extra.mode || "").toLowerCase() === "next trip";
+
       sections.push(`
         <div class="detail-kpi-grid">
           ${kpis.map((k) => `<div class="detail-kpi"><span class="detail-kpi-label">${escapeHtml(k.label)}</span><span class="detail-kpi-val">${escapeHtml(k.val)}</span></div>`).join("")}
@@ -4061,7 +4094,7 @@
         <div class="detail-section">
           <div class="detail-section-head">
             <span class="detail-section-title">Lademodus</span>
-            <span class="detail-section-val">${escapeHtml(extra.mode || "Default")}</span>
+            <span class="detail-section-val">${escapeHtml(extra.mode === "Default" ? "Standard" : extra.mode || "Standard")}</span>
           </div>
           <div class="detail-pill-row">
             ${(extra.modes || ["Default", "Eco", "Next Trip"])
@@ -4071,6 +4104,31 @@
               )
               .join("")}
           </div>
+        </div>
+        <div class="detail-section ${nextTripActive ? "is-next-trip-active" : ""}">
+          <div class="detail-section-head">
+            <span class="detail-section-title">🕒 Next Trip Abfahrtszeit</span>
+            <span class="detail-section-val">${extra.next_trip_time ? `${escapeHtml(nextTripTime)} Uhr` : "Einstellen"}</span>
+          </div>
+          <div class="detail-time-row">
+            <input type="time" id="detail-next-trip-time" class="detail-time-input" value="${escapeHtml(nextTripTime)}" aria-label="Next Trip Abfahrtszeit">
+            <button type="button" class="detail-pill active" style="flex:0 0 auto" data-ctrl-action="wallbox_next_trip_time">Übernehmen</button>
+          </div>
+          ${
+            hasNextTripKwh
+              ? `<div class="detail-switch-row">
+                  <div class="detail-switch-info">
+                    <span class="detail-switch-title">Ziel-Energiemenge</span>
+                    <span class="detail-switch-sub">Bis zur Abfahrt nachzuladen</span>
+                  </div>
+                  <div class="detail-mini-stepper">
+                    <button type="button" class="detail-mini-btn" data-ctrl-action="wallbox_next_trip_kwh" data-ctrl-kwh="${Math.max(5, Math.round(nextTripKwh - 5))}" aria-label="5 kWh weniger">−</button>
+                    <span class="detail-mini-val">${nextTripKwh.toLocaleString("de-DE", { maximumFractionDigits: 0 })} kWh</span>
+                    <button type="button" class="detail-mini-btn" data-ctrl-action="wallbox_next_trip_kwh" data-ctrl-kwh="${Math.min(120, Math.round(nextTripKwh + 5))}" aria-label="5 kWh mehr">+</button>
+                  </div>
+                </div>`
+              : ""
+          }
         </div>
         <div class="detail-section">
           <div class="detail-section-head">
@@ -4405,7 +4463,20 @@
       if (btn.dataset.ctrlHvac) {
         payload.hvac_mode = btn.dataset.ctrlHvac;
       }
-      if (action === "water_heater_boost") {
+      if (btn.dataset.ctrlKwh) {
+        payload.energy_kwh = Number(btn.dataset.ctrlKwh);
+        toastMsg = `Next Trip Ziel: ${payload.energy_kwh} kWh`;
+      }
+      if (action === "wallbox_next_trip_time") {
+        const timeInput = elDetailBody.querySelector("#detail-next-trip-time");
+        const val = timeInput ? String(timeInput.value || "").trim() : "";
+        if (!/^\d{2}:\d{2}/.test(val)) {
+          showToast("Bitte eine gültige Abfahrtszeit wählen.", "error");
+          return;
+        }
+        payload.trigger_time = val;
+        toastMsg = `Next Trip Abfahrt: ${val.slice(0, 5)} Uhr`;
+      } else if (action === "water_heater_boost") {
         toastMsg = "Warmwasser-Boost gestartet";
       } else if (action === "wallbox_start") {
         toastMsg = "Ladevorgang gestartet";

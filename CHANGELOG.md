@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.7
+
+- **Wattpilot-Fix & Next-Trip-Zeitsteuerung:** Zeigt jetzt die echte Hardware-Lademenge des Wattpilot (`connection_charged` als *Aktuelle Ladung* / *Letzte Ladung* & `totally_charged` als *Gesamt geladen*) statt des fehleranfälligen HA-Tageszählers und ermöglicht die direkte Einstellung von **Next Trip Abfahrtszeit** (`wattpilot.set_next_trip`) und **Ziel-Energiemenge (kWh)**.
+
 ## 1.8.6
 
 - **Viessmann Vitocal Temperatur-Fix:** Zeigt die von ViCare gelieferte Vorlauftemperatur (`32,3 °C`) jetzt eindeutig als **Vorlauf** unter **Heizkurve (Soll)** (mit aktivem Programm, `1 °C`-Schritten & Rücklauftemperatur-KPI) statt irreführend als Raumtemperatur an.

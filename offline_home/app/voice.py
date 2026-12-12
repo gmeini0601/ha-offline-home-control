@@ -820,6 +820,8 @@ _GEMINI_ALLOWED_CONTROL_ACTIONS: frozenset[str] = frozenset(
         "wallbox_current",
         "wallbox_phases",
         "wallbox_boost",
+        "wallbox_next_trip_time",
+        "wallbox_next_trip_kwh",
         "climate_temperature",
         "climate_mode",
         "water_heater_temperature",
@@ -846,6 +848,9 @@ _GEMINI_EXTRA_KEYS: tuple[str, ...] = (
     "dc_on",
     "mode",
     "car_state",
+    "session_kwh",
+    "next_trip_time",
+    "next_trip_kwh",
     "guest_wifi_on",
     "battery_soc",
 )
@@ -1043,7 +1048,7 @@ async def parse_voice_command_gemini(
         '- Timer: {"action":"set_timer","timer_seconds":60..43200}\n'
         '- Heizung/TRV: {"action":"climate_temperature","temperature":5..30}\n'
         '- Warmwasser: {"action":"water_heater_temperature","ww_temperature":30..60} oder {"action":"water_heater_boost"}\n'
-        '- Wallbox: {"action":"wallbox_start"}, {"action":"wallbox_stop"}, {"action":"wallbox_mode","mode":"Standard"|"Eco"|"Next Trip"}, {"action":"wallbox_current","current_a":6..16}\n'
+        '- Wallbox: {"action":"wallbox_start"}, {"action":"wallbox_stop"}, {"action":"wallbox_mode","mode":"Default"|"Eco"|"Next Trip"}, {"action":"wallbox_current","current_a":6..16}, {"action":"wallbox_next_trip_time","trigger_time":"07:00"}, {"action":"wallbox_next_trip_kwh","energy_kwh":30}\n'
         '- Powerstation: {"action":"powerstation_ac","on":true|false}, {"action":"powerstation_dc","on":true|false}\n'
         '- FRITZ!Box: {"action":"router_guest_wifi","on":true|false}\n\n'
         "Regeln:\n"

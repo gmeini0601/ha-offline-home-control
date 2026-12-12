@@ -94,6 +94,7 @@ def build_rich_ha_devices_from_states(
         force_btn = f"button.{prefix}_start_charging_force"
         phase_sel = f"select.{prefix}_phase_switch"
         current_num = f"number.{prefix}_max_charging_current"
+        next_trip_num = f"number.{prefix}_next_trip_charging"
         pv_sw = f"switch.{prefix}_pv_surplus"
         boost_sw = f"switch.{prefix}_boost"
 
@@ -108,17 +109,30 @@ def build_rich_ha_devices_from_states(
         car_conn_st = _find_state(state_map, f"sensor.{prefix}_carconnected")
         temp_st = _find_state(state_map, f"sensor.{prefix}_charger_temp")
 
-        day_st = _find_matching_state(states, "sensor", (prefix, "energie_heute")) or _find_matching_state(
+        # Prefer the Wattpilot's real hardware counters (connection_charged / totally_charged)
+        # over Home Assistant Riemann-sum/utility_meter helpers which can drift across router reboots.
+        session_st = _find_state(state_map, f"sensor.{prefix}_connection_charged") or _find_matching_state(
             states, "sensor", (prefix, "connection_charged")
         )
-        total_st = _find_matching_state(states, "sensor", (prefix, "energie_gesamt")) or _find_state(
-            state_map, f"sensor.{prefix}_totally_charged"
+        day_fallback_st = _find_matching_state(states, "sensor", (prefix, "energie_heute"))
+        total_st = _find_state(state_map, f"sensor.{prefix}_totally_charged") or _find_matching_state(
+            states, "sensor", (prefix, "energie_gesamt")
         )
 
-        day_kwh = (
-            _to_kwh(day_st.get("state"), (day_st.get("attributes") or {}).get("unit_of_measurement"))
-            if day_st
-            else None
+        session_kwh = (
+            _to_kwh(
+                session_st.get("state"),
+                (session_st.get("attributes") or {}).get("unit_of_measurement"),
+            )
+            if session_st
+            else (
+                _to_kwh(
+                    day_fallback_st.get("state"),
+                    (day_fallback_st.get("attributes") or {}).get("unit_of_measurement"),
+                )
+                if day_fallback_st
+                else None
+            )
         )
         total_kwh = (
             _to_kwh(
@@ -131,12 +145,27 @@ def build_rich_ha_devices_from_states(
 
         phase_st = state_map.get(phase_sel) or {}
         current_st = state_map.get(current_num) or {}
+        next_trip_st = state_map.get(next_trip_num) or {}
         pv_st = state_map.get(pv_sw) or {}
         boost_st = state_map.get(boost_sw) or {}
 
+        next_trip_kwh = (
+            _to_kwh(
+                next_trip_st.get("state"),
+                (next_trip_st.get("attributes") or {}).get("unit_of_measurement") or "Wh",
+            )
+            if next_trip_st
+            else None
+        )
+
         car_state = str((car_state_st or {}).get("state") or "Idle")
         car_connected = str((car_conn_st or {}).get("state") or "")
+        is_car_connected = (
+            car_connected.strip().lower() not in ("", "no car", "unknown", "unavailable")
+            or car_state.strip().lower() not in ("", "idle", "no car", "unknown", "unavailable")
+        )
         is_charging = bool((power_w or 0.0) > 50.0 or car_state.lower() == "charging")
+        day_kwh = session_kwh if is_car_connected else 0.0
 
         # Clean German display name ("Wattpilot 1", "Wattpilot 2", ...)
         pretty_name = prefix.replace("_", " ").strip().title()
@@ -154,11 +183,37 @@ def build_rich_ha_devices_from_states(
             ("force", force_btn),
             ("phase_switch", phase_sel),
             ("max_current", current_num),
+            ("next_trip_charging", next_trip_num),
             ("pv_surplus", pv_sw),
             ("boost", boost_sw),
         ):
             if candidate_eid in state_map:
                 entities_map[key] = candidate_eid
+
+        wb_extra: dict[str, Any] = {
+            "car_state": car_state,
+            "car_connected": car_connected,
+            "car_connected_bool": is_car_connected,
+            "mode": mode_val,
+            "modes": modes,
+            "phase_mode": str(phase_st.get("state") or "Auto"),
+            "phase_modes": [
+                str(o)
+                for o in ((phase_st.get("attributes") or {}).get("options") or ["Auto", "1 Phase", "3 Phases"])
+            ],
+            "max_current_a": _safe_int(current_st.get("state")) or 16,
+            "min_current_a": _safe_int((current_st.get("attributes") or {}).get("min")) or 6,
+            "max_current_limit_a": _safe_int((current_st.get("attributes") or {}).get("max")) or 16,
+            "pv_surplus": pv_st.get("state") == "on",
+            "boost": boost_st.get("state") == "on",
+            "session_kwh": session_kwh,
+            "day_kwh": day_kwh,
+            "total_kwh": total_kwh,
+            "charger_temp_c": _safe_float((temp_st or {}).get("state")),
+            "entities": entities_map,
+        }
+        if next_trip_kwh is not None:
+            wb_extra["next_trip_kwh"] = round(next_trip_kwh, 1)
 
         discovered.append(
             Device(
@@ -174,26 +229,7 @@ def build_rich_ha_devices_from_states(
                 model="Wattpilot",
                 ha_entity_id=eid,
                 capabilities=["wallbox"],
-                extra={
-                    "car_state": car_state,
-                    "car_connected": car_connected,
-                    "mode": mode_val,
-                    "modes": modes,
-                    "phase_mode": str(phase_st.get("state") or "Auto"),
-                    "phase_modes": [
-                        str(o)
-                        for o in ((phase_st.get("attributes") or {}).get("options") or ["Auto", "1 Phase", "3 Phases"])
-                    ],
-                    "max_current_a": _safe_int(current_st.get("state")) or 16,
-                    "min_current_a": _safe_int((current_st.get("attributes") or {}).get("min")) or 6,
-                    "max_current_limit_a": _safe_int((current_st.get("attributes") or {}).get("max")) or 16,
-                    "pv_surplus": pv_st.get("state") == "on",
-                    "boost": boost_st.get("state") == "on",
-                    "day_kwh": day_kwh,
-                    "total_kwh": total_kwh,
-                    "charger_temp_c": _safe_float((temp_st or {}).get("state")),
-                    "entities": entities_map,
-                },
+                extra=wb_extra,
                 online=st.get("state") not in ("unavailable",),
             )
         )

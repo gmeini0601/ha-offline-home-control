@@ -3656,6 +3656,99 @@ html[data-theme="light"] .device-tile.drag-placeholder {
   background: rgba(37, 99, 235, 0.08) !important;
 }
 
+/* ============================================================================
+   Wallbox Next Trip Time & Target Energy Controls (v1.8.7)
+   ============================================================================ */
+
+.detail-section.is-next-trip-active {
+  border-color: rgba(168, 199, 250, 0.45);
+  box-shadow: 0 0 0 1px rgba(168, 199, 250, 0.16);
+}
+
+.detail-time-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.detail-time-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 40px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-pill);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color-scheme: dark;
+}
+
+.detail-time-input:focus {
+  outline: none;
+  border-color: var(--accent-blue);
+}
+
+.detail-mini-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.detail-mini-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-pill);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.1s ease, background 0.15s ease;
+}
+
+.detail-mini-btn:active {
+  transform: scale(0.92);
+}
+
+.detail-mini-val {
+  min-width: 58px;
+  text-align: center;
+  font-size: 0.9rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+html[data-theme="light"] .detail-section.is-next-trip-active {
+  border-color: rgba(29, 78, 216, 0.38);
+  box-shadow: 0 0 0 1px rgba(29, 78, 216, 0.12);
+}
+
+html[data-theme="light"] .detail-time-input {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.16);
+  color: #0f172a;
+  color-scheme: light;
+}
+
+html[data-theme="light"] .detail-mini-btn {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+}
+
+
 html[data-theme="light"] .device-tile.drag-ghost {
   border-color: #2563eb !important;
   box-shadow: 0 20px 38px rgba(15, 23, 42, 0.24), 0 0 0 2px rgba(37, 99, 235, 0.45) !important;

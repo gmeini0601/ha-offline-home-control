@@ -671,6 +671,28 @@ class HomeAssistantClient:
         except json.JSONDecodeError:
             return {}
 
+    async def get_device_id_for_entity(
+        self,
+        session: aiohttp.ClientSession,
+        entity_id: str,
+        *,
+        timeout: float = 5.0,
+    ) -> str | None:
+        """Resolve Home Assistant's device_id for an entity_id via POST /template."""
+        if not self.enabled or not entity_id:
+            return None
+        safe_eid = entity_id.replace("'", "").replace('"', "").strip()
+        if not safe_eid:
+            return None
+        template = f"{{{{ device_id('{safe_eid}') or '' }}}}"
+        res = await self._request(
+            session, "POST", "/template", json_body={"template": template}, timeout=timeout
+        )
+        if not res or res[0] != 200:
+            return None
+        val = res[1].strip()
+        return val if val and val.lower() not in ("none", "unknown", "unavailable") else None
+
     async def call_service(
         self,
         session: aiohttp.ClientSession,

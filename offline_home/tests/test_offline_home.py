@@ -2986,3 +2986,112 @@ def test_vitocal_flow_temp_not_reported_as_room_temp() -> None:
     assert vitocal.extra["outdoor_temp"] == 2.6
     assert vitocal.extra["temp_step"] == 1.0
     assert vitocal.extra["active_program"] == "reducedHeating"
+
+
+@pytest.mark.asyncio
+async def test_wattpilot_hardware_energy_and_next_trip_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from app.ha_rich import build_rich_ha_devices_from_states
+
+    states = [
+        {
+            "entity_id": "select.wattpilot_1_charging_mode",
+            "state": "Default",
+            "attributes": {"options": ["Default", "Eco", "Next Trip"]},
+        },
+        {"entity_id": "sensor.wattpilot_1_charging_power", "state": "10780", "attributes": {"unit_of_measurement": "W"}},
+        {"entity_id": "sensor.wattpilot_1_carstate", "state": "Charging", "attributes": {}},
+        {"entity_id": "sensor.wattpilot_1_carconnected", "state": "charging", "attributes": {}},
+        {
+            "entity_id": "sensor.wattpilot_1_connection_charged",
+            "state": "3127.8",
+            "attributes": {"unit_of_measurement": "Wh"},
+        },
+        {
+            "entity_id": "sensor.wattpilot_33053865_wattpilot_1_energie_heute",
+            "state": "17.14",
+            "attributes": {"unit_of_measurement": "kWh"},
+        },
+        {
+            "entity_id": "sensor.wattpilot_1_totally_charged",
+            "state": "19833288",
+            "attributes": {"unit_of_measurement": "Wh"},
+        },
+        {
+            "entity_id": "sensor.wattpilot_33053865_wattpilot_1_energie_gesamt",
+            "state": "3773.33",
+            "attributes": {"unit_of_measurement": "kWh"},
+        },
+        {
+            "entity_id": "number.wattpilot_1_next_trip_charging",
+            "state": "30000",
+            "attributes": {"unit_of_measurement": "Wh"},
+        },
+    ]
+
+    devices = build_rich_ha_devices_from_states(states)
+    assert len(devices) == 1
+    wb = devices[0]
+    # Must prefer hardware connection_charged (3.13 kWh) over drifted utility meter (17.14 kWh)
+    assert wb.extra["session_kwh"] == 3.13
+    assert wb.extra["day_kwh"] == 3.13
+    assert wb.extra["total_kwh"] == 19833.29
+    assert wb.extra["next_trip_kwh"] == 30.0
+    assert wb.extra["car_connected_bool"] is True
+
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token="test-ha-token",
+        supervisor_api_base="http://127.0.0.1:1/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+    await app.state.runtime.store.merge_scan_results([wb])
+
+    calls: list[tuple[str, str, dict]] = []
+
+    async def _fake_get_device_id(session, entity_id: str, *, timeout: float = 5.0) -> str | None:
+        return "4d4b0bcdb834eee1cc7ac7fb87b9c112"
+
+    async def _fake_call_service(session, domain: str, service: str, data: dict, *, timeout: float = 5.0) -> bool:
+        calls.append((domain, service, data))
+        return True
+
+    monkeypatch.setattr(app.state.runtime.ha_client, "get_device_id_for_entity", _fake_get_device_id)
+    monkeypatch.setattr(app.state.runtime.ha_client, "call_service", _fake_call_service)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        r_time = await client.post(
+            f"/api/devices/{wb.id}/control",
+            json={"action": "wallbox_next_trip_time", "trigger_time": "06:45"},
+        )
+        assert r_time.status_code == 200
+        assert r_time.json()["device"]["extra"]["next_trip_time"] == "06:45"
+        assert calls[-1] == (
+            "wattpilot",
+            "set_next_trip",
+            {"device_id": "4d4b0bcdb834eee1cc7ac7fb87b9c112", "trigger_time": "06:45:00"},
+        )
+
+        r_kwh = await client.post(
+            f"/api/devices/{wb.id}/control",
+            json={"action": "wallbox_next_trip_kwh", "energy_kwh": 35},
+        )
+        assert r_kwh.status_code == 200
+        assert r_kwh.json()["device"]["extra"]["next_trip_kwh"] == 35.0
+        assert calls[-1] == (
+            "number",
+            "set_value",
+            {"entity_id": "number.wattpilot_1_next_trip_charging", "value": 35000},
+        )
+
