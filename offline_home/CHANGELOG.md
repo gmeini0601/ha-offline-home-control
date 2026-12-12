@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.3
+
+- **Fronius GEN24 Live-Diagnose, BYD HVS Status & Kalibrierungs-Steuerung:**
+  - Lokale Fronius Solar API erweitert um MPPT String 1 & 2 (Leistung, Spannung, Strom), AC-Frequenz, Wechselrichter-Status/Fehlercode sowie Speicher-DC-Spannung, Batterietemperatur & Zellstatus (vollständig fehlertolerant & offline-fähig).
+  - Optionale Home-Assistant-Bridge für BYD HVS Turm 1 & 2 (SOH, SOC-Diagnose, farbcodierte Modul-Deltas M4–M1, Max-/Min-Zellspannung, Balancing-Zähler & Fehlerstatus).
+  - Direkte Steuerung von BYD-3-Stufen-Kalibrierungsladung (`▶ Kalibrierung starten` mit Bestätigung / `⏹ Sofort stoppen`, monatliche Automatik, letzte Vollladung), **Entladesperre (Akku halten)** (mit Sperrschutz während aktiver Kalibrierung) und **Notstrom-Mindestreserve-Presets (5 % / 20 % / 50 %)**.
+  - Kompakte Fronius-Hauptkachel mit PV-Leistung, BYD-SOC + Lade-/Entladefluss (`42 % · +3,0 kW`), `⚡ Kalibrierung`-Badge sowie 4-Knoten-Live-Energiefluss im Detail-Sheet (Dark & Light Mode).
+
 ## 1.9.2
 
 - **Keller PC 3-Zustands-Anzeige (`🟢 Online · An` / `🌙 Standby` / `Aus`):**

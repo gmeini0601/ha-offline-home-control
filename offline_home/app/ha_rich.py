@@ -660,4 +660,146 @@ def build_web_enrichments_from_states(
         if router_dev is not None:
             enrichments[router_dev.id] = (["router_guest_wifi"], router_extra)
 
+    # 3. Fronius GEN24 BYD HVS Tower Diagnosis, Calibration & Quick Controls
+    byd_data = extract_byd_fronius_enrichment(states)
+    if byd_data is not None:
+        for dev in existing_devices:
+            if dev.type == "fronius":
+                enrichments[dev.id] = (["solar_detail", "byd_diag"], {"byd": byd_data})
+
     return enrichments
+
+
+_BYD_DEFAULT_ENTITIES: dict[str, str] = {
+    "calibration_active": "input_boolean.byd_kalibrierung_aktiv",
+    "calibration_auto": "input_boolean.byd_kalibrierung_auto_monatlich",
+    "calibration_status": "input_select.byd_kalibrierung_status",
+    "calibration_last": "input_datetime.byd_kalibrierung_letzte",
+    "calibration_interval": "input_number.byd_kalibrierung_intervall_tage",
+    "discharge_limit_switch": "switch.heizungskeller_gemeinholzer_begrenzung_der_entladeleistung_der_batterie",
+    "discharge_limit_number": "number.heizungskeller_gemeinholzer_grenzwert_fur_die_entladeleistung_der_batterie",
+    "min_reserve_number": "number.heizungskeller_gemeinholzer_mindestreserve_der_batterie",
+}
+
+
+def _clean_state_str(st: dict[str, Any] | None) -> str | None:
+    if not isinstance(st, dict):
+        return None
+    val = str(st.get("state") or "").strip()
+    if not val or val.lower() in ("unknown", "unavailable", "none"):
+        return None
+    return val
+
+
+def extract_byd_fronius_enrichment(
+    states: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Extract BYD HVS tower telemetry, calibration status & Fronius quick-control states from HA /api/states."""
+    state_map: dict[str, dict[str, Any]] = {
+        str(s.get("entity_id") or ""): s for s in states if isinstance(s, dict)
+    }
+
+    # Towers 1 & 2 read-only live status
+    towers: list[dict[str, Any]] = []
+    for t_num in (1, 2):
+        soh = _safe_int((state_map.get(f"sensor.byd_tower_{t_num}_state_of_health") or {}).get("state"))
+        soc_diag = _safe_float((state_map.get(f"sensor.byd_tower_{t_num}_soc_diagnosis") or {}).get("state"))
+        max_mv = _safe_int((state_map.get(f"sensor.byd_tower_{t_num}_max_cell_voltage_mv") or {}).get("state"))
+        min_mv = _safe_int((state_map.get(f"sensor.byd_tower_{t_num}_min_cell_voltage_mv") or {}).get("state"))
+        bal_cnt = _safe_int((state_map.get(f"sensor.byd_tower_{t_num}_balancing_count") or {}).get("state"))
+
+        module_deltas: dict[str, int] = {}
+        for m_idx in (1, 2, 3, 4):
+            m_val = _safe_int(
+                (state_map.get(f"sensor.byd_t{t_num}_modul_{m_idx}_spannungs_delta") or {}).get("state")
+            )
+            if m_val is not None:
+                module_deltas[f"m{m_idx}"] = m_val
+
+        if any(v is not None for v in (soh, soc_diag, max_mv, min_mv, bal_cnt)) or module_deltas:
+            tower_entry: dict[str, Any] = {"tower": t_num}
+            if soh is not None:
+                tower_entry["soh_pct"] = soh
+            if soc_diag is not None:
+                tower_entry["soc_diag_pct"] = soc_diag
+            if max_mv is not None:
+                tower_entry["max_cell_mv"] = max_mv
+            if min_mv is not None:
+                tower_entry["min_cell_mv"] = min_mv
+            if max_mv is not None and min_mv is not None:
+                tower_entry["cell_delta_mv"] = max_mv - min_mv
+            if bal_cnt is not None:
+                tower_entry["balancing_count"] = bal_cnt
+            if module_deltas:
+                tower_entry["module_deltas_mv"] = module_deltas
+            towers.append(tower_entry)
+
+    err_num = _safe_int((state_map.get("sensor.byd_error_number") or {}).get("state"))
+    err_str = _clean_state_str(state_map.get("sensor.byd_error_string"))
+
+    # Calibration status & toggles
+    cal_active_st = state_map.get(_BYD_DEFAULT_ENTITIES["calibration_active"])
+    cal_auto_st = state_map.get(_BYD_DEFAULT_ENTITIES["calibration_auto"])
+    cal_status_st = state_map.get(_BYD_DEFAULT_ENTITIES["calibration_status"])
+    cal_last_st = state_map.get(_BYD_DEFAULT_ENTITIES["calibration_last"])
+    cal_interval_st = state_map.get(_BYD_DEFAULT_ENTITIES["calibration_interval"])
+
+    calibration: dict[str, Any] = {}
+    if cal_active_st is not None:
+        calibration["active"] = cal_active_st.get("state") == "on"
+    if cal_auto_st is not None:
+        calibration["auto_monthly"] = cal_auto_st.get("state") == "on"
+    cal_status_str = _clean_state_str(cal_status_st)
+    if cal_status_str is not None:
+        calibration["status"] = cal_status_str
+    cal_last_str = _clean_state_str(cal_last_st)
+    if cal_last_str is not None:
+        calibration["last_full_charge"] = cal_last_str
+    cal_interval = _safe_int((cal_interval_st or {}).get("state"))
+    if cal_interval is not None:
+        calibration["interval_days"] = cal_interval
+
+    # Fronius battery quick controls (discharge block + minimum reserve)
+    dis_sw_st = state_map.get(_BYD_DEFAULT_ENTITIES["discharge_limit_switch"])
+    dis_num_st = state_map.get(_BYD_DEFAULT_ENTITIES["discharge_limit_number"])
+    res_num_st = state_map.get(_BYD_DEFAULT_ENTITIES["min_reserve_number"])
+
+    controls: dict[str, Any] = {}
+    if dis_sw_st is not None or dis_num_st is not None:
+        dis_on = (dis_sw_st or {}).get("state") == "on"
+        dis_pct = _safe_float((dis_num_st or {}).get("state"))
+        controls["discharge_limit_on"] = dis_on
+        if dis_pct is not None:
+            controls["discharge_limit_pct"] = dis_pct
+        # Entladesperre (Akku halten) is active when discharge limit switch is ON and limit is 0 %
+        # (negative values like -15 % indicate forced grid charging during calibration)
+        controls["discharge_block_active"] = bool(
+            dis_on and dis_pct is not None and abs(dis_pct) <= 0.1
+        )
+    if res_num_st is not None:
+        res_pct = _safe_int(res_num_st.get("state"))
+        if res_pct is not None:
+            controls["min_reserve_pct"] = res_pct
+
+    if not towers and err_num is None and err_str is None and not calibration and not controls:
+        return None
+
+    entities_map = {
+        key: eid for key, eid in _BYD_DEFAULT_ENTITIES.items() if eid in state_map
+    }
+
+    byd_payload: dict[str, Any] = {
+        "towers": towers,
+        "entities": entities_map,
+    }
+    if err_num is not None:
+        byd_payload["error_number"] = err_num
+    if err_str is not None:
+        byd_payload["error_string"] = err_str
+    if calibration:
+        byd_payload["calibration"] = calibration
+    if controls:
+        byd_payload["controls"] = controls
+
+    return byd_payload
+

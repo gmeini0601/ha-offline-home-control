@@ -1359,7 +1359,12 @@
         const tileClasses = ["device-tile"];
         if (isOn) tileClasses.push("is-on");
         if (camera) tileClasses.push("type-camera");
-        else if (device.type === "fronius") tileClasses.push("type-fronius");
+        else if (device.type === "fronius") {
+          tileClasses.push("type-fronius");
+          if (extra.byd && extra.byd.calibration && extra.byd.calibration.active) {
+            tileClasses.push("is-calibrating");
+          }
+        }
         else if (device.type === "ha_wallbox") tileClasses.push("type-wallbox");
         else if (device.type === "ha_climate") tileClasses.push("type-climate");
         else if (device.type === "ha_powerstation") tileClasses.push("type-powerstation");
@@ -1470,8 +1475,21 @@
             rightBadgeHtml = `<span class="tile-power" title="Externer Shelly Add-On Sensor">${escapeHtml(tStr + hStr)}</span>`;
           }
         } else if (device.type === "fronius") {
-          const soc = typeof extra.battery_soc === "number" ? ` · Akku ${Math.round(extra.battery_soc)} %` : "";
-          stateLabel = `Solar${soc}`;
+          const socNum = typeof extra.battery_soc === "number" ? Math.round(extra.battery_soc) : null;
+          const battW = typeof extra.battery_w === "number" ? extra.battery_w : null;
+          if (socNum !== null) {
+            const flowStr =
+              battW !== null && Math.abs(battW) > 15
+                ? ` · ${battW < 0 ? "+" : "−"}${formatPower(Math.abs(battW))}`
+                : "";
+            stateLabel = `${socNum} %${flowStr}`;
+          } else {
+            stateLabel = "Solar";
+          }
+          const pvVal = formatPower(extra.pv_w ?? device.power_w ?? 0);
+          if (isOnline && pvVal !== null) {
+            rightBadgeHtml = `<span class="tile-power" title="Aktuelle PV-Erzeugung">PV ${escapeHtml(pvVal)}</span>`;
+          }
         } else {
           stateLabel = "Weboberfläche ↗";
         }
@@ -1504,6 +1522,15 @@
                   (device.type === "ha_pc" && safetyMode === "confirm")
                 ? `<span class="safety-pill confirm" title="Schaltschutz aktiv">🛡️</span>`
                 : "";
+
+        const froniusTileBadge =
+          device.type === "fronius" && extra.byd
+            ? extra.byd.error_number > 0
+              ? `<span class="fronius-tile-badge is-error" title="${escapeHtml(extra.byd.error_string || "BYD-Fehler")}">⚠ BYD Fehler</span>`
+              : extra.byd.calibration && extra.byd.calibration.active
+                ? `<span class="fronius-tile-badge is-calibrating" title="${escapeHtml(extra.byd.calibration.status || "BYD-Kalibrierung aktiv")}">⚡ Kalibrierung</span>`
+                : ""
+            : "";
 
         const powerText = formatPower(device.power_w);
         const showPower =
@@ -1587,6 +1614,7 @@
           <div class="tile-middle">
             <div class="tile-name">${escapeHtml(device.name)}</div>
             <div class="tile-room">${escapeHtml(subtitle)}</div>
+            ${froniusTileBadge}
           </div>
 
           <div class="tile-bottom">
@@ -4083,45 +4111,335 @@
       }
     }
 
-    // 2) Fronius Solar Detail Sheet
+    // 2) Fronius GEN24 Solar, BYD HVS & Calibration Detail Sheet
     if (device.type === "fronius") {
-      const kpis = [
-        { label: "PV-Erzeugung", val: formatPower(extra.pv_w ?? device.power_w ?? 0) || "0 W" },
-      ];
-      if (typeof extra.load_w === "number") {
-        kpis.push({ label: "Hausverbrauch", val: formatPower(extra.load_w) });
-      }
-      if (typeof extra.grid_w === "number") {
-        kpis.push({
-          label: extra.grid_w < 0 ? "Einspeisung" : "Netzbezug",
-          val: formatPower(Math.abs(extra.grid_w)),
-        });
-      }
-      if (typeof extra.battery_soc === "number") {
-        const battFlow =
-          typeof extra.battery_w === "number" && Math.abs(extra.battery_w) > 10
-            ? ` (${extra.battery_w < 0 ? "Lädt " : "Entlädt "}${formatPower(Math.abs(extra.battery_w))})`
-            : "";
-        kpis.push({ label: "BYD Speicher", val: `${Math.round(extra.battery_soc)} %${battFlow}` });
-      }
+      const pvW = typeof extra.pv_w === "number" ? extra.pv_w : (typeof device.power_w === "number" ? device.power_w : 0);
+      const loadW = typeof extra.load_w === "number" ? extra.load_w : null;
+      const gridW = typeof extra.grid_w === "number" ? extra.grid_w : null;
+      const battW = typeof extra.battery_w === "number" ? extra.battery_w : null;
+      const battSoc = typeof extra.battery_soc === "number" ? Math.round(extra.battery_soc) : null;
+
+      // 2.1 Kompakter Live-Energiefluss (4 Knoten: PV, Haus, Netz, BYD)
+      const pvActive = pvW > 15;
+      const gridImport = gridW !== null && gridW > 15;
+      const gridExport = gridW !== null && gridW < -15;
+      const battCharge = battW !== null && battW < -15;
+      const battDischarge = battW !== null && battW > 15;
+
+      const gridDir = gridImport
+        ? "↓ Netzbezug"
+        : gridExport
+          ? "↑ Einspeisung"
+          : "● Ausgeglichen";
+      const gridCls = gridImport ? "is-import" : gridExport ? "is-export" : "";
+
+      const battDir = battCharge
+        ? `▲ Lädt +${formatPower(Math.abs(battW))}`
+        : battDischarge
+          ? `▼ Entlädt −${formatPower(Math.abs(battW))}`
+          : extra.storage_charge_state || "● Bereit";
+      const battCls = battCharge ? "is-charge" : battDischarge ? "is-discharge" : "";
+
+      sections.push(`
+        <div class="fronius-flow-grid" aria-label="Live-Energiefluss">
+          <div class="fronius-flow-node node-pv ${pvActive ? "is-active" : ""}">
+            <div class="fronius-flow-head"><span class="fronius-flow-ico">☀</span><span>PV-Anlage</span></div>
+            <div class="fronius-flow-val">${escapeHtml(formatPower(pvW) || "0 W")}</div>
+            <div class="fronius-flow-dir">${pvActive ? "↓ Erzeugung" : "● Ruhe"}</div>
+          </div>
+          <div class="fronius-flow-node node-load">
+            <div class="fronius-flow-head"><span class="fronius-flow-ico">🏠</span><span>Haus</span></div>
+            <div class="fronius-flow-val">${escapeHtml(loadW !== null ? formatPower(loadW) : "–")}</div>
+            <div class="fronius-flow-dir">● Verbrauch</div>
+          </div>
+          <div class="fronius-flow-node node-grid ${gridCls}">
+            <div class="fronius-flow-head"><span class="fronius-flow-ico">⚡</span><span>Stromnetz</span></div>
+            <div class="fronius-flow-val">${escapeHtml(gridW !== null ? formatPower(Math.abs(gridW)) : "–")}</div>
+            <div class="fronius-flow-dir">${escapeHtml(gridDir)}</div>
+          </div>
+          <div class="fronius-flow-node node-batt ${battCls}">
+            <div class="fronius-flow-head"><span class="fronius-flow-ico">🔋</span><span>BYD Speicher</span></div>
+            <div class="fronius-flow-val">${battSoc !== null ? `${battSoc} %` : "–"}</div>
+            <div class="fronius-flow-dir">${escapeHtml(battDir)}</div>
+          </div>
+        </div>
+      `);
+
+      // 2.2 Erweiterte KPIs + Wechselrichter-Status + MPPT String 1 & 2
+      const kpis = [];
       if (typeof extra.day_kwh === "number") {
         kpis.push({
           label: "Tagesertrag",
           val: `${extra.day_kwh.toLocaleString("de-DE", { maximumFractionDigits: 2 })} kWh`,
         });
       }
+      if (typeof extra.total_kwh === "number") {
+        kpis.push({
+          label: "Gesamtertrag",
+          val: `${extra.total_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh`,
+        });
+      }
       if (typeof extra.autonomy_pct === "number") {
         kpis.push({ label: "Autarkiegrad", val: `${Math.round(extra.autonomy_pct)} %` });
       }
-      sections.push(`
-        <div class="detail-kpi-grid">
-          ${kpis
-            .map(
-              (k) => `<div class="detail-kpi"><span class="detail-kpi-label">${escapeHtml(k.label)}</span><span class="detail-kpi-val">${escapeHtml(k.val)}</span></div>`
-            )
-            .join("")}
-        </div>
-      `);
+      if (extra.inverter_status_label || typeof extra.inverter_status_code === "number") {
+        const errSuffix =
+          typeof extra.inverter_error_code === "number" && extra.inverter_error_code > 0
+            ? ` (Fehler ${extra.inverter_error_code})`
+            : "";
+        kpis.push({
+          label: "Wechselrichter",
+          val: `${extra.inverter_status_label || `Status ${extra.inverter_status_code}`}${errSuffix}`,
+        });
+      }
+      if (typeof extra.ac_freq_hz === "number") {
+        kpis.push({
+          label: "AC-Frequenz",
+          val: `${extra.ac_freq_hz.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Hz`,
+        });
+      }
+      if (typeof extra.storage_dc_v === "number" || typeof extra.storage_temp_c === "number") {
+        const parts = [];
+        if (typeof extra.storage_dc_v === "number") {
+          parts.push(`${extra.storage_dc_v.toLocaleString("de-DE", { maximumFractionDigits: 1 })} V`);
+        }
+        if (typeof extra.storage_temp_c === "number") {
+          parts.push(`${extra.storage_temp_c.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C`);
+        }
+        kpis.push({ label: "Speicher DC / Temp", val: parts.join(" · ") });
+      }
+      if (kpis.length) {
+        sections.push(`
+          <div class="detail-kpi-grid">
+            ${kpis
+              .map(
+                (k) => `<div class="detail-kpi"><span class="detail-kpi-label">${escapeHtml(k.label)}</span><span class="detail-kpi-val">${escapeHtml(k.val)}</span></div>`
+              )
+              .join("")}
+          </div>
+        `);
+      }
+
+      const mppt = extra.mppt && typeof extra.mppt === "object" ? extra.mppt : null;
+      if (mppt && (mppt.s1_v !== undefined || mppt.s2_v !== undefined || mppt.s1_w !== undefined || mppt.s2_w !== undefined)) {
+        const renderStringBox = (title, w, v, a) => {
+          const wStr = typeof w === "number" ? formatPower(w) : "0 W";
+          const vStr = typeof v === "number" ? `${v.toLocaleString("de-DE", { maximumFractionDigits: 1 })} V` : "– V";
+          const aStr = typeof a === "number" ? `${a.toLocaleString("de-DE", { maximumFractionDigits: 2 })} A` : "– A";
+          return `
+            <div class="fronius-mppt-card">
+              <span class="fronius-mppt-title">${escapeHtml(title)}</span>
+              <span class="fronius-mppt-watt">${escapeHtml(wStr)}</span>
+              <span class="fronius-mppt-meta">${escapeHtml(vStr)} · ${escapeHtml(aStr)}</span>
+            </div>
+          `;
+        };
+        const cellMeta = extra.storage_cell_status_label
+          ? `Zellen: ${extra.storage_cell_status_label}${extra.storage_enabled === false ? " (Deaktiviert)" : ""}`
+          : "";
+        sections.push(`
+          <div class="detail-section">
+            <div class="detail-section-head">
+              <span class="detail-section-title">MPPT Strings</span>
+              ${cellMeta ? `<span class="detail-section-val">${escapeHtml(cellMeta)}</span>` : ""}
+            </div>
+            <div class="fronius-mppt-grid">
+              ${renderStringBox("String 1", mppt.s1_w, mppt.s1_v, mppt.s1_a)}
+              ${renderStringBox("String 2", mppt.s2_w, mppt.s2_v, mppt.s2_a)}
+            </div>
+          </div>
+        `);
+      }
+
+      const byd = extra.byd && typeof extra.byd === "object" ? extra.byd : null;
+      if (byd) {
+        // 2.3 BYD HVS Turm-1 & Turm-2 Diagnose
+        const towers = Array.isArray(byd.towers) ? byd.towers : [];
+        if (towers.length || byd.error_number !== undefined || byd.error_string) {
+          const hasBydErr = typeof byd.error_number === "number" && byd.error_number > 0;
+          const errLabel = hasBydErr
+            ? `⚠ Fehler ${byd.error_number}${byd.error_string ? `: ${byd.error_string}` : ""}`
+            : `✓ ${byd.error_string && byd.error_string !== "No Error" ? byd.error_string : "Kein Fehler"}`;
+
+          const deltaClass = (mv) => {
+            if (typeof mv !== "number") return "neutral";
+            if (mv <= 5) return "ok";
+            if (mv <= 11) return "warn";
+            return "crit";
+          };
+
+          const towerCardsHtml = towers
+            .map((t) => {
+              const deltas = t.module_deltas_mv || {};
+              const modOrder = ["m4", "m3", "m2", "m1"];
+              const hasMods = modOrder.some((k) => typeof deltas[k] === "number");
+              const modHtml = hasMods
+                ? `<div class="byd-delta-row">
+                    ${modOrder
+                      .map((mk) => {
+                        const mv = deltas[mk];
+                        const cls = deltaClass(mv);
+                        const label = mk.toUpperCase();
+                        return `<div class="byd-delta-chip ${cls}"><span class="byd-delta-mod">${label}</span><span class="byd-delta-val">${typeof mv === "number" ? `${mv} mV` : "–"}</span></div>`;
+                      })
+                      .join("")}
+                  </div>`
+                : "";
+
+              const metaParts = [];
+              if (typeof t.max_cell_mv === "number") {
+                metaParts.push(`Max ${t.max_cell_mv} mV`);
+              }
+              if (typeof t.min_cell_mv === "number") {
+                metaParts.push(`Min ${t.min_cell_mv} mV`);
+              }
+              if (typeof t.cell_delta_mv === "number") {
+                metaParts.push(`Δ ${t.cell_delta_mv} mV`);
+              }
+              const balCount = typeof t.balancing_count === "number" ? t.balancing_count : null;
+              const balHtml =
+                balCount !== null
+                  ? `<span class="byd-bal-pill ${balCount > 0 ? "is-active" : ""}">Bal: ${balCount}</span>`
+                  : "";
+
+              return `
+                <div class="byd-tower-card">
+                  <div class="byd-tower-head">
+                    <span class="byd-tower-name">Turm ${escapeHtml(String(t.tower))}</span>
+                    <div class="byd-tower-badges">
+                      ${typeof t.soh_pct === "number" ? `<span class="byd-mini-stat">SOH <strong>${t.soh_pct} %</strong></span>` : ""}
+                      ${typeof t.soc_diag_pct === "number" ? `<span class="byd-mini-stat">SOC-Diag <strong>${t.soc_diag_pct.toLocaleString("de-DE", { maximumFractionDigits: 1 })} %</strong></span>` : ""}
+                    </div>
+                  </div>
+                  ${modHtml}
+                  <div class="byd-tower-foot">
+                    <span class="byd-tower-cells">${escapeHtml(metaParts.join(" · ") || "Zellwerte nicht verfügbar")}</span>
+                    ${balHtml}
+                  </div>
+                </div>
+              `;
+            })
+            .join("");
+
+          sections.push(`
+            <div class="detail-section">
+              <div class="detail-section-head">
+                <span class="detail-section-title">BYD HVS Diagnose</span>
+                <span class="byd-err-badge ${hasBydErr ? "is-error" : "is-ok"}">${escapeHtml(errLabel)}</span>
+              </div>
+              <div class="byd-towers-list">
+                ${towerCardsHtml}
+              </div>
+            </div>
+          `);
+        }
+
+        // 2.4 Kalibrierungsladung-Box
+        const cal = byd.calibration && typeof byd.calibration === "object" ? byd.calibration : null;
+        if (cal) {
+          const calActive = Boolean(cal.active);
+          const calAuto = Boolean(cal.auto_monthly);
+          const calStatusText = cal.status || (calActive ? "Aktiv" : "Bereit");
+          const isNotAus = calStatusText.toLowerCase().includes("not-aus") || calStatusText.toLowerCase().includes("fehler");
+          const statusCls = isNotAus ? "is-error" : calActive ? "is-active" : "is-idle";
+
+          let lastChargeText = "Unbekannt";
+          if (cal.last_full_charge) {
+            const norm = String(cal.last_full_charge).trim().replace(" ", "T");
+            const dt = new Date(norm);
+            if (!Number.isNaN(dt.getTime())) {
+              const dateStr = dt.toLocaleDateString("de-DE", {
+                day: "2-digit",
+                month: "2-digit",
+                year: "numeric",
+              });
+              const diffDays = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 86400000));
+              const ageStr =
+                diffDays === 0 ? "heute" : diffDays === 1 ? "vor 1 Tag" : `vor ${diffDays} Tagen`;
+              lastChargeText = `${dateStr} (${ageStr})`;
+            } else {
+              lastChargeText = String(cal.last_full_charge);
+            }
+          }
+          const intervalDays = typeof cal.interval_days === "number" ? cal.interval_days : null;
+
+          sections.push(`
+            <div class="detail-section fronius-cal-box ${calActive ? "is-cal-active" : ""}">
+              <div class="detail-section-head">
+                <span class="detail-section-title">Kalibrierungsladung</span>
+                <span class="fronius-cal-status ${statusCls}">${escapeHtml(calStatusText)}</span>
+              </div>
+              <div class="fronius-cal-meta">
+                <span>Letzte Vollladung: <strong>${escapeHtml(lastChargeText)}</strong></span>
+                ${intervalDays !== null ? `<span class="fronius-cal-interval">Intervall: ${intervalDays} Tage</span>` : ""}
+              </div>
+              <div class="detail-pill-row">
+                ${
+                  calActive
+                    ? `<button type="button" class="detail-pill danger" data-ctrl-action="fronius_calibration_active" data-ctrl-on="false">⏹ Sofort stoppen</button>`
+                    : `<button type="button" class="detail-pill success" data-ctrl-action="fronius_calibration_active" data-ctrl-on="true">▶ Kalibrierung starten</button>`
+                }
+              </div>
+              <div class="detail-switch-row">
+                <div class="detail-switch-info">
+                  <span class="detail-switch-title">Monatliche Automatik</span>
+                  <span class="detail-switch-sub">${calAuto ? "Automatische 3-Stufen-Kalibrierung aktiv" : "Manueller Modus (Automatik aus)"}</span>
+                </div>
+                <button type="button" class="detail-pill ${calAuto ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="fronius_calibration_auto" data-ctrl-on="${!calAuto}">
+                  ${calAuto ? "AN" : "AUS"}
+                </button>
+              </div>
+            </div>
+          `);
+        }
+
+        // 2.5 Speicher-Schnellaktionen (Entladesperre + Notstrom-Mindestreserve Presets)
+        const ctrls = byd.controls && typeof byd.controls === "object" ? byd.controls : null;
+        if (ctrls) {
+          const calActive = Boolean(byd.calibration && byd.calibration.active);
+          const disBlockOn = Boolean(ctrls.discharge_block_active);
+          const minRes = typeof ctrls.min_reserve_pct === "number" ? ctrls.min_reserve_pct : null;
+          const disSubText = calActive
+            ? "🔒 Gesperrt während aktiver Kalibrierung"
+            : disBlockOn
+              ? "Akku wird gehalten (Entladegrenze 0 %)"
+              : "Normale Akku-Entladung aktiv";
+
+          sections.push(`
+            <div class="detail-section">
+              <div class="detail-section-head">
+                <span class="detail-section-title">Speicher-Schnellaktionen</span>
+              </div>
+              <div class="detail-switch-row ${calActive ? "is-warn-locked" : ""}">
+                <div class="detail-switch-info">
+                  <span class="detail-switch-title">Entladesperre (Akku halten)</span>
+                  <span class="detail-switch-sub">${escapeHtml(disSubText)}</span>
+                </div>
+                <button type="button"
+                  class="detail-pill ${disBlockOn && !calActive ? "active" : ""} ${calActive ? "is-locked" : ""}"
+                  style="flex:0 0 auto"
+                  data-ctrl-action="fronius_discharge_block"
+                  data-ctrl-on="${!disBlockOn}"
+                  data-cal-locked="${calActive ? "1" : "0"}">
+                  ${calActive ? "🔒 Gesperrt" : disBlockOn ? "Aktiv" : "Aus"}
+                </button>
+              </div>
+              <div class="detail-section-head" style="margin-top:4px">
+                <span class="detail-section-title">Notstrom-Mindestreserve</span>
+                <span class="detail-section-val">${minRes !== null ? `${minRes} %` : "–"}</span>
+              </div>
+              <div class="detail-pill-row">
+                ${[5, 20, 50]
+                  .map(
+                    (pct) =>
+                      `<button type="button" class="detail-pill ${minRes === pct ? "active" : ""}" data-ctrl-action="fronius_min_reserve" data-ctrl-value="${pct}">${pct} %</button>`
+                  )
+                  .join("")}
+              </div>
+            </div>
+          `);
+        }
+      }
     }
 
     // 3) Fronius Wattpilot Wallbox Sheet
@@ -4638,6 +4956,9 @@
         payload.energy_kwh = Number(btn.dataset.ctrlKwh);
         toastMsg = `Next Trip Ziel: ${payload.energy_kwh} kWh`;
       }
+      if (btn.dataset.ctrlValue !== undefined) {
+        payload.value = Number(btn.dataset.ctrlValue);
+      }
       if (action === "wallbox_next_trip_time") {
         const timeInput = elDetailBody.querySelector("#detail-next-trip-time");
         const val = timeInput ? String(timeInput.value || "").trim() : "";
@@ -4661,6 +4982,55 @@
         toastMsg = "PC wird in Standby geschaltet";
       } else if (action === "pc_shutdown") {
         toastMsg = "PC wird heruntergefahren";
+      } else if (action === "fronius_calibration_active") {
+        toastMsg = payload.on
+          ? "BYD-Kalibrierungsladung gestartet"
+          : "BYD-Kalibrierungsladung gestoppt";
+      } else if (action === "fronius_calibration_auto") {
+        toastMsg = payload.on
+          ? "Monatliche Kalibrierungs-Automatik aktiviert"
+          : "Monatliche Kalibrierungs-Automatik deaktiviert";
+      } else if (action === "fronius_discharge_block") {
+        toastMsg = payload.on
+          ? "Entladesperre aktiviert (Akku halten)"
+          : "Entladesperre deaktiviert";
+      } else if (action === "fronius_min_reserve") {
+        toastMsg = `Notstrom-Mindestreserve auf ${payload.value} % gesetzt`;
+      }
+
+      // Fronius / BYD guards: calibration lock on Entladesperre + confirm before starting calibration
+      if (
+        action === "fronius_calibration_active" ||
+        action === "fronius_calibration_auto" ||
+        action === "fronius_discharge_block" ||
+        action === "fronius_min_reserve"
+      ) {
+        const targetId = activeDetailDeviceId;
+        const dev = state.devices.find((d) => d.id === targetId);
+        if (dev) {
+          if ((dev.safety_mode || "normal") === "readonly") {
+            showToast(`${dev.name}: Schaltschutz aktiv (Nur Messen)`, "info");
+            return;
+          }
+          if (action === "fronius_discharge_block" && btn.dataset.calLocked === "1") {
+            showToast(
+              "Entladesperre ist während aktiver BYD-Kalibrierung gesperrt.",
+              "info"
+            );
+            return;
+          }
+          if (action === "fronius_calibration_active" && payload.on === true) {
+            openConfirmModal({
+              title: "Kalibrierung starten?",
+              subtitle: `${dev.name} · BYD HVS 3-Stufen-Ladung`,
+              message:
+                "Möchtest du jetzt die 3-Stufen-Kalibrierungsladung für den BYD-Speicher starten? (Netzladung und Entladesperre werden automatisch gesteuert.)",
+              okLabel: "Ja, starten",
+              onConfirm: () => sendDeviceControl(targetId, payload, { toastMsg }),
+            });
+            return;
+          }
+        }
       }
 
       // Enforce Schaltschutz & Shutdown confirmation for ha_pc

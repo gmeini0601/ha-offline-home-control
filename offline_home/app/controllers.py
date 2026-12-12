@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import socket
@@ -98,6 +99,185 @@ def extract_fronius_energy(
         "source_name": source_name,
         "updated_at": utc_now_iso(),
     }
+
+
+_FRONIUS_STATUS_LABELS: dict[int, str] = {
+    0: "Startet",
+    1: "Startet",
+    2: "Startet",
+    3: "Startet",
+    4: "Startet",
+    5: "Startet",
+    6: "Startet",
+    7: "Betrieb",
+    8: "Standby",
+    9: "Bootvorgang",
+    10: "Fehler",
+    11: "Nacht / Standby",
+    12: "Notstrom",
+    13: "Kalibrierung",
+}
+
+_FRONIUS_CELL_STATUS_LABELS: dict[int, str] = {
+    0: "Offline",
+    1: "Bereit",
+    2: "Warnung",
+    3: "Normal",
+    4: "Laden",
+    5: "Entladen",
+}
+
+
+def _fronius_num(block: dict[str, Any], key: str, digits: int = 1) -> float | None:
+    """Safely extract a numeric value from a Fronius Solar API field (either {'Value': x} or raw number)."""
+    raw = block.get(key)
+    if isinstance(raw, dict):
+        raw = raw.get("Value")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        return round(float(raw), digits)
+    except (TypeError, ValueError):
+        return None
+
+
+def _fronius_int(block: dict[str, Any], key: str) -> int | None:
+    raw = block.get(key)
+    if isinstance(raw, dict):
+        raw = raw.get("Value")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        return int(round(float(raw)))
+    except (TypeError, ValueError):
+        return None
+
+
+def extract_fronius_inverter_data(payload: dict[str, Any]) -> dict[str, Any]:
+    """Extract MPPT String 1 & 2 (UDC/IDC/W), AC frequency, status & error code from CommonInverterData."""
+    data_block = payload.get("Body", {}).get("Data")
+    if not isinstance(data_block, dict):
+        return {}
+
+    result: dict[str, Any] = {}
+
+    s1_v = _fronius_num(data_block, "UDC", 1)
+    s1_a = _fronius_num(data_block, "IDC", 2)
+    s2_v = _fronius_num(data_block, "UDC_2", 1)
+    s2_a = _fronius_num(data_block, "IDC_2", 2)
+
+    mppt: dict[str, Any] = {}
+    if s1_v is not None:
+        mppt["s1_v"] = s1_v
+    if s1_a is not None:
+        mppt["s1_a"] = s1_a
+    if s1_v is not None and s1_a is not None:
+        mppt["s1_w"] = round(max(0.0, s1_v * s1_a), 1)
+    if s2_v is not None:
+        mppt["s2_v"] = s2_v
+    if s2_a is not None:
+        mppt["s2_a"] = s2_a
+    if s2_v is not None and s2_a is not None:
+        mppt["s2_w"] = round(max(0.0, s2_v * s2_a), 1)
+    if mppt:
+        result["mppt"] = mppt
+
+    ac_freq = _fronius_num(data_block, "FAC", 2)
+    if ac_freq is not None:
+        result["ac_freq_hz"] = ac_freq
+
+    dev_status = data_block.get("DeviceStatus")
+    if isinstance(dev_status, dict):
+        status_code = _fronius_int(dev_status, "StatusCode")
+        error_code = _fronius_int(dev_status, "ErrorCode")
+        if status_code is not None:
+            result["inverter_status_code"] = status_code
+            result["inverter_status_label"] = _FRONIUS_STATUS_LABELS.get(
+                status_code, f"Status {status_code}"
+            )
+        if error_code is not None:
+            result["inverter_error_code"] = error_code
+
+    return result
+
+
+def extract_fronius_storage_data(
+    payload: dict[str, Any], *, battery_w: float | None = None
+) -> dict[str, Any]:
+    """Extract battery DC voltage, temperature, cell state, enable flag & charge state from GetStorageRealtimeData."""
+    data_block = payload.get("Body", {}).get("Data")
+    if not isinstance(data_block, dict):
+        return {}
+
+    controller: dict[str, Any] | None = None
+    if isinstance(data_block.get("Controller"), dict):
+        controller = data_block["Controller"]
+    else:
+        for entry in data_block.values():
+            if isinstance(entry, dict) and isinstance(entry.get("Controller"), dict):
+                controller = entry["Controller"]
+                break
+
+    if not controller:
+        return {}
+
+    result: dict[str, Any] = {}
+    dc_v = _fronius_num(controller, "Voltage_DC", 1)
+    dc_a = _fronius_num(controller, "Current_DC", 2)
+    temp_c = _fronius_num(controller, "Temperature_Cell", 1)
+    cell_status = _fronius_int(controller, "Status_BatteryCell")
+
+    if dc_v is not None:
+        result["storage_dc_v"] = dc_v
+    if dc_a is not None:
+        result["storage_dc_a"] = dc_a
+    if temp_c is not None:
+        result["storage_temp_c"] = temp_c
+    if cell_status is not None:
+        result["storage_cell_status"] = cell_status
+        result["storage_cell_status_label"] = _FRONIUS_CELL_STATUS_LABELS.get(
+            cell_status, f"Status {cell_status}"
+        )
+
+    raw_enable = controller.get("Enable")
+    if raw_enable is not None:
+        if isinstance(raw_enable, bool):
+            result["storage_enabled"] = raw_enable
+        else:
+            try:
+                result["storage_enabled"] = int(round(float(raw_enable))) != 0
+            except (TypeError, ValueError):
+                pass
+
+    details = controller.get("Details")
+    if isinstance(details, dict):
+        model_parts = [
+            str(details.get(k) or "").strip()
+            for k in ("Manufacturer", "Model")
+            if str(details.get(k) or "").strip()
+        ]
+        if model_parts:
+            result["storage_model"] = " ".join(model_parts)
+
+    # Derive charge/discharge state cleanly (prefer PowerFlow battery_w sign if provided)
+    if battery_w is not None:
+        if battery_w < -15.0:
+            result["storage_charge_state"] = "Lädt"
+        elif battery_w > 15.0:
+            result["storage_charge_state"] = "Entlädt"
+        else:
+            result["storage_charge_state"] = "Standby"
+    elif dc_a is not None:
+        if dc_a > 0.1:
+            result["storage_charge_state"] = "Lädt"
+        elif dc_a < -0.1:
+            result["storage_charge_state"] = "Entlädt"
+        else:
+            result["storage_charge_state"] = "Standby"
+    elif cell_status in (4, 5):
+        result["storage_charge_state"] = _FRONIUS_CELL_STATUS_LABELS[cell_status]
+
+    return result
 
 
 GEN2_COMPONENT_PREFIXES: tuple[tuple[str, str], ...] = (
@@ -988,10 +1168,27 @@ class DeviceControllerManager:
 
             await asyncio.sleep(self.fronius_poll_interval)
 
+    async def _fetch_fronius_optional_json(
+        self, url: str, *, timeout: float = 1.8
+    ) -> dict[str, Any] | None:
+        if not self._http_session:
+            return None
+        try:
+            async with self._http_session.get(
+                url, timeout=aiohttp.ClientTimeout(total=timeout)
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json(content_type=None)
+                return data if isinstance(data, dict) else None
+        except Exception:  # noqa: BLE001
+            return None
+
     async def _poll_single_fronius(self, device: Device) -> None:
         if not self._http_session:
             return
-        url = f"http://{device.ip}/solar_api/v1/GetPowerFlowRealtimeData.fcgi"
+        base = f"http://{device.ip}/solar_api/v1"
+        url = f"{base}/GetPowerFlowRealtimeData.fcgi"
         try:
             async with self._http_session.get(
                 url, timeout=aiohttp.ClientTimeout(total=2.5)
@@ -1020,7 +1217,7 @@ class DeviceControllerManager:
                             {"type": "energy_update", "energy": energy}
                         )
 
-                    fronius_extra = {
+                    fronius_extra: dict[str, Any] = {
                         "pv_w": energy.get("pv_w"),
                         "load_w": energy.get("load_w"),
                         "grid_w": energy.get("grid_w"),
@@ -1030,6 +1227,25 @@ class DeviceControllerManager:
                         "day_kwh": energy.get("day_kwh"),
                         "total_kwh": energy.get("total_kwh"),
                     }
+
+                    # Optional local inverter & storage diagnostics (short timeout, fault-tolerant)
+                    inv_url = f"{base}/GetInverterRealtimeData.fcgi?Scope=Device&DeviceId=1&DataCollection=CommonInverterData"
+                    sto_url = f"{base}/GetStorageRealtimeData.cgi?Scope=System"
+                    inv_payload, sto_payload = await asyncio.gather(
+                        self._fetch_fronius_optional_json(inv_url, timeout=1.8),
+                        self._fetch_fronius_optional_json(sto_url, timeout=1.8),
+                    )
+                    if inv_payload is not None:
+                        inv_extra = extract_fronius_inverter_data(inv_payload)
+                        if inv_extra:
+                            fronius_extra.update(inv_extra)
+                    if sto_payload is not None:
+                        sto_extra = extract_fronius_storage_data(
+                            sto_payload, battery_w=energy.get("battery_w")
+                        )
+                        if sto_extra:
+                            fronius_extra.update(sto_extra)
+
                     updated, changed = await self.store.update_runtime_state(
                         device.id,
                         power_w=energy["pv_w"],
@@ -1429,6 +1645,8 @@ class DeviceControllerManager:
             return await self._control_shelly_gen1(device, req)
         if device.type == "shelly_gen2":
             return await self._control_shelly_gen2(device, req)
+        if device.type == "fronius":
+            return await self._control_fronius_byd(device, req)
         if device.type in ("ha_wallbox", "ha_climate", "ha_powerstation", "ha_pc") or action == "router_guest_wifi":
             return await self._control_ha_rich(device, req)
 
@@ -2034,3 +2252,152 @@ class DeviceControllerManager:
             {"type": "device_update", "device": updated.model_dump(mode="json")}
         )
         return updated
+
+    async def _control_fronius_byd(
+        self, device: Device, req: DeviceControlRequest
+    ) -> Device:
+        """Execute BYD HVS calibration and Fronius battery quick-control actions via HA bridge."""
+        if not self.ha_client.enabled:
+            raise RuntimeError(
+                "Home-Assistant-Bridge nicht verfügbar (Offline-Modus)."
+            )
+
+        action = (req.action or "").strip().lower()
+        byd = copy.deepcopy(device.extra.get("byd") or {})
+        entities = byd.get("entities") or {}
+        calibration = byd.setdefault("calibration", {})
+        controls = byd.setdefault("controls", {})
+
+        cal_active_eid = entities.get(
+            "calibration_active", "input_boolean.byd_kalibrierung_aktiv"
+        )
+        cal_auto_eid = entities.get(
+            "calibration_auto", "input_boolean.byd_kalibrierung_auto_monatlich"
+        )
+        dis_sw_eid = entities.get(
+            "discharge_limit_switch",
+            "switch.heizungskeller_gemeinholzer_begrenzung_der_entladeleistung_der_batterie",
+        )
+        dis_num_eid = entities.get(
+            "discharge_limit_number",
+            "number.heizungskeller_gemeinholzer_grenzwert_fur_die_entladeleistung_der_batterie",
+        )
+        res_num_eid = entities.get(
+            "min_reserve_number",
+            "number.heizungskeller_gemeinholzer_mindestreserve_der_batterie",
+        )
+
+        # Ordered list of HA service calls: (domain, service, payload)
+        service_calls: list[tuple[str, str, dict[str, Any]]] = []
+
+        if action == "fronius_calibration_active":
+            want_on = (
+                (not bool(calibration.get("active")))
+                if req.on is None
+                else bool(req.on)
+            )
+            service_calls.append(
+                (
+                    "input_boolean",
+                    "turn_on" if want_on else "turn_off",
+                    {"entity_id": cal_active_eid},
+                )
+            )
+            calibration["active"] = want_on
+            if not want_on:
+                calibration["status"] = "Bereit (Automatik)"
+        elif action == "fronius_calibration_auto":
+            want_on = (
+                (not bool(calibration.get("auto_monthly")))
+                if req.on is None
+                else bool(req.on)
+            )
+            service_calls.append(
+                (
+                    "input_boolean",
+                    "turn_on" if want_on else "turn_off",
+                    {"entity_id": cal_auto_eid},
+                )
+            )
+            calibration["auto_monthly"] = want_on
+        elif action == "fronius_discharge_block":
+            if bool(calibration.get("active")):
+                raise PermissionError(
+                    "Entladesperre ist während aktiver BYD-Kalibrierung gesperrt."
+                )
+            want_on = (
+                (not bool(controls.get("discharge_block_active")))
+                if req.on is None
+                else bool(req.on)
+            )
+            if want_on:
+                service_calls.append(
+                    (
+                        "number",
+                        "set_value",
+                        {"entity_id": dis_num_eid, "value": 0},
+                    )
+                )
+                service_calls.append(
+                    ("switch", "turn_on", {"entity_id": dis_sw_eid})
+                )
+                controls["discharge_limit_pct"] = 0.0
+                controls["discharge_limit_on"] = True
+                controls["discharge_block_active"] = True
+            else:
+                service_calls.append(
+                    ("switch", "turn_off", {"entity_id": dis_sw_eid})
+                )
+                controls["discharge_limit_on"] = False
+                controls["discharge_block_active"] = False
+        elif action == "fronius_min_reserve":
+            raw_val = req.value
+            if raw_val is None:
+                raise ValueError("Mindestreserve-Wert (%) fehlt.")
+            try:
+                pct = int(round(float(raw_val)))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Ungültiger Mindestreserve-Wert.") from exc
+            if not (0 <= pct <= 100):
+                raise ValueError("Mindestreserve muss zwischen 0 % und 100 % liegen.")
+            service_calls.append(
+                (
+                    "number",
+                    "set_value",
+                    {"entity_id": res_num_eid, "value": pct},
+                )
+            )
+            controls["min_reserve_pct"] = pct
+        else:
+            raise ValueError(f"Unbekannte Fronius-Steuerungsaktion: '{req.action}'")
+
+        sess = self._http_session
+        owns = False
+        if sess is None or sess.closed:
+            sess = aiohttp.ClientSession()
+            owns = True
+        try:
+            for domain, service, payload in service_calls:
+                ok = await self.ha_client.call_service(
+                    sess, domain, service, payload, timeout=12.0
+                )
+                if not ok:
+                    raise RuntimeError(
+                        f"Home-Assistant-Dienst {domain}.{service} konnte nicht ausgeführt werden."
+                    )
+        finally:
+            if owns:
+                await sess.close()
+
+        updated, _ = await self.store.update_runtime_state(
+            device.id,
+            online=True,
+            extra={"byd": byd},
+            persist=True,
+        )
+        assert updated is not None
+        await self.ws_bridge.broadcast(
+            {"type": "device_update", "device": updated.model_dump(mode="json")}
+        )
+        return updated
+

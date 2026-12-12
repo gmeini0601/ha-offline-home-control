@@ -3399,6 +3399,380 @@ def test_keller_pc_three_state_standby_vs_off_detection() -> None:
     assert pc_sens.extra["pc_state"] == "standby"
 
 
+@pytest.mark.asyncio
+async def test_fronius_solar_api_extractors_and_polling_offline_tolerant(
+    tmp_path: Path,
+) -> None:
+    from app.controllers import (
+        extract_fronius_inverter_data,
+        extract_fronius_storage_data,
+    )
+
+    # 1. CommonInverterData extractor (full payload)
+    inv_payload = {
+        "Body": {
+            "Data": {
+                "UDC": {"Unit": "V", "Value": 520.4},
+                "IDC": {"Unit": "A", "Value": 4.5},
+                "UDC_2": {"Unit": "V", "Value": 310.0},
+                "IDC_2": {"Unit": "A", "Value": 2.0},
+                "FAC": {"Unit": "Hz", "Value": 50.01},
+                "DeviceStatus": {"StatusCode": 7, "ErrorCode": 0},
+            }
+        }
+    }
+    inv_data = extract_fronius_inverter_data(inv_payload)
+    assert inv_data["mppt"] == {
+        "s1_v": 520.4,
+        "s1_a": 4.5,
+        "s1_w": 2341.8,
+        "s2_v": 310.0,
+        "s2_a": 2.0,
+        "s2_w": 620.0,
+    }
+    assert inv_data["ac_freq_hz"] == 50.01
+    assert inv_data["inverter_status_code"] == 7
+    assert inv_data["inverter_status_label"] == "Betrieb"
+    assert inv_data["inverter_error_code"] == 0
+
+    # Missing/partial fields must never crash
+    assert extract_fronius_inverter_data({}) == {}
+    partial_inv = extract_fronius_inverter_data(
+        {"Body": {"Data": {"UDC": {"Value": 400.0}, "DeviceStatus": {"StatusCode": 11}}}}
+    )
+    assert partial_inv["mppt"] == {"s1_v": 400.0}
+    assert partial_inv["inverter_status_label"] == "Nacht / Standby"
+
+    # 2. StorageRealtimeData extractor (full + missing)
+    sto_payload = {
+        "Body": {
+            "Data": {
+                "0": {
+                    "Controller": {
+                        "Voltage_DC": 423.3,
+                        "Current_DC": 7.1,
+                        "Temperature_Cell": 22.8,
+                        "Status_BatteryCell": 3.0,
+                        "Enable": 1,
+                        "Details": {"Manufacturer": "BYD", "Model": "Battery-Box Premium HVS"},
+                    }
+                }
+            }
+        }
+    }
+    sto_data = extract_fronius_storage_data(sto_payload, battery_w=-3005.0)
+    assert sto_data["storage_dc_v"] == 423.3
+    assert sto_data["storage_temp_c"] == 22.8
+    assert sto_data["storage_cell_status"] == 3
+    assert sto_data["storage_cell_status_label"] == "Normal"
+    assert sto_data["storage_enabled"] is True
+    assert sto_data["storage_charge_state"] == "Lädt"
+    assert "BYD" in sto_data["storage_model"]
+    assert extract_fronius_storage_data({}) == {}
+
+    # 3. Live _poll_single_fronius against mock Fronius server (both full & fault-tolerant partial)
+    fail_optional = False
+
+    async def handle_powerflow(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "Body": {
+                    "Data": {
+                        "Site": {
+                            "P_PV": 2960.0,
+                            "P_Load": -850.0,
+                            "P_Grid": -110.0,
+                            "P_Akku": -2000.0,
+                            "rel_Autonomy": 100.0,
+                            "E_Day": 12450.0,
+                            "E_Total": 38719700.0,
+                        },
+                        "Inverters": {"1": {"SOC": 42.4}},
+                    }
+                }
+            }
+        )
+
+    async def handle_inv(_request: web.Request) -> web.Response:
+        if fail_optional:
+            return web.Response(status=500, text="error")
+        return web.json_response(inv_payload)
+
+    async def handle_sto(_request: web.Request) -> web.Response:
+        if fail_optional:
+            return web.Response(status=404, text="not found")
+        return web.json_response(sto_payload)
+
+    mock_web = web.Application()
+    mock_web.router.add_get("/solar_api/v1/GetPowerFlowRealtimeData.fcgi", handle_powerflow)
+    mock_web.router.add_get("/solar_api/v1/GetInverterRealtimeData.fcgi", handle_inv)
+    mock_web.router.add_get("/solar_api/v1/GetStorageRealtimeData.cgi", handle_sto)
+    runner = web.AppRunner(mock_web)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    try:
+        settings = AppSettings(
+            data_dir=tmp_path,
+            devices_file=tmp_path / "devices.json",
+            subnet="192.168.178.0/24",
+            scan_timeout=0.5,
+            gen1_poll_interval=60,
+            fronius_poll_interval=60,
+            supervisor_token=None,  # Pure offline mode (no HA)
+            supervisor_api_base="http://supervisor/core/api",
+            arp_table_path=tmp_path / "arp",
+        )
+        app = create_app(settings)
+        rt = app.state.runtime
+        rt.store.load_sync()
+        dev = Device(
+            id="fronius-gen24-1",
+            ip=f"127.0.0.1:{port}",
+            type="fronius",
+            name="Fronius GEN24",
+            room="Heizungskeller",
+            web_url=f"http://127.0.0.1:{port}",
+            visible=True,
+        )
+        await rt.store.merge_scan_results([dev])
+
+        async with aiohttp.ClientSession() as sess:
+            rt.controllers._http_session = sess
+            await rt.controllers._poll_single_fronius(dev)
+            updated = await rt.store.get_device(dev.id)
+            assert updated is not None
+            # Existing PowerFlow keys preserved
+            assert updated.extra["pv_w"] == 2960.0
+            assert updated.extra["load_w"] == 850.0
+            assert updated.extra["grid_w"] == -110.0
+            assert updated.extra["battery_w"] == -2000.0
+            assert updated.extra["battery_soc"] == 42.0
+            assert updated.extra["autonomy_pct"] == 100.0
+            assert updated.extra["day_kwh"] == 12.45
+            assert updated.extra["total_kwh"] == 38719.7
+            # Extended local diagnostics added
+            assert updated.extra["mppt"]["s1_w"] == 2341.8
+            assert updated.extra["mppt"]["s2_w"] == 620.0
+            assert updated.extra["ac_freq_hz"] == 50.01
+            assert updated.extra["inverter_status_code"] == 7
+            assert updated.extra["storage_dc_v"] == 423.3
+            assert updated.extra["storage_temp_c"] == 22.8
+            assert "byd" not in updated.extra  # Offline mode without HA
+
+            # Now simulate failing optional endpoints -> PowerFlow still succeeds cleanly
+            fail_optional = True
+            await rt.controllers._poll_single_fronius(dev)
+            updated2 = await rt.store.get_device(dev.id)
+            assert updated2 is not None
+            assert updated2.extra["pv_w"] == 2960.0
+            rt.controllers._http_session = None
+
+        # Offline control call returns clean HTTP 502 without crashing
+        with TestClient(app) as client:
+            r_off = client.post(
+                f"/api/devices/{dev.id}/control",
+                json={"action": "fronius_min_reserve", "value": 20},
+            )
+            assert r_off.status_code == 502
+            assert "Offline" in r_off.json()["detail"] or "nicht verfügbar" in r_off.json()["detail"]
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_fronius_byd_ha_enrichment_and_control_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.ha_rich import build_web_enrichments_from_states, extract_byd_fronius_enrichment
+
+    # Graceful None when no BYD/Fronius entities exist in HA
+    assert extract_byd_fronius_enrichment([]) is None
+    assert extract_byd_fronius_enrichment([{"entity_id": "sensor.other", "state": "1"}]) is None
+
+    byd_states = [
+        {"entity_id": "sensor.byd_tower_1_state_of_health", "state": "92", "attributes": {}},
+        {"entity_id": "sensor.byd_tower_2_state_of_health", "state": "95", "attributes": {}},
+        {"entity_id": "sensor.byd_tower_1_soc_diagnosis", "state": "60.1", "attributes": {}},
+        {"entity_id": "sensor.byd_tower_2_soc_diagnosis", "state": "23.3", "attributes": {}},
+        {"entity_id": "sensor.byd_tower_1_max_cell_voltage_mv", "state": "3314", "attributes": {}},
+        {"entity_id": "sensor.byd_tower_1_min_cell_voltage_mv", "state": "3295", "attributes": {}},
+        {"entity_id": "sensor.byd_tower_2_max_cell_voltage_mv", "state": "3304", "attributes": {}},
+        {"entity_id": "sensor.byd_tower_2_min_cell_voltage_mv", "state": "3292", "attributes": {}},
+        {"entity_id": "sensor.byd_tower_1_balancing_count", "state": "0", "attributes": {}},
+        {"entity_id": "sensor.byd_tower_2_balancing_count", "state": "2", "attributes": {}},
+        {"entity_id": "sensor.byd_t1_modul_1_spannungs_delta", "state": "11", "attributes": {}},
+        {"entity_id": "sensor.byd_t1_modul_2_spannungs_delta", "state": "7", "attributes": {}},
+        {"entity_id": "sensor.byd_t1_modul_3_spannungs_delta", "state": "6", "attributes": {}},
+        {"entity_id": "sensor.byd_t1_modul_4_spannungs_delta", "state": "14", "attributes": {}},
+        {"entity_id": "sensor.byd_t2_modul_1_spannungs_delta", "state": "2", "attributes": {}},
+        {"entity_id": "sensor.byd_t2_modul_2_spannungs_delta", "state": "11", "attributes": {}},
+        {"entity_id": "sensor.byd_t2_modul_3_spannungs_delta", "state": "4", "attributes": {}},
+        {"entity_id": "sensor.byd_t2_modul_4_spannungs_delta", "state": "2", "attributes": {}},
+        {"entity_id": "sensor.byd_error_number", "state": "0", "attributes": {}},
+        {"entity_id": "sensor.byd_error_string", "state": "No Error", "attributes": {}},
+        {"entity_id": "input_boolean.byd_kalibrierung_aktiv", "state": "on", "attributes": {}},
+        {"entity_id": "input_boolean.byd_kalibrierung_auto_monatlich", "state": "on", "attributes": {}},
+        {"entity_id": "input_select.byd_kalibrierung_status", "state": "Phase 1: Hauptladung (~3000 W)", "attributes": {}},
+        {"entity_id": "input_datetime.byd_kalibrierung_letzte", "state": "2026-11-23 12:00:00", "attributes": {}},
+        {"entity_id": "input_number.byd_kalibrierung_intervall_tage", "state": "30.0", "attributes": {}},
+        {"entity_id": "switch.heizungskeller_gemeinholzer_begrenzung_der_entladeleistung_der_batterie", "state": "on", "attributes": {}},
+        {"entity_id": "number.heizungskeller_gemeinholzer_grenzwert_fur_die_entladeleistung_der_batterie", "state": "-15.0", "attributes": {}},
+        {"entity_id": "number.heizungskeller_gemeinholzer_mindestreserve_der_batterie", "state": "5.0", "attributes": {}},
+    ]
+
+    fronius_dev = Device(
+        id="fronius-gen24-ha",
+        ip="192.168.178.40",
+        type="fronius",
+        name="Fronius GEN24",
+        room="Heizungskeller",
+        web_url="http://192.168.178.40",
+        visible=True,
+    )
+    enrichments = build_web_enrichments_from_states(byd_states, [fronius_dev])
+    assert fronius_dev.id in enrichments
+    caps, extra = enrichments[fronius_dev.id]
+    assert "byd_diag" in caps
+    byd = extra["byd"]
+    assert len(byd["towers"]) == 2
+    assert byd["towers"][0]["soh_pct"] == 92
+    assert byd["towers"][0]["cell_delta_mv"] == 19
+    assert byd["towers"][0]["module_deltas_mv"] == {"m1": 11, "m2": 7, "m3": 6, "m4": 14}
+    assert byd["towers"][1]["balancing_count"] == 2
+    assert byd["error_number"] == 0
+    assert byd["calibration"]["active"] is True
+    assert byd["calibration"]["auto_monthly"] is True
+    assert byd["calibration"]["interval_days"] == 30
+    # -15 % during calibration is forced grid charge, NOT Entladesperre (0 %)
+    assert byd["controls"]["discharge_block_active"] is False
+    assert byd["controls"]["min_reserve_pct"] == 5
+
+    fronius_dev.capabilities = caps
+    fronius_dev.extra = extra
+
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token="test-ha-token",
+        supervisor_api_base="http://127.0.0.1:1/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+    await app.state.runtime.store.merge_scan_results([fronius_dev])
+
+    service_calls: list[tuple[str, str, dict]] = []
+
+    async def _fake_call_service(session, domain: str, service: str, data: dict, *, timeout: float = 5.0) -> bool:
+        service_calls.append((domain, service, data))
+        return True
+
+    monkeypatch.setattr(app.state.runtime.ha_client, "call_service", _fake_call_service)
+
+    with TestClient(app) as client:
+        # 1. Entladesperre must be blocked (HTTP 403) while calibration is active
+        r_blocked = client.post(
+            f"/api/devices/{fronius_dev.id}/control",
+            json={"action": "fronius_discharge_block", "on": True},
+        )
+        assert r_blocked.status_code == 403
+        assert service_calls == []
+
+        # 2. Stop calibration
+        r_stop = client.post(
+            f"/api/devices/{fronius_dev.id}/control",
+            json={"action": "fronius_calibration_active", "on": False},
+        )
+        assert r_stop.status_code == 200
+        assert r_stop.json()["device"]["extra"]["byd"]["calibration"]["active"] is False
+
+        # 3. Now activate Entladesperre -> sets number=0 and switch=on
+        r_block_on = client.post(
+            f"/api/devices/{fronius_dev.id}/control",
+            json={"action": "fronius_discharge_block", "on": True},
+        )
+        assert r_block_on.status_code == 200
+        assert r_block_on.json()["device"]["extra"]["byd"]["controls"]["discharge_block_active"] is True
+
+        # 4. Deactivate Entladesperre -> sets switch=off
+        r_block_off = client.post(
+            f"/api/devices/{fronius_dev.id}/control",
+            json={"action": "fronius_discharge_block", "on": False},
+        )
+        assert r_block_off.status_code == 200
+        assert r_block_off.json()["device"]["extra"]["byd"]["controls"]["discharge_block_active"] is False
+
+        # 5. Min reserve preset 20 %
+        r_res = client.post(
+            f"/api/devices/{fronius_dev.id}/control",
+            json={"action": "fronius_min_reserve", "value": 20},
+        )
+        assert r_res.status_code == 200
+        assert r_res.json()["device"]["extra"]["byd"]["controls"]["min_reserve_pct"] == 20
+
+        # 6. Toggle monthly auto off & start calibration
+        r_auto = client.post(
+            f"/api/devices/{fronius_dev.id}/control",
+            json={"action": "fronius_calibration_auto", "on": False},
+        )
+        assert r_auto.status_code == 200
+        assert r_auto.json()["device"]["extra"]["byd"]["calibration"]["auto_monthly"] is False
+
+        r_start = client.post(
+            f"/api/devices/{fronius_dev.id}/control",
+            json={"action": "fronius_calibration_active", "on": True},
+        )
+        assert r_start.status_code == 200
+        assert r_start.json()["device"]["extra"]["byd"]["calibration"]["active"] is True
+
+        # 7. Invalid min reserve -> HTTP 400
+        r_bad = client.post(
+            f"/api/devices/{fronius_dev.id}/control",
+            json={"action": "fronius_min_reserve", "value": 150},
+        )
+        assert r_bad.status_code == 400
+
+    assert service_calls == [
+        ("input_boolean", "turn_off", {"entity_id": "input_boolean.byd_kalibrierung_aktiv"}),
+        (
+            "number",
+            "set_value",
+            {
+                "entity_id": "number.heizungskeller_gemeinholzer_grenzwert_fur_die_entladeleistung_der_batterie",
+                "value": 0,
+            },
+        ),
+        (
+            "switch",
+            "turn_on",
+            {"entity_id": "switch.heizungskeller_gemeinholzer_begrenzung_der_entladeleistung_der_batterie"},
+        ),
+        (
+            "switch",
+            "turn_off",
+            {"entity_id": "switch.heizungskeller_gemeinholzer_begrenzung_der_entladeleistung_der_batterie"},
+        ),
+        (
+            "number",
+            "set_value",
+            {
+                "entity_id": "number.heizungskeller_gemeinholzer_mindestreserve_der_batterie",
+                "value": 20,
+            },
+        ),
+        ("input_boolean", "turn_off", {"entity_id": "input_boolean.byd_kalibrierung_auto_monatlich"}),
+        ("input_boolean", "turn_on", {"entity_id": "input_boolean.byd_kalibrierung_aktiv"}),
+    ]
+
+
+
 
 
 
