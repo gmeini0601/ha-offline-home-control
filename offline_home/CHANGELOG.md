@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.6
+
+- **Klare Temperatur-Anzeige bei der Viessmann Vitocal Wärmepumpe (Vorlauf statt irreführendem „Aktuell: 32,3 °C“):**
+  - Da die Viessmann ViCare-Integration bei witterungsgeführten Wärmepumpen ohne Raumthermostat die Heizkreis-**Vorlauftemperatur** (`32,3 °C`) im Feld `current_temperature` liefert, wird diese jetzt sauber als **`Vorlauf: 32,3 °C`** unter **`Heizkurve (Soll)`** (inkl. aktivem Programm wie *Automatik · Reduziert* und korrekter `1 °C`-Schrittweite) statt als scheinbare Raumtemperatur angezeigt.
+  - Exakte Zuordnung der Heizkreis-**Vorlauftemperatur** (ohne Verwechslung mit Kessel-/Primärkreis-Vorlauf), zusätzliche **Rücklauftemperatur**-KPI sowie deutsches Dezimalkomma bei allen Temperaturwerten (`43,3 °C`).
+  - Auch die KI-Sprachsteuerung unterscheidet jetzt sauber zwischen Raumtemperatur (`current_temp`), Vorlauf (`flow_temp`) und Rücklauf (`return_temp`).
+
 ## 1.8.5
 
 - **Kompakte, dauerhaft fixierte Energie- & Außentemperatur-Statuszeile im Header:**

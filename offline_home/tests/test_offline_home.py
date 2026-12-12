@@ -2921,5 +2921,68 @@ async def test_slow_ble_trv_background_delivery_no_false_502(
         assert finished_event.is_set()
 
 
+def test_vitocal_flow_temp_not_reported_as_room_temp() -> None:
+    from app.ha_rich import build_rich_ha_devices_from_states
 
+    states = [
+        {
+            "entity_id": "climate.e3_vitocal_heizung",
+            "state": "auto",
+            "attributes": {
+                "friendly_name": "E3 Vitocal 16 Heizung",
+                "hvac_modes": ["off", "auto"],
+                "current_temperature": 32.3,
+                "temperature": 18,
+                "min_temp": 3,
+                "max_temp": 60,
+                "target_temp_step": 1,
+                "preset_mode": "sleep",
+                "active_vicare_program": "reducedHeating",
+            },
+        },
+        {
+            "entity_id": "sensor.e3_vitocal_16_kesselvorlauftemperatur",
+            "state": "34.2",
+            "attributes": {"friendly_name": "E3 Vitocal 16 Kesselvorlauftemperatur"},
+        },
+        {
+            "entity_id": "sensor.e3_vitocal_primarkreis_vorlauftemperatur",
+            "state": "3.4",
+            "attributes": {"friendly_name": "E3 Vitocal 16 Primärkreis-Vorlauftemperatur"},
+        },
+        {
+            "entity_id": "sensor.e3_vitocal_vorlauftemperatur",
+            "state": "32.3",
+            "attributes": {"friendly_name": "E3 Vitocal 16 Vorlauftemperatur"},
+        },
+        {
+            "entity_id": "sensor.e3_vitocal_rucklauftemperatur",
+            "state": "35.4",
+            "attributes": {"friendly_name": "E3 Vitocal 16 Rücklauftemperatur"},
+        },
+        {
+            "entity_id": "sensor.e3_vitocal_aussentemperatur",
+            "state": "2.6",
+            "attributes": {"friendly_name": "E3 Vitocal 16 Außentemperatur"},
+        },
+        {
+            "entity_id": "water_heater.e3_vitocal_warmwasser",
+            "state": "on",
+            "attributes": {
+                "friendly_name": "E3 Vitocal 16 Warmwasser",
+                "current_temperature": 43.3,
+                "temperature": 48,
+            },
+        },
+    ]
 
+    devices = build_rich_ha_devices_from_states(states)
+    assert len(devices) == 1
+    vitocal = devices[0]
+    assert vitocal.extra["current_temp"] is None
+    assert vitocal.extra["current_temp_is_flow"] is True
+    assert vitocal.extra["flow_temp"] == 32.3
+    assert vitocal.extra["return_temp"] == 35.4
+    assert vitocal.extra["outdoor_temp"] == 2.6
+    assert vitocal.extra["temp_step"] == 1.0
+    assert vitocal.extra["active_program"] == "reducedHeating"

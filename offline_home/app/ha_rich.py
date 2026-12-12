@@ -212,6 +212,10 @@ def build_rich_ha_devices_from_states(
         target_temp = _safe_float(attrs.get("temperature"))
         min_temp = _safe_float(attrs.get("min_temp")) or 5.0
         max_temp = _safe_float(attrs.get("max_temp")) or 30.0
+        raw_step = _safe_float(attrs.get("target_temp_step"))
+        temp_step = max(0.5, raw_step) if raw_step is not None else 0.5
+        preset_mode = str(attrs.get("preset_mode") or "")
+        active_program = str(attrs.get("active_vicare_program") or "")
 
         caps = ["climate"]
         extra: dict[str, Any] = {
@@ -221,8 +225,13 @@ def build_rich_ha_devices_from_states(
             "target_temp": target_temp,
             "min_temp": min_temp,
             "max_temp": max_temp,
+            "temp_step": temp_step,
             "entities": {"climate": eid},
         }
+        if preset_mode:
+            extra["preset_mode"] = preset_mode
+        if active_program:
+            extra["active_program"] = active_program
         vendor = "Heizung"
         model = "Thermostat"
 
@@ -237,7 +246,7 @@ def build_rich_ha_devices_from_states(
             if batt_st:
                 extra["battery_pct"] = _safe_int(batt_st.get("state"))
 
-        # Viessmann Vitocal / Heat pump enrichment (Water Heater + Outdoor/Flow Temp + Boost)
+        # Viessmann Vitocal / Heat pump enrichment (Water Heater + Outdoor/Flow/Return Temp + Boost)
         if "vitocal" in obj_id.lower() or "viessmann" in friendly.lower():
             vendor = "Viessmann"
             model = "E3 Vitocal 16"
@@ -250,7 +259,19 @@ def build_rich_ha_devices_from_states(
             ) or _find_matching_state(states, "button", ("vitocal", "einmalige", "aktivieren"))
             ww_mode = _find_matching_state(states, "select", ("vitocal", "warmwasser_betriebsart"))
             outdoor_st = _find_matching_state(states, "sensor", ("vitocal", "aussentemperatur"))
-            flow_st = _find_matching_state(states, "sensor", ("vitocal", "vorlauftemperatur"))
+            # Match main heating circuit Vorlauftemperatur (avoid Kessel / Primärkreis / Sekundärkreis)
+            flow_st = _find_matching_state(
+                states,
+                "sensor",
+                ("vitocal", "vorlauftemperatur"),
+                exclude_substrings=("kessel", "primarkreis", "sekundarkreis"),
+            ) or _find_matching_state(states, "sensor", ("vitocal", "vorlauftemperatur"))
+            return_st = _find_matching_state(
+                states, "sensor", ("vitocal", "rucklauftemperatur")
+            ) or _find_matching_state(states, "sensor", ("vitocal", "ruecklauftemperatur"))
+            room_temp_st = _find_matching_state(
+                states, "sensor", ("vitocal", "raumtemperatur")
+            ) or _find_matching_state(states, "sensor", ("vitocal", "room_temperature"))
             if ww_st or ww_num or ww_boost:
                 caps.append("water_heater")
             if ww_st:
@@ -274,6 +295,18 @@ def build_rich_ha_devices_from_states(
                 extra["outdoor_temp"] = _safe_float(outdoor_st.get("state"))
             if flow_st:
                 extra["flow_temp"] = _safe_float(flow_st.get("state"))
+            if return_st:
+                extra["return_temp"] = _safe_float(return_st.get("state"))
+            # ViCare exposes heating-circuit Vorlauftemperatur (e.g. 32.3 °C) as climate.current_temperature
+            # when no dedicated room thermostat (Vitotrol) is installed. Do not report flow temp as room temp!
+            room_temp_val = _safe_float(room_temp_st.get("state")) if room_temp_st else None
+            if room_temp_val is not None:
+                extra["current_temp"] = room_temp_val
+            else:
+                if extra.get("flow_temp") is None and cur_temp is not None:
+                    extra["flow_temp"] = cur_temp
+                extra["current_temp"] = None
+                extra["current_temp_is_flow"] = True
 
         room = (
             areas.get(eid)

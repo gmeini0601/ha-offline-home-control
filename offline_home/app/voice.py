@@ -835,6 +835,8 @@ _GEMINI_EXTRA_KEYS: tuple[str, ...] = (
     "sensor_humidity_pct",
     "outdoor_temp",
     "current_temp",
+    "flow_temp",
+    "return_temp",
     "target_temp",
     "ww_current_temp",
     "ww_target_temp",

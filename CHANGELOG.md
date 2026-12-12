@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.6
+
+- **Viessmann Vitocal Temperatur-Fix:** Zeigt die von ViCare gelieferte Vorlauftemperatur (`32,3 °C`) jetzt eindeutig als **Vorlauf** unter **Heizkurve (Soll)** (mit aktivem Programm, `1 °C`-Schritten & Rücklauftemperatur-KPI) statt irreführend als Raumtemperatur an.
+
 ## 1.8.5
 
 - **Kompakte, fixierte Statuszeile im oberen Header:** PV-, Haus-, Netz-, Akku- und Außentemperatur-Chips sind jetzt als schlanke, einzeilige Leiste direkt in den fixierten Kopfbereich integriert — immer sichtbar beim Scrollen bei minimaler Kopfhöhe.

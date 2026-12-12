@@ -4117,22 +4117,57 @@
     if (device.type === "ha_climate") {
       const targetT = typeof extra.target_temp === "number" ? extra.target_temp : 20.0;
       const curT = typeof extra.current_temp === "number" ? extra.current_temp : null;
+      const flowT = typeof extra.flow_temp === "number" ? extra.flow_temp : null;
       const minT = typeof extra.min_temp === "number" ? extra.min_temp : 5.0;
       const maxT = typeof extra.max_temp === "number" ? extra.max_temp : 30.0;
-      const nextDown = Math.max(minT, Math.round((targetT - 0.5) * 10) / 10);
-      const nextUp = Math.min(maxT, Math.round((targetT + 0.5) * 10) / 10);
+      const stepT =
+        typeof extra.temp_step === "number" && extra.temp_step >= 0.5 ? extra.temp_step : 0.5;
+      const nextDown = Math.max(minT, Math.round((targetT - stepT) * 10) / 10);
+      const nextUp = Math.min(maxT, Math.round((targetT + stepT) * 10) / 10);
+      const isHeatPumpCurve = Boolean(extra.current_temp_is_flow);
+      const programLabels = {
+        reducedHeating: "Reduziert",
+        reducedEnergySaving: "Reduziert (Eco)",
+        normalHeating: "Normal",
+        normalEnergySaving: "Normal (Eco)",
+        comfortHeating: "Komfort",
+        comfortEnergySaving: "Komfort (Eco)",
+        standby: "Standby",
+        fixed: "Festwert",
+        frostprotection: "Frostschutz",
+      };
+      const modeLabel =
+        extra.hvac_mode === "auto"
+          ? "Automatik"
+          : extra.hvac_mode === "heat"
+            ? "Heizen"
+            : extra.hvac_mode === "off"
+              ? "Aus"
+              : extra.hvac_mode || "Heizen";
+      const progLabel = extra.active_program ? programLabels[extra.active_program] || "" : "";
+      const headStatus = progLabel ? `${modeLabel} · ${progLabel}` : modeLabel;
+      const subTempText =
+        curT !== null
+          ? `Raum: ${curT.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`
+          : flowT !== null
+            ? `Vorlauf: ${flowT.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`
+            : "Temperatur regeln";
+      const targetDisplay =
+        stepT >= 1 && Number.isInteger(targetT)
+          ? targetT.toLocaleString("de-DE", { maximumFractionDigits: 0 })
+          : targetT.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
       sections.push(`
         <div class="detail-section">
           <div class="detail-section-head">
-            <span class="detail-section-title">Soll-Temperatur</span>
-            <span class="detail-section-val">${escapeHtml(extra.hvac_mode || "heat")}</span>
+            <span class="detail-section-title">${isHeatPumpCurve ? "Heizkurve (Soll)" : "Soll-Temperatur"}</span>
+            <span class="detail-section-val">${escapeHtml(headStatus)}</span>
           </div>
           <div class="temp-stepper">
             <button type="button" class="temp-step-btn" data-ctrl-action="climate_temperature" data-ctrl-temp="${nextDown}" aria-label="Temperatur senken">−</button>
             <div class="temp-step-center">
-              <div class="temp-step-target">${targetT.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C</div>
-              <div class="temp-step-current">${curT !== null ? `Aktuell: ${curT.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C` : "Temperatur regeln"}</div>
+              <div class="temp-step-target">${targetDisplay} °C</div>
+              <div class="temp-step-current">${escapeHtml(subTempText)}</div>
             </div>
             <button type="button" class="temp-step-btn" data-ctrl-action="climate_temperature" data-ctrl-temp="${nextUp}" aria-label="Temperatur erhöhen">+</button>
           </div>
@@ -4159,7 +4194,7 @@
           <div class="detail-section">
             <div class="detail-section-head">
               <span class="detail-section-title">Warmwasser</span>
-              <span class="detail-section-val">${wwCur !== null ? `Ist: ${wwCur} °C` : ""}</span>
+              <span class="detail-section-val">${wwCur !== null ? `Ist: ${wwCur.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C` : ""}</span>
             </div>
             <div class="temp-stepper">
               <button type="button" class="temp-step-btn" data-ctrl-action="water_heater_temperature" data-ctrl-ww="${Math.max(30, wwTarget - 1)}" aria-label="Warmwasser kälter">−</button>
@@ -4180,10 +4215,13 @@
 
       const climateKpis = [];
       if (typeof extra.outdoor_temp === "number") {
-        climateKpis.push({ label: "Außentemperatur", val: `${extra.outdoor_temp.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C` });
+        climateKpis.push({ label: "Außentemperatur", val: `${extra.outdoor_temp.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C` });
       }
       if (typeof extra.flow_temp === "number") {
-        climateKpis.push({ label: "Vorlauftemperatur", val: `${extra.flow_temp.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C` });
+        climateKpis.push({ label: "Vorlauftemperatur", val: `${extra.flow_temp.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C` });
+      }
+      if (typeof extra.return_temp === "number") {
+        climateKpis.push({ label: "Rücklauftemperatur", val: `${extra.return_temp.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C` });
       }
       if (typeof extra.valve_pct === "number") {
         climateKpis.push({ label: "Ventilöffnung", val: `${extra.valve_pct} %` });
