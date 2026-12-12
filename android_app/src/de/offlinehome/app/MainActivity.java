@@ -19,6 +19,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
 import android.speech.RecognizerIntent;
+import android.speech.tts.TextToSpeech;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -63,6 +64,10 @@ public class MainActivity extends Activity {
     private TextView offlineDescView;
     private TextView offlineUrlView;
     private SharedPreferences prefs;
+
+    private TextToSpeech textToSpeech = null;
+    private boolean ttsReady = false;
+    private String pendingSpeakText = null;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable autoRetryRunnable = new Runnable() {
@@ -236,6 +241,7 @@ public class MainActivity extends Activity {
 
         setContentView(rootLayout);
         applyNativeTheme(currentTheme);
+        initTextToSpeech();
 
         loadConfiguredServer();
     }
@@ -473,7 +479,69 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void initTextToSpeech() {
+        try {
+            textToSpeech = new TextToSpeech(this, status -> {
+                if (status == TextToSpeech.SUCCESS && textToSpeech != null) {
+                    int langRes = textToSpeech.setLanguage(Locale.GERMANY);
+                    if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        textToSpeech.setLanguage(Locale.GERMAN);
+                    }
+                    textToSpeech.setSpeechRate(1.02f);
+                    ttsReady = true;
+                    String queued = pendingSpeakText;
+                    pendingSpeakText = null;
+                    if (queued != null && !queued.isEmpty()) {
+                        speakGerman(queued);
+                    }
+                }
+            });
+        } catch (Exception ignored) {
+            ttsReady = false;
+        }
+    }
+
+    private void speakGerman(String text) {
+        if (text == null) return;
+        String clean = text
+                .replace("°C", " Grad")
+                .replace("·", ", ")
+                .replaceAll("[\\p{So}\\p{Cn}]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (clean.isEmpty()) return;
+
+        runOnUiThread(() -> {
+            if (textToSpeech == null) {
+                pendingSpeakText = clean;
+                initTextToSpeech();
+                return;
+            }
+            if (!ttsReady) {
+                pendingSpeakText = clean;
+                return;
+            }
+            try {
+                textToSpeech.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "ohc_reply");
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void stopSpeakingNative() {
+        pendingSpeakText = null;
+        runOnUiThread(() -> {
+            if (textToSpeech != null) {
+                try {
+                    textToSpeech.stop();
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
     private void launchNativeVoiceRecognition() {
+        stopSpeakingNative();
         runOnUiThread(() -> {
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
@@ -607,6 +675,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         mainHandler.removeCallbacks(autoRetryRunnable);
+        if (textToSpeech != null) {
+            try {
+                textToSpeech.stop();
+                textToSpeech.shutdown();
+            } catch (Exception ignored) {
+            }
+            textToSpeech = null;
+            ttsReady = false;
+        }
         if (webView != null) {
             webView.destroy();
         }
@@ -621,7 +698,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String getAppVersion() {
-            return "1.8.0";
+            return "1.8.3";
         }
 
         @JavascriptInterface
@@ -632,6 +709,16 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void startVoiceRecognition() {
             launchNativeVoiceRecognition();
+        }
+
+        @JavascriptInterface
+        public void speak(String text) {
+            speakGerman(text);
+        }
+
+        @JavascriptInterface
+        public void stopSpeaking() {
+            stopSpeakingNative();
         }
 
         @JavascriptInterface

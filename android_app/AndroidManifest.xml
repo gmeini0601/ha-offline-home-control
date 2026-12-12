@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="de.offlinehome.app"
-    android:versionCode="10800"
-    android:versionName="1.8.0">
+    android:versionCode="10803"
+    android:versionName="1.8.3">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -24,6 +24,9 @@
         </intent>
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />

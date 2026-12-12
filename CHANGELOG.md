@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.3
+
+- **Native deutsche Sprachausgabe (TTS) in `OfflineHome.apk` (v1.8.3):** Antworten der KI werden jetzt direkt über Androids native `TextToSpeech`-Engine vorgelesen, inkl. 1-Tipp-In-Place-Update-Button im Hamburger-Menü.
+
 ## 1.8.2
 
 - **Zukunftssichere Gemini-Modell-Erkennung:** Wechsel auf aktuelle Flash-Modelle (`gemini-3.5-flash-lite` / `gemini-3.8-flash`) plus automatische Live-Abfrage verfügbarer Gemini-Modelle bei HTTP 404.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.3
+
+- **Native deutsche Sprachausgabe (TTS) in der Android-App (`OfflineHome.apk` v1.8.3):**
+  - Integriert Androids natives `TextToSpeech` (Deutsch, `Locale.GERMANY`) direkt über `window.OfflineHomeAndroid.speak()`, da Android WebView kein Browser-`speechSynthesis` bietet.
+  - Automatischer **„⬆️ Android-App aktualisieren (v1.8.3)“**-Button im Hamburger-Menü für 1-Tipp-In-Place-Updates (gleicher Signaturschlüssel – kein Deinstallieren nötig, WG-Tunnel-Einstellung bleibt erhalten).
+
 ## 1.8.2
 
 - **Zukunftssichere Gemini-Modell-Erkennung (`gemini-3.5-flash-lite` / `gemini-3.8-flash` + dynamisches `/v1beta/models`-Auto-Discovery):**

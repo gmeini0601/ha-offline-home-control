@@ -1959,8 +1959,36 @@
     elVoiceHttpHint.classList.remove("hidden");
   }
 
+  function stopSpeakingReply() {
+    const bridge = getNativeAndroidBridge();
+    if (bridge && typeof bridge.stopSpeaking === "function") {
+      try {
+        bridge.stopSpeaking();
+      } catch (_err) {
+        // Ignore bridge errors
+      }
+    }
+    if ("speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (_err) {
+        // Ignore TTS errors
+      }
+    }
+  }
+
   function speakReply(text) {
-    if (!state.voiceTts || !text || !("speechSynthesis" in window)) return;
+    if (!state.voiceTts || !text) return;
+    const bridge = getNativeAndroidBridge();
+    if (bridge && typeof bridge.speak === "function") {
+      try {
+        bridge.speak(String(text));
+        return;
+      } catch (_err) {
+        // Fall through to Web SpeechSynthesis
+      }
+    }
+    if (!("speechSynthesis" in window)) return;
     try {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
@@ -2092,6 +2120,7 @@
 
   function closeVoiceModal() {
     stopVoiceListening(true);
+    stopSpeakingReply();
     elVoiceBackdrop.classList.add("hidden");
     document.body.style.overflow = "";
   }
@@ -4933,10 +4962,21 @@
     }
     elVoiceTtsBtn.classList.toggle("active", state.voiceTts);
     elVoiceTtsBtn.setAttribute("aria-pressed", String(state.voiceTts));
-    showToast(
-      state.voiceTts ? "Sprachausgabe aktiviert" : "Sprachausgabe deaktiviert",
-      "info"
-    );
+    if (!state.voiceTts) {
+      stopSpeakingReply();
+      showToast("Sprachausgabe deaktiviert", "info");
+    } else {
+      const bridge = getNativeAndroidBridge();
+      if (bridge && typeof bridge.speak !== "function") {
+        showToast(
+          "Bitte im Menü kurz auf „Android-App aktualisieren“ tippen, um Sprachausgabe zu aktivieren.",
+          "info"
+        );
+      } else {
+        showToast("Sprachausgabe aktiviert", "info");
+        speakReply("Sprachausgabe aktiviert.");
+      }
+    }
   });
   elVoiceInput.addEventListener("input", () => {
     if (isListening) {
@@ -5084,12 +5124,27 @@
     return false;
   };
 
+  const NATIVE_APK_MIN_VERSION = "1.8.3";
+
   function initNativeAndroidUi() {
     const bridge = getNativeAndroidBridge();
     if (bridge) {
       document.body.classList.add("native-android-app");
+      let installedVer = "";
+      try {
+        installedVer =
+          typeof bridge.getAppVersion === "function" ? String(bridge.getAppVersion() || "") : "";
+      } catch (_err) {
+        installedVer = "";
+      }
+      const needsApkUpdate = installedVer !== NATIVE_APK_MIN_VERSION || typeof bridge.speak !== "function";
       if (elAndroidApkDownloadBtn) {
-        elAndroidApkDownloadBtn.classList.add("hidden");
+        if (needsApkUpdate) {
+          elAndroidApkDownloadBtn.classList.remove("hidden");
+          elAndroidApkDownloadBtn.innerHTML = `<span aria-hidden="true">⬆️</span><span>Android-App aktualisieren (v${NATIVE_APK_MIN_VERSION})</span>`;
+        } else {
+          elAndroidApkDownloadBtn.classList.add("hidden");
+        }
       }
       if (elNativeServerBtn) {
         elNativeServerBtn.classList.remove("hidden");
