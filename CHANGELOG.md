@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.8
+
+- **Bluetti AC- & DC-Schaltschutz (`Normal` / `Bestätigen` / `Nur Messen`):** AC-Steckdosen (230 V) und DC-Ausgänge (12 V / USB) der Bluetti lassen sich jetzt unabhängig gegen versehentliches Schalten schützen – inkl. Sicherheitsabfrage, Nur-Messen-Sperre (UI, API & KI-Sprache) und Status-Badges.
+
 ## 1.8.7
 
 - **Wattpilot-Fix & Next-Trip-Zeitsteuerung:** Zeigt jetzt die echte Hardware-Lademenge des Wattpilot (`connection_charged` als *Aktuelle Ladung* / *Letzte Ladung* & `totally_charged` als *Gesamt geladen*) statt des fehleranfälligen HA-Tageszählers und ermöglicht die direkte Einstellung von **Next Trip Abfahrtszeit** (`wattpilot.set_next_trip`) und **Ziel-Energiemenge (kWh)**.

@@ -1378,12 +1378,26 @@ class DeviceControllerManager:
         self, device: Device, req: DeviceControlRequest
     ) -> Device:
         """Execute a rich control action (brightness, color, timer, wallbox, climate, powerstation, router)."""
-        if device.safety_mode == "readonly":
+        action = (req.action or "").strip().lower()
+
+        # Powerstation supports independent Schaltschutz per AC (230 V) and DC (12 V / USB) output
+        if action == "powerstation_ac":
+            ac_safety = device.ac_safety_mode or device.safety_mode
+            if ac_safety == "readonly":
+                raise PermissionError(
+                    f"AC-Ausgang von '{device.name}' ist im Nur-Messen-Modus (Schaltschutz)."
+                )
+        elif action == "powerstation_dc":
+            dc_safety = device.dc_safety_mode or device.safety_mode
+            if dc_safety == "readonly":
+                raise PermissionError(
+                    f"DC-Ausgang von '{device.name}' ist im Nur-Messen-Modus (Schaltschutz)."
+                )
+        elif device.safety_mode == "readonly":
             raise PermissionError(
                 f"Gerät '{device.name}' ist im Nur-Messen-Modus (Schaltschutz)."
             )
 
-        action = (req.action or "").strip().lower()
         if action in ("turn", "toggle"):
             return await self.toggle_device(device, on=req.on)
 

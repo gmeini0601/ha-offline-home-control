@@ -520,6 +520,21 @@
           </div>
         </div>
 
+        <div class="form-group hidden" id="edit-powerstation-safety-group">
+          <label>Schaltschutz AC-Steckdosen (230 V)</label>
+          <div class="safety-segmented" id="edit-ac-safety-segmented" role="radiogroup" aria-label="Schaltschutz AC-Ausgang">
+            <button type="button" class="safety-opt active" data-ac-safety="normal">Normal</button>
+            <button type="button" class="safety-opt" data-ac-safety="confirm">Bestätigen</button>
+            <button type="button" class="safety-opt" data-ac-safety="readonly">Nur Messen</button>
+          </div>
+          <label style="margin-top:10px">Schaltschutz DC-Ausgänge (12 V / USB)</label>
+          <div class="safety-segmented" id="edit-dc-safety-segmented" role="radiogroup" aria-label="Schaltschutz DC-Ausgang">
+            <button type="button" class="safety-opt active" data-dc-safety="normal">Normal</button>
+            <button type="button" class="safety-opt" data-dc-safety="confirm">Bestätigen</button>
+            <button type="button" class="safety-opt" data-dc-safety="readonly">Nur Messen</button>
+          </div>
+        </div>
+
         <div class="device-meta-card" id="edit-meta-card"></div>
 
         <div class="modal-error hidden" id="modal-error" role="alert"></div>

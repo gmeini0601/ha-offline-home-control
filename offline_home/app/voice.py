@@ -1114,14 +1114,10 @@ async def parse_voice_command_gemini(
         dev = by_id.get(dev_id)
         if dev is None or not _is_controllable_for_ai(dev):
             continue
-        if dev.safety_mode == "readonly":
-            skipped_readonly.append(dev.name)
-            continue
-        if dev.safety_mode == "confirm":
-            has_confirm = True
 
         raw_ctrl = item.get("control")
         clean_ctrl: dict[str, Any] | None = None
+        act_name = ""
         if isinstance(raw_ctrl, dict):
             act_name = str(raw_ctrl.get("action") or "").strip()
             if act_name in _GEMINI_ALLOWED_CONTROL_ACTIONS:
@@ -1129,6 +1125,19 @@ async def parse_voice_command_gemini(
 
         if clean_ctrl is None and not _is_switchable(dev):
             continue
+
+        if act_name == "powerstation_ac":
+            eff_safety = dev.ac_safety_mode or dev.safety_mode
+        elif act_name == "powerstation_dc":
+            eff_safety = dev.dc_safety_mode or dev.safety_mode
+        else:
+            eff_safety = dev.safety_mode
+
+        if eff_safety == "readonly":
+            skipped_readonly.append(dev.name)
+            continue
+        if eff_safety == "confirm":
+            has_confirm = True
 
         raw_on = item.get("on")
         desired_on = raw_on if isinstance(raw_on, bool) else None
@@ -1138,7 +1147,7 @@ async def parse_voice_command_gemini(
                 device_name=dev.name,
                 room=dev.room,
                 on=desired_on,
-                safety_mode=dev.safety_mode,
+                safety_mode=eff_safety,
                 control=clean_ctrl,
             )
         )

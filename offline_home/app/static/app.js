@@ -125,6 +125,9 @@
   const elEditVisible = document.getElementById("edit-visible");
   const elEditSafetyGroup = document.getElementById("edit-safety-group");
   const elEditSafetySegmented = document.getElementById("edit-safety-segmented");
+  const elEditPowerstationSafetyGroup = document.getElementById("edit-powerstation-safety-group");
+  const elEditAcSafetySegmented = document.getElementById("edit-ac-safety-segmented");
+  const elEditDcSafetySegmented = document.getElementById("edit-dc-safety-segmented");
   const elEditMetaCard = document.getElementById("edit-meta-card");
   const elModalError = document.getElementById("modal-error");
   const elCancelEditBtn = document.getElementById("cancel-edit-btn");
@@ -1447,13 +1450,29 @@
           stateLabel = "Weboberfläche ↗";
         }
 
+        const psAcSafety =
+          device.type === "ha_powerstation"
+            ? device.ac_safety_mode || safetyMode
+            : "normal";
+        const psDcSafety =
+          device.type === "ha_powerstation"
+            ? device.dc_safety_mode || safetyMode
+            : "normal";
+        const psBothReadonly =
+          device.type === "ha_powerstation" &&
+          psAcSafety === "readonly" &&
+          psDcSafety === "readonly";
+        const psAnyProtected =
+          device.type === "ha_powerstation" &&
+          (psAcSafety !== "normal" || psDcSafety !== "normal");
+
         const safetyBadge =
           camera && isOnline
             ? `<span class="camera-live-badge"><span class="camera-live-dot" aria-hidden="true"></span>LIVE</span>`
-            : switchable && safetyMode === "readonly"
+            : (switchable && safetyMode === "readonly") || psBothReadonly
               ? `<span class="safety-pill readonly" title="Nur Messen (Schaltschutz)">🔒 Messen</span>`
-              : switchable && safetyMode === "confirm"
-                ? `<span class="safety-pill confirm" title="Schalten mit Bestätigung">🛡️</span>`
+              : (switchable && safetyMode === "confirm") || psAnyProtected
+                ? `<span class="safety-pill confirm" title="Schaltschutz aktiv">🛡️</span>`
                 : "";
 
         const powerText = formatPower(device.power_w);
@@ -2600,6 +2619,22 @@
     }
   }
 
+  function setAcSafetySelection(mode) {
+    state.editingAcSafetyMode = mode || "normal";
+    if (!elEditAcSafetySegmented) return;
+    for (const btn of elEditAcSafetySegmented.querySelectorAll(".safety-opt")) {
+      btn.classList.toggle("active", btn.dataset.acSafety === state.editingAcSafetyMode);
+    }
+  }
+
+  function setDcSafetySelection(mode) {
+    state.editingDcSafetyMode = mode || "normal";
+    if (!elEditDcSafetySegmented) return;
+    for (const btn of elEditDcSafetySegmented.querySelectorAll(".safety-opt")) {
+      btn.classList.toggle("active", btn.dataset.dcSafety === state.editingDcSafetyMode);
+    }
+  }
+
   function setModalError(message) {
     if (!message) {
       elModalError.textContent = "";
@@ -2627,10 +2662,16 @@
       elEditFavorite.checked = Boolean(device.favorite);
     }
     elEditVisible.checked = Boolean(device.visible);
+    const isPowerstation = device.type === "ha_powerstation";
     if (elEditSafetyGroup) {
-      elEditSafetyGroup.classList.toggle("hidden", !isSwitchable(device));
+      elEditSafetyGroup.classList.toggle("hidden", isPowerstation || !isSwitchable(device));
+    }
+    if (elEditPowerstationSafetyGroup) {
+      elEditPowerstationSafetyGroup.classList.toggle("hidden", !isPowerstation);
     }
     setSafetySelection(device.safety_mode || "normal");
+    setAcSafetySelection(device.ac_safety_mode || device.safety_mode || "normal");
+    setDcSafetySelection(device.dc_safety_mode || device.safety_mode || "normal");
     elModalDeviceType.textContent = TYPE_LABELS[device.type] || device.type;
 
     renderRoomSuggestions((device.room || "").trim());
@@ -2685,11 +2726,33 @@
     event.preventDefault();
     setModalError("");
     const deviceId = elEditDeviceId.value;
+    const editingDev = state.devices.find((d) => d.id === deviceId);
     const name = elEditName.value.trim();
     const room = elEditRoom.value.trim();
     const favorite = elEditFavorite ? elEditFavorite.checked : false;
     const visible = elEditVisible.checked;
-    const safety_mode = state.editingSafetyMode || "normal";
+    let safety_mode = state.editingSafetyMode || "normal";
+    const patchBody = {
+      name,
+      room,
+      visible,
+      favorite,
+      safety_mode,
+      is_new: false,
+    };
+    if (editingDev && editingDev.type === "ha_powerstation") {
+      const acMode = state.editingAcSafetyMode || "normal";
+      const dcMode = state.editingDcSafetyMode || "normal";
+      patchBody.ac_safety_mode = acMode;
+      patchBody.dc_safety_mode = dcMode;
+      if (acMode === "readonly" && dcMode === "readonly") {
+        patchBody.safety_mode = "readonly";
+      } else if (acMode !== "normal" || dcMode !== "normal") {
+        patchBody.safety_mode = "confirm";
+      } else {
+        patchBody.safety_mode = "normal";
+      }
+    }
 
     if (!name) {
       elEditName.focus();
@@ -2701,14 +2764,7 @@
       const resp = await fetch(`./api/devices/${encodeURIComponent(deviceId)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name,
-          room,
-          visible,
-          favorite,
-          safety_mode,
-          is_new: false,
-        }),
+        body: JSON.stringify(patchBody),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -4300,6 +4356,19 @@
     if (device.type === "ha_powerstation") {
       const soc = typeof extra.soc_pct === "number" ? extra.soc_pct : 0;
       const socColor = soc >= 50 ? "#22c55e" : soc >= 20 ? "#f59e0b" : "#ef4444";
+      const acSafety = device.ac_safety_mode || device.safety_mode || "normal";
+      const dcSafety = device.dc_safety_mode || device.safety_mode || "normal";
+      const renderSafetyTag = (mode) =>
+        mode === "readonly"
+          ? `<span class="detail-safety-tag readonly" title="Nur Messen (gesperrt)">🔒 Messen</span>`
+          : mode === "confirm"
+            ? `<span class="detail-safety-tag confirm" title="Mit Sicherheitsabfrage">🛡️ Bestätigen</span>`
+            : "";
+      const acBtnLabel = `${acSafety === "readonly" ? "🔒 " : ""}${extra.ac_on ? "An" : "Aus"}`;
+      const dcBtnLabel = `${dcSafety === "readonly" ? "🔒 " : ""}${extra.dc_on ? "An" : "Aus"}`;
+      const editSafetyBtnHtml = !state.familyMode
+        ? `<button type="button" class="detail-edit-safety-link" data-open-edit-safety="1" title="Schaltschutz für AC und DC einstellen">⚙️ Schaltschutz</button>`
+        : "";
       sections.push(`
         <div class="detail-section">
           <div class="detail-section-head">
@@ -4317,20 +4386,23 @@
           </div>
         </div>
         <div class="detail-section">
-          <div class="detail-section-head"><span class="detail-section-title">Ausgänge schalten</span></div>
-          <div class="detail-switch-row">
-            <div class="detail-switch-info">
-              <span class="detail-switch-title">AC-Steckdosen (230 V)</span>
-              <span class="detail-switch-sub">Aktuell ${formatPower(extra.ac_power_w ?? 0)}</span>
-            </div>
-            <button type="button" class="detail-pill ${extra.ac_on ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="powerstation_ac" data-ctrl-on="${!extra.ac_on}">${extra.ac_on ? "An" : "Aus"}</button>
+          <div class="detail-section-head">
+            <span class="detail-section-title">Ausgänge schalten</span>
+            ${editSafetyBtnHtml}
           </div>
           <div class="detail-switch-row">
             <div class="detail-switch-info">
-              <span class="detail-switch-title">DC-Ausgänge (12 V / USB)</span>
+              <span class="detail-switch-title">AC-Steckdosen (230 V)${renderSafetyTag(acSafety)}</span>
+              <span class="detail-switch-sub">Aktuell ${formatPower(extra.ac_power_w ?? 0)}</span>
+            </div>
+            <button type="button" class="detail-pill ${extra.ac_on ? "active" : ""} ${acSafety === "readonly" ? "is-locked" : ""}" style="flex:0 0 auto" data-ctrl-action="powerstation_ac" data-ctrl-on="${!extra.ac_on}">${acBtnLabel}</button>
+          </div>
+          <div class="detail-switch-row">
+            <div class="detail-switch-info">
+              <span class="detail-switch-title">DC-Ausgänge (12 V / USB)${renderSafetyTag(dcSafety)}</span>
               <span class="detail-switch-sub">Aktuell ${formatPower(extra.dc_power_w ?? 0)}</span>
             </div>
-            <button type="button" class="detail-pill ${extra.dc_on ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="powerstation_dc" data-ctrl-on="${!extra.dc_on}">${extra.dc_on ? "An" : "Aus"}</button>
+            <button type="button" class="detail-pill ${extra.dc_on ? "active" : ""} ${dcSafety === "readonly" ? "is-locked" : ""}" style="flex:0 0 auto" data-ctrl-action="powerstation_dc" data-ctrl-on="${!extra.dc_on}">${dcBtnLabel}</button>
           </div>
           ${
             Array.isArray(extra.working_modes) && extra.working_modes.length
@@ -4426,6 +4498,14 @@
 
   if (elDetailBody) {
     elDetailBody.addEventListener("click", (event) => {
+      const editSafetyBtn = event.target.closest("[data-open-edit-safety]");
+      if (editSafetyBtn && activeDetailDeviceId) {
+        const targetId = activeDetailDeviceId;
+        closeDetailModal();
+        openEditModal(targetId);
+        return;
+      }
+
       const btn = event.target.closest("[data-ctrl-action]");
       if (!btn || !activeDetailDeviceId) return;
       const action = btn.dataset.ctrlAction;
@@ -4484,6 +4564,40 @@
         toastMsg = "Ladevorgang gestoppt";
       } else if (action === "wallbox_force") {
         toastMsg = "Sofortladen aktiviert";
+      }
+
+      // Enforce per-output Schaltschutz (Normal / Bestätigen / Nur Messen) for Bluetti AC & DC
+      if (action === "powerstation_ac" || action === "powerstation_dc") {
+        const targetId = activeDetailDeviceId;
+        const dev = state.devices.find((d) => d.id === targetId);
+        if (dev) {
+          const isAc = action === "powerstation_ac";
+          const outSafety =
+            (isAc ? dev.ac_safety_mode : dev.dc_safety_mode) || dev.safety_mode || "normal";
+          const outLabel = isAc ? "AC-Steckdosen (230 V)" : "DC-Ausgänge (12 V / USB)";
+          if (outSafety === "readonly") {
+            showToast(`${outLabel}: Schaltschutz aktiv (Nur Messen)`, "info");
+            return;
+          }
+          if (outSafety === "confirm") {
+            const turningOff = payload.on === false;
+            const verb = turningOff ? "ausschalten" : "einschalten";
+            const ex = dev.extra || {};
+            const liveW = isAc ? ex.ac_power_w : ex.dc_power_w;
+            const loadHint =
+              turningOff && typeof liveW === "number" && liveW > 0
+                ? ` (Aktuelle Last: ${formatPower(liveW)})`
+                : "";
+            openConfirmModal({
+              title: "Sicherheitsabfrage",
+              subtitle: `${dev.name} · ${outLabel}`,
+              message: `Möchtest du die ${outLabel} wirklich ${verb}?${loadHint}`,
+              okLabel: turningOff ? "Ja, ausschalten" : "Ja, einschalten",
+              onConfirm: () => sendDeviceControl(targetId, payload, { toastMsg }),
+            });
+            return;
+          }
+        }
       }
 
       // Debounce rapid +/- taps on slow Bluetooth/climate thermostats (e.g. Shelly BLU TRV)
@@ -4952,6 +5066,22 @@
       const opt = event.target.closest(".safety-opt");
       if (!opt) return;
       setSafetySelection(opt.dataset.safety || "normal");
+    });
+  }
+
+  if (elEditAcSafetySegmented) {
+    elEditAcSafetySegmented.addEventListener("click", (event) => {
+      const opt = event.target.closest(".safety-opt");
+      if (!opt) return;
+      setAcSafetySelection(opt.dataset.acSafety || "normal");
+    });
+  }
+
+  if (elEditDcSafetySegmented) {
+    elEditDcSafetySegmented.addEventListener("click", (event) => {
+      const opt = event.target.closest(".safety-opt");
+      if (!opt) return;
+      setDcSafetySelection(opt.dataset.dcSafety || "normal");
     });
   }
 

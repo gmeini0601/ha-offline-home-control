@@ -3095,3 +3095,98 @@ async def test_wattpilot_hardware_energy_and_next_trip_controls(
             {"entity_id": "number.wattpilot_1_next_trip_charging", "value": 35000},
         )
 
+
+@pytest.mark.asyncio
+async def test_bluetti_ac_dc_independent_safety_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token="test-ha-token",
+        supervisor_api_base="http://127.0.0.1:1/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+    bluetti = Device(
+        id="ha_powerstation:bluetti_elite_200",
+        type="ha_powerstation",
+        name="Bluetti Elite 200",
+        room="Technik",
+        capabilities=["powerstation"],
+        is_on=True,
+        extra={
+            "ac_on": True,
+            "dc_on": False,
+            "ac_power_w": 70.0,
+            "dc_power_w": 0.0,
+            "entities": {
+                "ac": "switch.bluetti_ac_output",
+                "dc": "switch.bluetti_dc_output",
+            },
+        },
+    )
+    await app.state.runtime.store.merge_scan_results([bluetti])
+
+    calls: list[tuple[str, str, dict]] = []
+
+    async def _fake_call_service(session, domain: str, service: str, data: dict, *, timeout: float = 5.0) -> bool:
+        calls.append((domain, service, data))
+        return True
+
+    monkeypatch.setattr(app.state.runtime.ha_client, "call_service", _fake_call_service)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        # Configure AC=readonly (UPS protection) and DC=normal
+        upd = await client.put(
+            f"/api/devices/{bluetti.id}",
+            json={"ac_safety_mode": "readonly", "dc_safety_mode": "normal", "safety_mode": "confirm"},
+        )
+        assert upd.status_code == 200
+        assert upd.json()["device"]["ac_safety_mode"] == "readonly"
+        assert upd.json()["device"]["dc_safety_mode"] == "normal"
+
+        # AC toggle must be blocked with HTTP 403
+        r_ac = await client.post(
+            f"/api/devices/{bluetti.id}/control",
+            json={"action": "powerstation_ac", "on": False},
+        )
+        assert r_ac.status_code == 403
+        assert len(calls) == 0
+
+        # DC toggle must still succeed
+        r_dc = await client.post(
+            f"/api/devices/{bluetti.id}/control",
+            json={"action": "powerstation_dc", "on": True},
+        )
+        assert r_dc.status_code == 200
+        assert calls[-1] == ("switch", "turn_on", {"entity_id": "switch.bluetti_dc_output"})
+
+        # Flip to AC=normal, DC=readonly
+        upd2 = await client.put(
+            f"/api/devices/{bluetti.id}",
+            json={"ac_safety_mode": "normal", "dc_safety_mode": "readonly"},
+        )
+        assert upd2.status_code == 200
+        r_dc2 = await client.post(
+            f"/api/devices/{bluetti.id}/control",
+            json={"action": "powerstation_dc", "on": False},
+        )
+        assert r_dc2.status_code == 403
+        r_ac2 = await client.post(
+            f"/api/devices/{bluetti.id}/control",
+            json={"action": "powerstation_ac", "on": False},
+        )
+        assert r_ac2.status_code == 200
+        assert calls[-1] == ("switch", "turn_off", {"entity_id": "switch.bluetti_ac_output"})
+
+

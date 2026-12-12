@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.8
+
+- **Bluetti Powerstation: Getrennter Schaltschutz (`Normal` / `Bestätigen` / `Nur Messen`) für AC (230 V) und DC (12 V / USB):**
+  - Im Bearbeiten-Dialog der Bluetti (und per Direktlink im Bluetti-Detail-Dialog im Bearbeitungsmodus) lässt sich der Schaltschutz jetzt unabhängig für **AC-Steckdosen (230 V)** und **DC-Ausgänge (12 V / USB)** zwischen *Normal*, *Bestätigen* und *Nur Messen* einstellen.
+  - **Bestätigen (`🛡️`):** Fragt vor jedem Ein-/Ausschalten des jeweiligen Ausgangs explizit mit aktueller Leistungsangabe nach.
+  - **Nur Messen (`🔒`):** Sperrt den Ausgang im UI, in der REST-API (HTTP 403) und in der KI-Sprachsteuerung – ideal für USV-Verbraucher am AC-Ausgang.
+
 ## 1.8.7
 
 - **Fronius Wattpilot: Echte Lademenge statt verzerrtem Tageszähler & einstellbare Next-Trip-Abfahrtszeit:**

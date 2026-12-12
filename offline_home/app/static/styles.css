@@ -3748,6 +3748,55 @@ html[data-theme="light"] .detail-mini-btn {
   color: #0f172a;
 }
 
+.detail-pill.is-locked {
+  opacity: 0.62;
+  cursor: not-allowed;
+  border-style: dashed;
+}
+
+.detail-safety-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
+.detail-safety-tag.readonly {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-secondary);
+}
+
+.detail-safety-tag.confirm {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fcd34d;
+}
+
+html[data-theme="light"] .detail-safety-tag.readonly {
+  background: rgba(15, 23, 42, 0.08);
+  color: #475569;
+}
+
+html[data-theme="light"] .detail-safety-tag.confirm {
+  background: rgba(217, 119, 6, 0.14);
+  color: #92400e;
+}
+
+.detail-edit-safety-link {
+  border: none;
+  background: transparent;
+  color: var(--accent-blue);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
 
 html[data-theme="light"] .device-tile.drag-ghost {
   border-color: #2563eb !important;

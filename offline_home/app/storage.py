@@ -70,6 +70,8 @@ class Device(BaseModel):
     visible: bool = True
     favorite: bool = False
     safety_mode: SafetyMode = "normal"
+    ac_safety_mode: SafetyMode | None = None
+    dc_safety_mode: SafetyMode | None = None
     web_url: str | None = None
     ws_supported: bool = False
     is_new: bool = False
@@ -100,6 +102,8 @@ class DeviceUpdate(BaseModel):
     visible: bool | None = None
     favorite: bool | None = None
     safety_mode: SafetyMode | None = None
+    ac_safety_mode: SafetyMode | None = None
+    dc_safety_mode: SafetyMode | None = None
     is_new: bool | None = None
     web_url: str | None = None
 
@@ -294,6 +298,12 @@ class DeviceStore:
 
             if patch.safety_mode is not None:
                 dev.safety_mode = patch.safety_mode
+
+            if patch.ac_safety_mode is not None:
+                dev.ac_safety_mode = patch.ac_safety_mode
+
+            if patch.dc_safety_mode is not None:
+                dev.dc_safety_mode = patch.dc_safety_mode
 
             if patch.web_url is not None:
                 dev.web_url = patch.web_url.strip() or None
