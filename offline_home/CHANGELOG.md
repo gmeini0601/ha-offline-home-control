@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.10
+
+- **Shelly RGBW2 Lichteffekte bereinigt (kein HTTP-400 bei „Atem“):**
+  - Da Shelly RGBW2 (Gen1) per Firmware nur die Effekte `0–3` (*Aus*, *Meteor*, *Übergang*, *Blitz*) unterstützt – im Gegensatz zu Shelly Bulb (`0–4` inkl. *Atem*) –, wird der nicht unterstützte Button **Atem** bei RGBW2-Geräten jetzt automatisch ausgeblendet und im Backend sauber validiert.
+  - Doppelten Präfix *„Steuerung fehlgeschlagen: Steuerung fehlgeschlagen:“* in Fehler-Toasts bereinigt.
+
 ## 1.8.9
 
 - **Bluetti Einschaltverzögerung & Sprachsteuerung behoben (kein „Geräte lokal nicht erreichbar“ mehr):**

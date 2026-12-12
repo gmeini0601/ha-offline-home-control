@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.10
+
+- **Shelly RGBW2 Lichteffekte-Fix:** Blendet den vom Shelly RGBW2 nicht unterstützten Effekt *„Atem“* (Effekt-ID 4, HTTP 400) aus und zeigt die 4 unterstützten RGBW2-Effekte (*Aus*, *Meteor*, *Übergang*, *Blitz*) sauber auf einer Zeile an.
+
 ## 1.8.9
 
 - **Bluetti Verzögerungs- & Sprachsteuerungs-Fix:** 30-Sekunden-Hintergrund-Zustellung (2,5 s Schnell-Antwort) jetzt auch für Bluetti (`ha_powerstation`), plus robuster Offline-/Gemini-Sprachbefehl für AC/DC (*„Bluetti DC einschalten“*) ohne falsche „nicht erreichbar“-Meldung.

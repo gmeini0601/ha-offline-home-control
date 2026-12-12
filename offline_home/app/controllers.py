@@ -1521,7 +1521,13 @@ class DeviceControllerManager:
             extra_patch["color_temp"] = kelvin
             extra_patch["mode"] = "white"
         elif action == "set_effect" and req.effect is not None:
-            eff = max(0, min(6, int(req.effect)))
+            model_l = (device.model or "").lower()
+            max_eff = 3 if "rgbw2" in model_l else 6
+            eff = int(req.effect)
+            if eff < 0 or eff > max_eff:
+                raise ValueError(
+                    f"Effekt {eff} wird von diesem Shelly-Modell ({device.model or 'Gen1'}) nicht unterstützt."
+                )
             params["turn"] = "on"
             params["effect"] = str(eff)
             extra_patch["effect"] = eff

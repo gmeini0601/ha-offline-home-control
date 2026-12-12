@@ -3834,7 +3834,11 @@
       if (toastMsg) showToast(toastMsg, "success");
       hapticTap();
     } catch (err) {
-      showToast(`Steuerung fehlgeschlagen: ${err.message}`, "error");
+      const msg = String(err.message || "Unbekannter Fehler");
+      showToast(
+        msg.startsWith("Steuerung fehlgeschlagen") ? msg : `Steuerung fehlgeschlagen: ${msg}`,
+        "error"
+      );
     }
   }
 
@@ -3948,16 +3952,20 @@
         `);
       }
 
-      // Effects (Shelly RGBW2 & Bulb)
+      // Effects (Shelly RGBW2 supports 0..3; Shelly Bulb supports 0..4+)
       if (hasCapability(device, "effects")) {
         const curEff = typeof extra.effect === "number" ? extra.effect : 0;
+        const isRgbw2 = String(device.model || "").toLowerCase().includes("rgbw2");
+        const availableEffects = isRgbw2
+          ? SHELLY_EFFECT_LABELS.filter((ef) => ef.id <= 3)
+          : SHELLY_EFFECT_LABELS;
         sections.push(`
           <div class="detail-section">
             <div class="detail-section-head">
               <span class="detail-section-title">Lichteffekte</span>
             </div>
             <div class="detail-pill-row">
-              ${SHELLY_EFFECT_LABELS.map(
+              ${availableEffects.map(
                 (ef) =>
                   `<button type="button" class="detail-pill ${curEff === ef.id ? "active" : ""}" data-ctrl-action="set_effect" data-ctrl-effect="${ef.id}" ${readonly ? "disabled" : ""}>${escapeHtml(ef.label)}</button>`
               ).join("")}
