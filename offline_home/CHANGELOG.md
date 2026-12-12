@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.2
+
+- **Zukunftssichere Gemini-Modell-Erkennung (`gemini-3.5-flash-lite` / `gemini-3.8-flash` + dynamisches `/v1beta/models`-Auto-Discovery):**
+  - Da Google ältere Modelle wie `gemini-2.5-flash` / `gemini-2.0-flash` für neue API-Keys abgeschaltet hat, nutzt Offline Home Control jetzt standardmäßig `gemini-3.5-flash-lite` (mit Fallback auf `gemini-3.8-flash` sowie automatischer Abfrage der verfügbaren Google-Modelle bei HTTP 404).
+
 ## 1.8.1
 
 - **Großes KI- & Sprachsteuerungs-Upgrade (Gemini Flash 2.5 + Offline-Parser):**

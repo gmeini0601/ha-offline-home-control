@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.2
+
+- **Zukunftssichere Gemini-Modell-Erkennung:** Wechsel auf aktuelle Flash-Modelle (`gemini-3.5-flash-lite` / `gemini-3.8-flash`) plus automatische Live-Abfrage verfügbarer Gemini-Modelle bei HTTP 404.
+
 ## 1.8.1
 
 - **KI- & Sprachsteuerungs-Upgrade:** Gemini Flash 2.5 wird bei hinterlegtem API-Key bevorzugt (inkl. automatischem Modell-Fallback bei Tippfehlern/404, Sensor-/Temperaturfragen & aller Zusatzfunktionen wie Heizung, Warmwasser, Wallbox, Farben & Timer); der Offline-Parser erkennt jetzt auch Nummern (`Garagentor 1` vs. `Garagentor2`), *öffnen/schließen* sowie Temperaturfragen.

@@ -2861,7 +2861,7 @@ async def test_voice_digit_matching_temp_queries_and_gemini_fallback(monkeypatch
     assert plan.actions[0].control == {"action": "water_heater_boost"}
     assert len(called_urls) == 2
     assert "gemini-4-hydrogen" in called_urls[0]
-    assert "gemini-2.5-flash" in called_urls[1]
+    assert "gemini-3.5-flash-lite" in called_urls[1]
 
 
 

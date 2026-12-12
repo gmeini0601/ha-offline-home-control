@@ -800,7 +800,12 @@ def parse_voice_command_offline(
     )
 
 
-_GEMINI_FALLBACK_MODELS: tuple[str, ...] = ("gemini-2.5-flash", "gemini-2.0-flash")
+_GEMINI_FALLBACK_MODELS: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+)
+_DISCOVERED_GEMINI_MODEL: str | None = None
 
 _GEMINI_ALLOWED_CONTROL_ACTIONS: frozenset[str] = frozenset(
     {
@@ -852,15 +857,66 @@ def _is_controllable_for_ai(dev: Device) -> bool:
     )
 
 
+async def _discover_best_gemini_model(
+    session: aiohttp.ClientSession,
+    api_key: str,
+    exclude: set[str],
+) -> str | None:
+    """Query Google's /v1beta/models endpoint to auto-discover an available Gemini Flash model."""
+    url = "https://generativelanguage.googleapis.com/v1beta/models"
+    try:
+        async with session.get(
+            url,
+            headers={"x-goog-api-key": api_key},
+        ) as resp:
+            if resp.status >= 400:
+                return None
+            data = await resp.json(content_type=None)
+    except Exception:  # noqa: BLE001
+        return None
+
+    models = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(models, list):
+        return None
+
+    flash_candidates: list[str] = []
+    other_candidates: list[str] = []
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        methods = m.get("supportedGenerationMethods") or []
+        if "generateContent" not in methods:
+            continue
+        raw_name = str(m.get("name") or "")
+        short = raw_name.split("/", 1)[-1] if "/" in raw_name else raw_name
+        if not short or short in exclude or not short.startswith("gemini-"):
+            continue
+        low = short.lower()
+        if any(skip in low for skip in ("embedding", "imagen", "veo", "tts", "audio", "robotics", "thinking")):
+            continue
+        if "flash" in low:
+            flash_candidates.append(short)
+        else:
+            other_candidates.append(short)
+
+    # Prefer newest Flash model (sorted reverse lexicographically so 3.8 > 3.5 > 2.5)
+    flash_candidates.sort(reverse=True)
+    if flash_candidates:
+        return flash_candidates[0]
+    other_candidates.sort(reverse=True)
+    return other_candidates[0] if other_candidates else None
+
+
 async def _gemini_generate_content(
     payload: dict[str, Any],
     *,
     api_key: str,
-    model: str = "gemini-2.5-flash",
+    model: str = "gemini-3.5-flash-lite",
     timeout: float = 8.0,
     purpose: str = "Gemini",
 ) -> dict[str, Any] | None:
-    """Call Gemini generateContent with automatic fallback if the configured model returns 400/404."""
+    """Call Gemini generateContent with automatic fallback & live /v1beta/models discovery on 400/404."""
+    global _DISCOVERED_GEMINI_MODEL
     clean_key = (api_key or "").strip()
     if not clean_key:
         return None
@@ -869,15 +925,23 @@ async def _gemini_generate_content(
     primary = (model or "").strip()
     if primary:
         candidates.append(primary)
+    if _DISCOVERED_GEMINI_MODEL and _DISCOVERED_GEMINI_MODEL not in candidates:
+        candidates.append(_DISCOVERED_GEMINI_MODEL)
     for fb in _GEMINI_FALLBACK_MODELS:
         if fb not in candidates:
             candidates.append(fb)
+
+    tried: set[str] = set()
 
     try:
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=timeout)
         ) as session:
-            for idx, mdl in enumerate(candidates):
+            idx = 0
+            while idx < len(candidates):
+                mdl = candidates[idx]
+                idx += 1
+                tried.add(mdl)
                 url = (
                     f"https://generativelanguage.googleapis.com/v1beta/models/"
                     f"{mdl}:generateContent"
@@ -891,7 +955,8 @@ async def _gemini_generate_content(
                     },
                 ) as resp:
                     if resp.status < 400:
-                        if idx > 0:
+                        if mdl != primary:
+                            _DISCOVERED_GEMINI_MODEL = mdl
                             logger.info(
                                 "%s erfolgreich über Fallback-Modell '%s' (statt '%s').",
                                 purpose,
@@ -908,8 +973,11 @@ async def _gemini_generate_content(
                         mdl,
                         body,
                     )
-                    # Only retry with fallback model on model-not-found / bad-model errors
-                    if resp.status in (400, 404) and idx + 1 < len(candidates):
+                    if resp.status in (400, 404):
+                        if idx >= len(candidates):
+                            discovered = await _discover_best_gemini_model(session, clean_key, tried)
+                            if discovered:
+                                candidates.append(discovered)
                         continue
                     return None
     except Exception as exc:  # noqa: BLE001

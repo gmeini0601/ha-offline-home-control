@@ -1,5 +1,5 @@
 name: "Offline Home Control"
-version: "1.8.1"
+version: "1.8.2"
 slug: "offline_home"
 description: "Lokale Offline-Steuerung, Netzwerk-Scanner & Kamera-Event-Recorder (Shelly Gen1/2/3/4, Govee LAN, Fronius, Google Nest Kameras & lokale Web-UIs) im Google-Home-Kachel-Design."
 arch:
@@ -34,7 +34,7 @@ options:
   shelly_cloud_server: ""
   shelly_cloud_key: ""
   gemini_api_key: ""
-  gemini_model: "gemini-2.5-flash"
+  gemini_model: "gemini-3.5-flash-lite"
   log_level: "info"
 schema:
   subnet: str
