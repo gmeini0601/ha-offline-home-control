@@ -4486,7 +4486,7 @@
             }
           </div>
           <div class="detail-pill-row" style="margin-top:8px">
-            <button type="button" class="detail-pill danger ${pcLocked || !hasShutdown ? "is-locked" : ""}" data-ctrl-action="pc_shutdown" ${!hasShutdown ? 'data-pc-shutdown-missing="1"' : ""}>⏻ Herunterfahren</button>
+            <button type="button" class="detail-pill danger ${pcLocked || !hasShutdown ? "is-locked" : ""}" data-ctrl-action="pc_shutdown" ${!hasShutdown ? 'data-pc-shutdown-missing="1"' : ""}><svg class="detail-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg><span>Herunterfahren</span></button>
           </div>
           ${
             !hasShutdown

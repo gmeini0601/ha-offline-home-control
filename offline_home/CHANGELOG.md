@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.1
+
+- **Keller PC „Herunterfahren“-Button mit gestochen scharfem SVG-Power-Symbol:** Ersetzt das auf Android nicht dargestellte Unicode-Zeichen (`U+23FB`) durch ein natives Inline-SVG-Powerbutton-Icon.
+
 ## 1.9.0
 
 - **Keller PC Kachel (Raum „Partykeller“) mit Wake-on-LAN, Standby & Herunterfahren (`ha_pc`):**

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.1
+
+- **Keller PC Power-Button-Icon:** Gestochen scharfes Inline-SVG-Power-Symbol für den „Herunterfahren“-Button (ersetzt das unter Android fehlende Unicode-Zeichen).
+
 ## 1.9.0
 
 - **Keller PC Kachel im Raum Partykeller (WoL, Standby & Herunterfahren):** Automatische Erkennung von `switch.keller_pc` + `button.keller_pc_standby` (sowie automatische Aktivierung von **Herunterfahren** sobald `button.keller_pc_shutdown` oder `rest_command.keller_pc_shutdown` in HA vorhanden ist), inkl. Schaltschutz & KI-Sprachsteuerung.
