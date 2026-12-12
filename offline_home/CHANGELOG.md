@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.5
+
+- **Kompakte, dauerhaft fixierte Energie- & Außentemperatur-Statuszeile im Header:**
+  - Die Statuszeile (`☀️ PV`, `🏠 Haus`, `🔌 Netz`, `🔋 Akku`, `🌡️ Außen`) sitzt jetzt direkt im fixierten oberen Kopfbereich (`sticky`), sodass PV-Werte, Akkustand und Vitocal-Außentemperatur auch beim Scrollen durch die Kacheln immer im Blick bleiben.
+  - Ultra-kompaktes, einzeiliges Pill-Design ohne umschließende Box (auf schmalen Displays horizontal wischbar) — der fixierte Bereich bleibt angenehm flach und spart insgesamt sogar vertikale Bildschirmhöhe für mehr sichtbare Gerätekacheln.
+
 ## 1.8.4
 
 - **Fix für Shelly BLU TRV (Bluetooth-Thermostate) ohne „Geräte lokal nicht erreichbar“-Timeout:**

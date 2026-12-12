@@ -33,91 +33,96 @@
   <div class="app-shell">
     <!-- Sticky Header -->
     <header class="top-bar">
-      <div class="brand">
-        <button
-          type="button"
-          id="menu-btn"
-          class="menu-btn"
-          aria-label="Menü, Räume & Darstellung öffnen"
-          aria-expanded="false"
-          aria-controls="nav-drawer"
-          title="Menü & Räume öffnen"
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-            <line x1="4" y1="7" x2="20" y2="7"/>
-            <line x1="4" y1="12" x2="20" y2="12"/>
-            <line x1="4" y1="17" x2="20" y2="17"/>
-          </svg>
-          <span class="menu-new-dot hidden" id="menu-new-dot" aria-hidden="true"></span>
-        </button>
+      <div class="top-bar-row">
+        <div class="brand">
+          <button
+            type="button"
+            id="menu-btn"
+            class="menu-btn"
+            aria-label="Menü, Räume & Darstellung öffnen"
+            aria-expanded="false"
+            aria-controls="nav-drawer"
+            title="Menü & Räume öffnen"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <line x1="4" y1="7" x2="20" y2="7"/>
+              <line x1="4" y1="12" x2="20" y2="12"/>
+              <line x1="4" y1="17" x2="20" y2="17"/>
+            </svg>
+            <span class="menu-new-dot hidden" id="menu-new-dot" aria-hidden="true"></span>
+          </button>
 
-        <button
-          type="button"
-          id="header-view-btn"
-          class="brand-view-btn"
-          title="Raum oder Ansicht wechseln"
-        >
-          <div class="brand-text">
-            <div class="brand-title-row">
-              <h1 id="header-view-title">Offline Home</h1>
-              <svg class="brand-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="6 9 12 15 18 9"/>
+          <button
+            type="button"
+            id="header-view-btn"
+            class="brand-view-btn"
+            title="Raum oder Ansicht wechseln"
+          >
+            <div class="brand-text">
+              <div class="brand-title-row">
+                <h1 id="header-view-title">Offline Home</h1>
+                <svg class="brand-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"/>
+                </svg>
+              </div>
+              <div class="connection-pill" id="connection-status" aria-live="polite">
+                <span class="status-dot" id="connection-dot"></span>
+                <span id="connection-label">Verbinde…</span>
+              </div>
+            </div>
+          </button>
+        </div>
+
+        <div class="top-actions">
+          <button
+            type="button"
+            id="recordings-btn"
+            class="recordings-header-btn hidden"
+            title="Gespeicherte Kamera-Aufnahmen ansehen"
+          >
+            <span class="rec-live-dot hidden" id="recordings-active-dot" aria-hidden="true"></span>
+            <span aria-hidden="true">🎬</span>
+            <span class="recordings-btn-label">Aufnahmen</span>
+          </button>
+
+          <button
+            type="button"
+            id="family-mode-btn"
+            class="family-toggle-btn"
+            aria-pressed="false"
+            title="Bearbeitungsansicht per PIN entsperren"
+          >
+            <span class="family-toggle-icon" id="family-toggle-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
               </svg>
-            </div>
-            <div class="connection-pill" id="connection-status" aria-live="polite">
-              <span class="status-dot" id="connection-dot"></span>
-              <span id="connection-label">Verbinde…</span>
-            </div>
-          </div>
-        </button>
+            </span>
+            <span class="family-toggle-label" id="family-toggle-label">Bearbeiten</span>
+          </button>
+
+          <button
+            type="button"
+            id="scan-btn"
+            class="scan-btn admin-only"
+            aria-label="Netzwerk scannen"
+          >
+            <span class="scan-btn-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2a10 10 0 1 0 10 10"/>
+                <path d="M12 6a6 6 0 1 0 6 6"/>
+                <circle cx="12" cy="12" r="2" fill="currentColor"/>
+                <path d="M12 12l6.5-6.5"/>
+              </svg>
+            </span>
+            <span class="scan-btn-label" id="scan-btn-label">Netzwerk scannen</span>
+            <span class="scan-badge hidden" id="scan-new-badge" title="Neu gefundene Geräte">0</span>
+          </button>
+        </div>
       </div>
 
-      <div class="top-actions">
-        <button
-          type="button"
-          id="recordings-btn"
-          class="recordings-header-btn hidden"
-          title="Gespeicherte Kamera-Aufnahmen ansehen"
-        >
-          <span class="rec-live-dot hidden" id="recordings-active-dot" aria-hidden="true"></span>
-          <span aria-hidden="true">🎬</span>
-          <span class="recordings-btn-label">Aufnahmen</span>
-        </button>
-
-        <button
-          type="button"
-          id="family-mode-btn"
-          class="family-toggle-btn"
-          aria-pressed="false"
-          title="Bearbeitungsansicht per PIN entsperren"
-        >
-          <span class="family-toggle-icon" id="family-toggle-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-              <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-            </svg>
-          </span>
-          <span class="family-toggle-label" id="family-toggle-label">Bearbeiten</span>
-        </button>
-
-        <button
-          type="button"
-          id="scan-btn"
-          class="scan-btn admin-only"
-          aria-label="Netzwerk scannen"
-        >
-          <span class="scan-btn-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2a10 10 0 1 0 10 10"/>
-              <path d="M12 6a6 6 0 1 0 6 6"/>
-              <circle cx="12" cy="12" r="2" fill="currentColor"/>
-              <path d="M12 12l6.5-6.5"/>
-            </svg>
-          </span>
-          <span class="scan-btn-label" id="scan-btn-label">Netzwerk scannen</span>
-          <span class="scan-badge hidden" id="scan-new-badge" title="Neu gefundene Geräte">0</span>
-        </button>
-      </div>
+      <!-- Compact Sticky Live PV-Energy & Outdoor Temp Strip -->
+      <section class="energy-bar hidden" id="energy-bar" aria-label="Live PV-Energie"></section>
     </header>
 
     <!-- Slide-in Hamburger Navigation Drawer -->
@@ -210,9 +215,6 @@
 
     <!-- Main Content -->
     <main class="main-content">
-      <!-- Local Fronius Live Energy Bar -->
-      <section class="energy-bar hidden" id="energy-bar" aria-label="Live PV-Energie"></section>
-
       <!-- Context summary & quick action bar -->
       <div class="context-bar hidden" id="context-bar">
         <div class="context-summary-group">

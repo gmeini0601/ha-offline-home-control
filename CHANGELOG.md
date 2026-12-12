@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.5
+
+- **Kompakte, fixierte Statuszeile im oberen Header:** PV-, Haus-, Netz-, Akku- und Außentemperatur-Chips sind jetzt als schlanke, einzeilige Leiste direkt in den fixierten Kopfbereich integriert — immer sichtbar beim Scrollen bei minimaler Kopfhöhe.
+
 ## 1.8.4
 
 - **Shelly BLU TRV Bluetooth-Verzögerungs-Fix:** 30-Sekunden-Hintergrund-Zustellung für träge Bluetooth-/Heizungsthermostate (keine falschen 502-/„nicht erreichbar“-Meldungen mehr bei Spracheingabe oder Regler) plus 600-ms-Debounce für schnelle `−`/`+`-Klicks.
