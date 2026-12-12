@@ -4326,6 +4326,8 @@
       if (event.target === elDetailBackdrop) closeDetailModal();
     });
   }
+  const tempControlDebounceTimers = new Map();
+
   if (elDetailBody) {
     elDetailBody.addEventListener("click", (event) => {
       const btn = event.target.closest("[data-ctrl-action]");
@@ -4373,6 +4375,41 @@
         toastMsg = "Ladevorgang gestoppt";
       } else if (action === "wallbox_force") {
         toastMsg = "Sofortladen aktiviert";
+      }
+
+      // Debounce rapid +/- taps on slow Bluetooth/climate thermostats (e.g. Shelly BLU TRV)
+      if (action === "climate_temperature" || action === "water_heater_temperature") {
+        const targetId = activeDetailDeviceId;
+        const dev = state.devices.find((d) => d.id === targetId);
+        if (dev) {
+          hapticTap();
+          dev.extra = dev.extra || {};
+          if (action === "climate_temperature" && typeof payload.temperature === "number") {
+            dev.extra.target_temp = payload.temperature;
+          } else if (action === "water_heater_temperature" && typeof payload.ww_temperature === "number") {
+            dev.extra.ww_target_temp = payload.ww_temperature;
+          }
+          renderDetailModal(dev);
+          renderDevices();
+        }
+        const key = `${targetId}:${action}`;
+        if (tempControlDebounceTimers.has(key)) {
+          window.clearTimeout(tempControlDebounceTimers.get(key));
+        }
+        const timerId = window.setTimeout(() => {
+          tempControlDebounceTimers.delete(key);
+          const degVal =
+            action === "climate_temperature" ? payload.temperature : payload.ww_temperature;
+          const degStr =
+            typeof degVal === "number"
+              ? `${degVal.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C`
+              : "";
+          sendDeviceControl(targetId, payload, {
+            toastMsg: degStr ? `Soll-Temperatur ${degStr} gesendet` : "",
+          });
+        }, 600);
+        tempControlDebounceTimers.set(key, timerId);
+        return;
       }
 
       sendDeviceControl(activeDetailDeviceId, payload, { toastMsg });

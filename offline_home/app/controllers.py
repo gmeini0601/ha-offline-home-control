@@ -797,6 +797,7 @@ class DeviceControllerManager:
         self._gen1_last_status: dict[str, dict[str, Any]] = {}
         self._gen2_components: dict[str, str] = {}
         self._http_session: aiohttp.ClientSession | None = None
+        self._pending_ha_tasks: dict[str, asyncio.Task[Any]] = {}
         self._gen1_task: asyncio.Task[None] | None = None
         self._fronius_task: asyncio.Task[None] | None = None
         self._govee_task: asyncio.Task[None] | None = None
@@ -826,13 +827,22 @@ class DeviceControllerManager:
 
     async def stop(self) -> None:
         self._running = False
-        for task in (self._gen1_task, self._fronius_task, self._govee_task, self._ha_rich_task):
-            if task is not None:
+        for task in (
+            self._gen1_task,
+            self._fronius_task,
+            self._govee_task,
+            self._ha_rich_task,
+            *list(self._pending_ha_tasks.values()),
+        ):
+            if task is not None and not task.done():
                 task.cancel()
                 try:
                     await task
                 except asyncio.CancelledError:
                     pass
+                except Exception:  # noqa: BLE001
+                    pass
+        self._pending_ha_tasks.clear()
         self._gen1_task = None
         self._fronius_task = None
         self._govee_task = None
@@ -1795,16 +1805,77 @@ class DeviceControllerManager:
         else:
             raise ValueError(f"Unbekannte HA-Steuerungsaktion: '{req.action}'")
 
-        session = self._http_session
-        owns = False
-        if session is None:
-            session = aiohttp.ClientSession()
-            owns = True
-        try:
-            ok = await self.ha_client.call_service(session, domain, service, payload)
-        finally:
-            if owns:
-                await session.close()
+        is_slow_ble_climate = device.type == "ha_climate"
+        svc_timeout = 30.0 if is_slow_ble_climate else 12.0
+
+        async def _invoke_ha_service() -> bool:
+            sess = self._http_session
+            owns = False
+            if sess is None or sess.closed:
+                sess = aiohttp.ClientSession()
+                owns = True
+            try:
+                return await self.ha_client.call_service(
+                    sess, domain, service, payload, timeout=svc_timeout
+                )
+            finally:
+                if owns:
+                    await sess.close()
+
+        if is_slow_ble_climate:
+            task_key = f"{device.id}:{action}"
+            prev_task = self._pending_ha_tasks.get(task_key)
+            if prev_task is not None and not prev_task.done():
+                prev_task.cancel()
+
+            task = asyncio.create_task(_invoke_ha_service(), name=f"ha-climate-{device.id}")
+            self._pending_ha_tasks[task_key] = task
+
+            def _on_bg_done(done_task: asyncio.Task[bool]) -> None:
+                if self._pending_ha_tasks.get(task_key) is done_task:
+                    self._pending_ha_tasks.pop(task_key, None)
+                if done_task.cancelled():
+                    return
+                exc = done_task.exception()
+                if exc is not None:
+                    logger.warning(
+                        "Hintergrund-Steuerung %s.%s für %s fehlgeschlagen: %s",
+                        domain,
+                        service,
+                        device.name,
+                        exc,
+                    )
+                elif done_task.result():
+                    logger.info(
+                        "Hintergrund-Steuerung %s.%s für %s erfolgreich abgeschlossen.",
+                        domain,
+                        service,
+                        device.name,
+                    )
+                else:
+                    logger.warning(
+                        "Hintergrund-Steuerung %s.%s für %s nach %.0fs nicht bestätigt.",
+                        domain,
+                        service,
+                        device.name,
+                        svc_timeout,
+                    )
+
+            task.add_done_callback(_on_bg_done)
+
+            try:
+                ok = await asyncio.wait_for(asyncio.shield(task), timeout=2.5)
+            except asyncio.TimeoutError:
+                # Slow BLE thermostat (e.g. Shelly BLU TRV) still waking up — keep task running in background!
+                logger.info(
+                    "HA-Dienst %s.%s für %s läuft im Hintergrund weiter (BLE-Verzögerung).",
+                    domain,
+                    service,
+                    device.name,
+                )
+                ok = True
+        else:
+            ok = await _invoke_ha_service()
 
         if not ok:
             raise RuntimeError(

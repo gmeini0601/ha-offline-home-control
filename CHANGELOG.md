@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.4
+
+- **Shelly BLU TRV Bluetooth-Verzögerungs-Fix:** 30-Sekunden-Hintergrund-Zustellung für träge Bluetooth-/Heizungsthermostate (keine falschen 502-/„nicht erreichbar“-Meldungen mehr bei Spracheingabe oder Regler) plus 600-ms-Debounce für schnelle `−`/`+`-Klicks.
+
 ## 1.8.3
 
 - **Native deutsche Sprachausgabe (TTS) in `OfflineHome.apk` (v1.8.3):** Antworten der KI werden jetzt direkt über Androids native `TextToSpeech`-Engine vorgelesen, inkl. 1-Tipp-In-Place-Update-Button im Hamburger-Menü.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.4
+
+- **Fix für Shelly BLU TRV (Bluetooth-Thermostate) ohne „Geräte lokal nicht erreichbar“-Timeout:**
+  - Für `ha_climate`-Geräte (Shelly BLU TRV & Viessmann Vitocal) wurde das Home-Assistant-Timeout von 5 s auf **30 Sekunden** erhöht; dauert das Bluetooth-Aufwachen länger als 2,5 s, läuft die Übertragung sauber im Hintergrund weiter, während App und KI-Sprachsteuerung sofort ohne 502-Fehlermeldung reagieren.
+  - **600-ms-Sammel-Verzögerung (Debounce)** auf den `−` / `+`-Temperatur-Buttons: Mehrfaches schnelles Tippen aktualisiert die Anzeige sofort und sendet danach nur einen einzigen sauberen Befehl statt konkurrierender Bluetooth-Anfragen.
+
 ## 1.8.3
 
 - **Native deutsche Sprachausgabe (TTS) in der Android-App (`OfflineHome.apk` v1.8.3):**

@@ -2864,4 +2864,62 @@ async def test_voice_digit_matching_temp_queries_and_gemini_fallback(monkeypatch
     assert "gemini-3.5-flash-lite" in called_urls[1]
 
 
+@pytest.mark.asyncio
+async def test_slow_ble_trv_background_delivery_no_false_502(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token="test-ha-token",
+        supervisor_api_base="http://127.0.0.1:1/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+    trv = Device(
+        id="ha_climate:climate.shellyblutrv_f844773a2763",
+        type="ha_climate",
+        name="Heizkörper Partykeller",
+        room="Partykeller",
+        ha_entity_id="climate.shellyblutrv_f844773a2763",
+        capabilities=["climate"],
+        extra={"current_temp": 18.0, "target_temp": 18.0, "entities": {"climate": "climate.shellyblutrv_f844773a2763"}},
+    )
+    await app.state.runtime.store.merge_scan_results([trv])
+
+    finished_event = asyncio.Event()
+    recorded_timeout: list[float] = []
+
+    async def _slow_ble_call_service(session, domain: str, service: str, data: dict, *, timeout: float = 5.0) -> bool:
+        recorded_timeout.append(timeout)
+        await asyncio.sleep(2.8)  # Simulates slow Bluetooth wake-up > 2.5s shield window
+        finished_event.set()
+        return True
+
+    monkeypatch.setattr(app.state.runtime.ha_client, "call_service", _slow_ble_call_service)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            f"/api/devices/{trv.id}/control",
+            json={"action": "climate_temperature", "temperature": 21.0},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["device"]["extra"]["target_temp"] == 21.0
+        assert recorded_timeout == [30.0]
+
+        # Background task must continue uninterrupted and finish cleanly
+        await asyncio.wait_for(finished_event.wait(), timeout=2.0)
+        assert finished_event.is_set()
+
+
+
 
