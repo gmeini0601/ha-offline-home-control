@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.9
+
+- **Bluetti Verzögerungs- & Sprachsteuerungs-Fix:** 30-Sekunden-Hintergrund-Zustellung (2,5 s Schnell-Antwort) jetzt auch für Bluetti (`ha_powerstation`), plus robuster Offline-/Gemini-Sprachbefehl für AC/DC (*„Bluetti DC einschalten“*) ohne falsche „nicht erreichbar“-Meldung.
+
 ## 1.8.8
 
 - **Bluetti AC- & DC-Schaltschutz (`Normal` / `Bestätigen` / `Nur Messen`):** AC-Steckdosen (230 V) und DC-Ausgänge (12 V / USB) der Bluetti lassen sich jetzt unabhängig gegen versehentliches Schalten schützen – inkl. Sicherheitsabfrage, Nur-Messen-Sperre (UI, API & KI-Sprache) und Status-Badges.

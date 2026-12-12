@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.9
+
+- **Bluetti Einschaltverzögerung & Sprachsteuerung behoben (kein „Geräte lokal nicht erreichbar“ mehr):**
+  - Für `ha_powerstation` (Bluetti Elite 200 V2) gilt jetzt wie bei den Shelly BLU TRVs das **30-Sekunden-Timeout mit 2,5-Sekunden-Sofortantwort und Hintergrund-Zustellung**, sodass träge Bluetooth-/Cloud-Schaltbefehle sauber ankommen, ohne dass App oder KI-Sprachsteuerung fälschlich „nicht erreichbar“ melden.
+  - Sprachbefehle wie *„Bluetti DC einschalten“* / *„Bluetti AC ausschalten“* funktionieren jetzt sowohl über Gemini KI (inkl. automatischer `on`-Übernahme aus dem Aktionsobjekt) als auch direkt über den Offline-Parser unter Beachtung des AC-/DC-Schaltschutzes.
+
 ## 1.8.8
 
 - **Bluetti Powerstation: Getrennter Schaltschutz (`Normal` / `Bestätigen` / `Nur Messen`) für AC (230 V) und DC (12 V / USB):**

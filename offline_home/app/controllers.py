@@ -1836,22 +1836,24 @@ class DeviceControllerManager:
                 {"entity_id": eid, "option": req.mode},
             )
             extra_patch["ww_mode"] = req.mode
-        elif action == "powerstation_ac" and req.on is not None:
+        elif action == "powerstation_ac":
             eid = entities.get("ac") or device.ha_entity_id
+            want_on = (not bool(device.extra.get("ac_on"))) if req.on is None else bool(req.on)
             domain = "switch"
-            service = "turn_on" if req.on else "turn_off"
+            service = "turn_on" if want_on else "turn_off"
             payload = {"entity_id": eid}
-            extra_patch["ac_on"] = req.on
-            new_is_on = req.on or bool(device.extra.get("dc_on"))
-        elif action == "powerstation_dc" and req.on is not None:
+            extra_patch["ac_on"] = want_on
+            new_is_on = want_on or bool(device.extra.get("dc_on"))
+        elif action == "powerstation_dc":
             eid = entities.get("dc")
             if not eid:
                 raise ValueError("DC-Ausgang-Entity fehlt.")
+            want_on = (not bool(device.extra.get("dc_on"))) if req.on is None else bool(req.on)
             domain = "switch"
-            service = "turn_on" if req.on else "turn_off"
+            service = "turn_on" if want_on else "turn_off"
             payload = {"entity_id": eid}
-            extra_patch["dc_on"] = req.on
-            new_is_on = req.on or bool(device.extra.get("ac_on"))
+            extra_patch["dc_on"] = want_on
+            new_is_on = want_on or bool(device.extra.get("ac_on"))
         elif action == "powerstation_mode" and req.mode:
             eid = entities.get("working_mode")
             if not eid:
@@ -1862,19 +1864,22 @@ class DeviceControllerManager:
                 {"entity_id": eid, "option": req.mode},
             )
             extra_patch["working_mode"] = req.mode
-        elif action == "router_guest_wifi" and req.on is not None:
+        elif action == "router_guest_wifi":
             eid = entities.get("guest_wifi") or device.extra.get("guest_wifi_entity")
             if not eid:
                 raise ValueError("Gast-WLAN-Entity fehlt.")
+            want_on = (
+                (not bool(device.extra.get("guest_wifi_on"))) if req.on is None else bool(req.on)
+            )
             domain = "switch"
-            service = "turn_on" if req.on else "turn_off"
+            service = "turn_on" if want_on else "turn_off"
             payload = {"entity_id": eid}
-            extra_patch["guest_wifi_on"] = req.on
+            extra_patch["guest_wifi_on"] = want_on
         else:
             raise ValueError(f"Unbekannte HA-Steuerungsaktion: '{req.action}'")
 
-        is_slow_ble_climate = device.type == "ha_climate"
-        svc_timeout = 30.0 if is_slow_ble_climate else 12.0
+        is_slow_ha_device = device.type in ("ha_climate", "ha_powerstation")
+        svc_timeout = 30.0 if is_slow_ha_device else 12.0
 
         async def _invoke_ha_service() -> bool:
             sess = self._http_session
@@ -1890,13 +1895,13 @@ class DeviceControllerManager:
                 if owns:
                     await sess.close()
 
-        if is_slow_ble_climate:
+        if is_slow_ha_device:
             task_key = f"{device.id}:{action}"
             prev_task = self._pending_ha_tasks.get(task_key)
             if prev_task is not None and not prev_task.done():
                 prev_task.cancel()
 
-            task = asyncio.create_task(_invoke_ha_service(), name=f"ha-climate-{device.id}")
+            task = asyncio.create_task(_invoke_ha_service(), name=f"ha-slow-{device.id}")
             self._pending_ha_tasks[task_key] = task
 
             def _on_bg_done(done_task: asyncio.Task[bool]) -> None:
@@ -1934,9 +1939,9 @@ class DeviceControllerManager:
             try:
                 ok = await asyncio.wait_for(asyncio.shield(task), timeout=2.5)
             except asyncio.TimeoutError:
-                # Slow BLE thermostat (e.g. Shelly BLU TRV) still waking up — keep task running in background!
+                # Slow BLE / Cloud device (e.g. Shelly BLU TRV or Bluetti) still responding — keep task running in background!
                 logger.info(
-                    "HA-Dienst %s.%s für %s läuft im Hintergrund weiter (BLE-Verzögerung).",
+                    "HA-Dienst %s.%s für %s läuft im Hintergrund weiter (BLE-/Cloud-Verzögerung).",
                     domain,
                     service,
                     device.name,

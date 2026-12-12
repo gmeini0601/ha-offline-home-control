@@ -494,6 +494,45 @@ def parse_voice_command_offline(
                 ],
             )
 
+    # 0B2) Bluetti / Powerstation AC & DC commands ("Bluetti DC einschalten", "Bluetti AC aus")
+    if re.search(r"\b(b?luetti|powerstation|elite\s*200)\b", raw, re.IGNORECASE):
+        ps_dev = next((d for d in devices if d.visible and d.type == "ha_powerstation"), None)
+        if ps_dev:
+            want_dc = bool(re.search(r"\b(dc|12\s*v|usb)\b", raw, re.IGNORECASE))
+            want_ac = bool(re.search(r"\b(ac|230\s*v|steckdose[n]?)\b", raw, re.IGNORECASE))
+            act_ps = _detect_action(raw)
+            if (want_dc or want_ac) and act_ps in ("on", "off"):
+                want_on = act_ps == "on"
+                ctrl_action = "powerstation_dc" if want_dc else "powerstation_ac"
+                out_label = "DC-Ausgang" if want_dc else "AC-Ausgang"
+                eff_safety = (
+                    (ps_dev.dc_safety_mode if want_dc else ps_dev.ac_safety_mode)
+                    or ps_dev.safety_mode
+                )
+                if eff_safety == "readonly":
+                    return VoicePlan(
+                        intent="switch",
+                        source="offline",
+                        reply=f"{ps_dev.name} ({out_label}) ist durch den Schaltschutz (Nur Messen) gesperrt.",
+                        skipped_readonly=[ps_dev.name],
+                    )
+                return VoicePlan(
+                    intent="switch",
+                    source="offline",
+                    reply=f"{ps_dev.name} {out_label} {'eingeschaltet' if want_on else 'ausgeschaltet'}.",
+                    actions=[
+                        PlannedAction(
+                            device_id=ps_dev.id,
+                            device_name=ps_dev.name,
+                            room=ps_dev.room,
+                            on=want_on,
+                            safety_mode=eff_safety,
+                            control={"action": ctrl_action, "on": want_on},
+                        )
+                    ],
+                    require_confirm=eff_safety == "confirm",
+                )
+
     # 0C) Wallbox commands ("Wattpilot auf Eco stellen", "Wattpilot laden starten/stoppen")
     if _WALLBOX_RE.search(raw):
         wallboxes = [d for d in devices if d.visible and d.type == "ha_wallbox"]

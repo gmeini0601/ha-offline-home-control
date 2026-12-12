@@ -3190,3 +3190,68 @@ async def test_bluetti_ac_dc_independent_safety_modes(
         assert calls[-1] == ("switch", "turn_off", {"entity_id": "switch.bluetti_ac_output"})
 
 
+@pytest.mark.asyncio
+async def test_slow_bluetti_background_delivery_and_voice_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token="test-ha-token",
+        supervisor_api_base="http://127.0.0.1:1/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+    bluetti = Device(
+        id="ha_powerstation:elite_200_v22517001688174",
+        type="ha_powerstation",
+        name="Bluetti Elite 200 V2",
+        room="Heizungskeller",
+        capabilities=["powerstation"],
+        is_on=True,
+        extra={
+            "ac_on": True,
+            "dc_on": False,
+            "entities": {
+                "ac": "switch.elite_200_v22517001688174_ac",
+                "dc": "switch.elite_200_v22517001688174_dc",
+            },
+        },
+    )
+    await app.state.runtime.store.merge_scan_results([bluetti])
+
+    finished_event = asyncio.Event()
+    recorded_timeout: list[float] = []
+
+    async def _slow_bluetti_call_service(session, domain: str, service: str, data: dict, *, timeout: float = 5.0) -> bool:
+        recorded_timeout.append(timeout)
+        await asyncio.sleep(2.8)  # Exceeds 2.5s shield window — must continue in background
+        finished_event.set()
+        return True
+
+    monkeypatch.setattr(app.state.runtime.ha_client, "call_service", _slow_bluetti_call_service)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        # Voice command with truncated STT ("luetti DC einschalten") must work without false unreachable error
+        r_voice = await client.post("/api/voice/command", json={"text": "luetti DC einschalten"})
+        assert r_voice.status_code == 200
+        body = r_voice.json()
+        assert body["status"] == "ok"
+        assert body["failed"] == []
+        assert body["executed"][0]["extra"]["dc_on"] is True
+        assert recorded_timeout == [30.0]
+
+        await asyncio.wait_for(finished_event.wait(), timeout=2.0)
+        assert finished_event.is_set()
+
+
+

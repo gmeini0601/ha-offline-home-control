@@ -693,8 +693,11 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             prev_state = dev.is_on
             try:
                 if act.control:
+                    ctrl_data = dict(act.control)
+                    if "on" not in ctrl_data and act.on is not None:
+                        ctrl_data["on"] = act.on
                     updated = await runtime.controllers.control_device(
-                        dev, DeviceControlRequest(**act.control)
+                        dev, DeviceControlRequest(**ctrl_data)
                     )
                 else:
                     updated = await runtime.controllers.toggle_device(dev, on=act.on)
@@ -704,6 +707,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                         undo_actions.append({"id": dev.id, "on": prev_state})
                     elif isinstance(updated.is_on, bool):
                         undo_actions.append({"id": dev.id, "on": not updated.is_on})
+            except PermissionError as exc:
+                logger.info("Sprachbefehl für %s durch Schaltschutz blockiert: %s", dev.name, exc)
+                if dev.name not in plan.skipped_readonly:
+                    plan.skipped_readonly.append(dev.name)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Sprachbefehl für %s fehlgeschlagen: %s", dev.name, exc)
                 failed.append(dev.name)
