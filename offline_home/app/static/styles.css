@@ -4523,5 +4523,147 @@ html[data-theme="light"] .detail-switch-row.is-warn-locked .detail-switch-sub {
   }
 }
 
+/* ============================================================================
+   Vitocal 16 & FRITZ!Box 6591 Extended Badges, Collapsible & QR Box (v1.9.5)
+   ============================================================================ */
+
+.fronius-tile-badge.is-ok {
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.36);
+}
+
+.fronius-tile-badge.is-info {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.36);
+}
+
+.fronius-tile-badge.is-neutral {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-secondary);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+}
+
+.detail-collapsible {
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.detail-collapsible-summary {
+  padding: 10px 12px;
+  font-size: 0.82rem;
+  font-weight: 650;
+  color: var(--text-secondary);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+
+.detail-collapsible-summary::-webkit-details-marker {
+  display: none;
+}
+
+.detail-collapsible-summary::after {
+  content: "▾";
+  font-size: 0.85rem;
+  opacity: 0.7;
+  transition: transform 0.16s ease;
+}
+
+.detail-collapsible[open] .detail-collapsible-summary::after {
+  transform: rotate(180deg);
+}
+
+.detail-collapsible-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 10px 10px;
+}
+
+.router-qr-box {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--bg-canvas);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+}
+
+.router-qr-frame {
+  flex: 0 0 auto;
+  width: 112px;
+  height: 112px;
+  padding: 6px;
+  border-radius: 12px;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
+}
+
+.router-qr-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+  display: block;
+}
+
+.router-qr-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.router-qr-caption strong {
+  font-size: 0.9rem;
+  color: var(--text-primary);
+}
+
+.router-qr-caption span {
+  font-size: 0.76rem;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
+html[data-theme="light"] .fronius-tile-badge.is-ok {
+  background: rgba(5, 150, 105, 0.14);
+  color: #047857;
+  border-color: rgba(5, 150, 105, 0.34);
+}
+
+html[data-theme="light"] .fronius-tile-badge.is-info {
+  background: rgba(2, 132, 199, 0.14);
+  color: #0369a1;
+  border-color: rgba(2, 132, 199, 0.34);
+}
+
+html[data-theme="light"] .fronius-tile-badge.is-neutral {
+  background: rgba(15, 23, 42, 0.08);
+  color: #475569;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+html[data-theme="light"] .detail-collapsible,
+html[data-theme="light"] .router-qr-box {
+  background: #ffffff;
+}
+
+html[data-theme="light"] .router-qr-frame {
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.08);
+}
+
+
 
 

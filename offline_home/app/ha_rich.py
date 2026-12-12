@@ -297,10 +297,15 @@ def build_rich_ha_devices_from_states(
             if batt_st:
                 extra["battery_pct"] = _safe_int(batt_st.get("state"))
 
-        # Viessmann Vitocal / Heat pump enrichment (Water Heater + Outdoor/Flow/Return Temp + Boost)
+        # Viessmann Vitocal / Heat pump enrichment (Water Heater + Live Telemetry + Setpoints + Curve)
+        climate_power_w: float | None = None
         if "vitocal" in obj_id.lower() or "viessmann" in friendly.lower():
             vendor = "Viessmann"
             model = "E3 Vitocal 16"
+            preset_modes = [str(m) for m in (attrs.get("preset_modes") or [])]
+            if preset_modes:
+                extra["preset_modes"] = preset_modes
+
             ww_st = _find_matching_state(states, "water_heater", ("vitocal",)) or _find_matching_state(
                 states, "water_heater", ("warmwasser",)
             )
@@ -308,7 +313,18 @@ def build_rich_ha_devices_from_states(
             ww_boost = _find_matching_state(
                 states, "button", ("vitocal", "aufladung")
             ) or _find_matching_state(states, "button", ("vitocal", "einmalige", "aktivieren"))
+            ww_boost_stop = _find_matching_state(
+                states, "button", ("vitocal", "einmalige", "deaktivieren")
+            )
+            ww_boost_bin = _find_matching_state(
+                states, "binary_sensor", ("vitocal", "einmalige_ladung")
+            )
             ww_mode = _find_matching_state(states, "select", ("vitocal", "warmwasser_betriebsart"))
+            op_mode = _find_matching_state(
+                states, "select", ("vitocal", "betriebsart"), exclude_substrings=("warmwasser",)
+            )
+            ww_temp_st = _find_matching_state(states, "sensor", ("vitocal", "ww_speichertemperatur"))
+
             outdoor_st = _find_matching_state(states, "sensor", ("vitocal", "aussentemperatur"))
             # Match main heating circuit Vorlauftemperatur (avoid Kessel / Primärkreis / Sekundärkreis)
             flow_st = _find_matching_state(
@@ -320,9 +336,67 @@ def build_rich_ha_devices_from_states(
             return_st = _find_matching_state(
                 states, "sensor", ("vitocal", "rucklauftemperatur")
             ) or _find_matching_state(states, "sensor", ("vitocal", "ruecklauftemperatur"))
+            buffer_st = _find_matching_state(states, "sensor", ("vitocal", "puffertemperatur"))
             room_temp_st = _find_matching_state(
                 states, "sensor", ("vitocal", "raumtemperatur")
             ) or _find_matching_state(states, "sensor", ("vitocal", "room_temperature"))
+
+            # Live operation, compressor, pumps & hydraulics
+            comp_bin = _find_matching_state(states, "binary_sensor", ("vitocal", "kompressor"))
+            comp_phase_st = _find_matching_state(states, "sensor", ("vitocal", "kompressorphase"))
+            circ_pump_bin = _find_matching_state(states, "binary_sensor", ("vitocal", "heizkreisumwalzpumpe"))
+            int_pump_pct_st = _find_matching_state(
+                states, "sensor", ("vitocal", "modulation_der_internen_pumpe"), exclude_substrings=("soll_",)
+            )
+            frost_bin = _find_matching_state(states, "binary_sensor", ("vitocal", "frostschutz"))
+            pressure_st = _find_matching_state(states, "sensor", ("vitocal", "vorlaufdruck"))
+            flow_rate_st = _find_matching_state(states, "sensor", ("vitocal", "volumenstrom"))
+
+            # Power, efficiency (COP / JAZ) & daily energy
+            el_power_st = _find_matching_state(
+                states, "sensor", ("vitocal", "leistung_positiv")
+            ) or _find_matching_state(states, "sensor", ("vitocal", "wechselrichter_leistung"))
+            th_power_st = _find_matching_state(states, "sensor", ("vitocal", "thermische_leistung"))
+            cop_live_st = _find_matching_state(states, "sensor", ("vitocal", "echter_cop"))
+            cop_day_st = _find_matching_state(states, "sensor", ("vitocal", "tages_cop"))
+            jaz_total_st = _find_matching_state(
+                states,
+                "sensor",
+                ("vitocal", "saisonale_arbeitszahl"),
+                exclude_substrings=("heizung", "warmwasser"),
+            )
+            jaz_heat_st = _find_matching_state(states, "sensor", ("vitocal", "saisonale_arbeitszahl_heizung"))
+            jaz_ww_st = _find_matching_state(states, "sensor", ("vitocal", "saisonale_arbeitszahl_warmwasser"))
+
+            elec_day_st = _find_matching_state(
+                states,
+                "sensor",
+                ("vitocal", "stromverbrauch_heute"),
+                exclude_substrings=("heizung", "ww"),
+            )
+            elec_heat_day_st = _find_matching_state(states, "sensor", ("vitocal", "heizung_stromverbrauch_heute"))
+            elec_ww_day_st = _find_matching_state(states, "sensor", ("vitocal", "ww_stromverbrauch_heute"))
+            heat_heat_day_st = _find_matching_state(
+                states, "sensor", ("vitocal", "warmeerzeugung_fur_heizung_heute")
+            )
+            heat_ww_day_st = _find_matching_state(
+                states, "sensor", ("vitocal", "warmeerzeugung_fur_warmwasser_heute")
+            )
+            heat_total_day_st = _find_matching_state(states, "sensor", ("vitocal", "warmeenergie_heute"))
+
+            # Runtime & heating rod
+            comp_hours_st = _find_matching_state(states, "sensor", ("vitocal", "kompressorbetriebsstunden"))
+            comp_starts_st = _find_matching_state(states, "sensor", ("vitocal", "kompressorstarts"))
+            rod_hours_st = _find_matching_state(states, "sensor", ("vitocal", "heizstab_stunden"))
+            rod_starts_st = _find_matching_state(states, "sensor", ("vitocal", "heizstab_starts"))
+
+            # 3 temperature levels & heating curve numbers
+            num_comfort = _find_matching_state(states, "number", ("vitocal", "komfort_heiztemperatur"))
+            num_normal = _find_matching_state(states, "number", ("vitocal", "normale_heiztemperatur"))
+            num_reduced = _find_matching_state(states, "number", ("vitocal", "reduzierte_heiztemperatur"))
+            num_slope = _find_matching_state(states, "number", ("vitocal", "steigung_der_heizkurve"))
+            num_shift = _find_matching_state(states, "number", ("vitocal", "verschiebung_der_heizkurve"))
+
             if ww_st or ww_num or ww_boost:
                 caps.append("water_heater")
             if ww_st:
@@ -330,24 +404,128 @@ def build_rich_ha_devices_from_states(
                 extra["ww_current_temp"] = _safe_float(ww_attrs.get("current_temperature"))
                 extra["ww_target_temp"] = _safe_float(ww_attrs.get("temperature"))
                 extra["entities"]["water_heater"] = ww_st["entity_id"]
+            if ww_temp_st and extra.get("ww_current_temp") is None:
+                extra["ww_current_temp"] = _safe_float(ww_temp_st.get("state"))
             if ww_num:
                 if extra.get("ww_target_temp") is None:
                     extra["ww_target_temp"] = _safe_float(ww_num.get("state"))
                 extra["entities"]["ww_temperature"] = ww_num["entity_id"]
             if ww_boost:
                 extra["entities"]["ww_boost"] = ww_boost["entity_id"]
+            if ww_boost_stop:
+                extra["entities"]["ww_boost_stop"] = ww_boost_stop["entity_id"]
+            if ww_boost_bin:
+                extra["ww_boost_active"] = ww_boost_bin.get("state") == "on"
             if ww_mode:
                 extra["ww_mode"] = str(ww_mode.get("state") or "")
                 extra["ww_modes"] = [
                     str(o) for o in ((ww_mode.get("attributes") or {}).get("options") or [])
                 ]
                 extra["entities"]["ww_mode"] = ww_mode["entity_id"]
+            if op_mode:
+                extra["operating_mode"] = str(op_mode.get("state") or "")
+                extra["operating_modes"] = [
+                    str(o) for o in ((op_mode.get("attributes") or {}).get("options") or [])
+                ]
+                extra["entities"]["operating_mode"] = op_mode["entity_id"]
+
             if outdoor_st:
                 extra["outdoor_temp"] = _safe_float(outdoor_st.get("state"))
             if flow_st:
                 extra["flow_temp"] = _safe_float(flow_st.get("state"))
             if return_st:
                 extra["return_temp"] = _safe_float(return_st.get("state"))
+            if buffer_st:
+                extra["buffer_temp"] = _safe_float(buffer_st.get("state"))
+
+            if comp_bin:
+                extra["compressor_on"] = comp_bin.get("state") == "on"
+            if comp_phase_st:
+                phase_s = _clean_state_str(comp_phase_st)
+                if phase_s:
+                    extra["compressor_phase"] = phase_s
+            if circ_pump_bin:
+                extra["circ_pump_on"] = circ_pump_bin.get("state") == "on"
+            if int_pump_pct_st:
+                extra["internal_pump_pct"] = _safe_int(int_pump_pct_st.get("state"))
+            if frost_bin:
+                extra["frost_protection"] = frost_bin.get("state") == "on"
+            if pressure_st:
+                extra["system_pressure_bar"] = _safe_float(pressure_st.get("state"))
+            if flow_rate_st:
+                try:
+                    raw_fr = flow_rate_st.get("state")
+                    if raw_fr not in (None, "", "unknown", "unavailable"):
+                        extra["flow_rate_m3h"] = round(float(raw_fr), 2)
+                except (TypeError, ValueError):
+                    pass
+
+            if el_power_st:
+                climate_power_w = _safe_float(el_power_st.get("state"))
+                if climate_power_w is not None:
+                    extra["elec_power_w"] = climate_power_w
+            if th_power_st:
+                th_w = _safe_float(th_power_st.get("state"))
+                if th_w is not None:
+                    extra["thermal_power_w"] = th_w
+            if cop_live_st:
+                try:
+                    raw_cl = cop_live_st.get("state")
+                    if raw_cl not in (None, "", "unknown", "unavailable"):
+                        extra["cop_live"] = round(float(raw_cl), 2)
+                except (TypeError, ValueError):
+                    pass
+            if cop_day_st:
+                extra["cop_day"] = _safe_float(cop_day_st.get("state"))
+            if jaz_total_st:
+                extra["jaz_total"] = _safe_float(jaz_total_st.get("state"))
+            if jaz_heat_st:
+                extra["jaz_heating"] = _safe_float(jaz_heat_st.get("state"))
+            if jaz_ww_st:
+                extra["jaz_ww"] = _safe_float(jaz_ww_st.get("state"))
+
+            if elec_day_st:
+                extra["elec_day_kwh"] = _safe_float(elec_day_st.get("state"))
+            if elec_heat_day_st:
+                extra["elec_heat_day_kwh"] = _safe_float(elec_heat_day_st.get("state"))
+            if elec_ww_day_st:
+                extra["elec_ww_day_kwh"] = _safe_float(elec_ww_day_st.get("state"))
+            h_heat = _safe_float(heat_heat_day_st.get("state")) if heat_heat_day_st else None
+            h_ww = _safe_float(heat_ww_day_st.get("state")) if heat_ww_day_st else None
+            if h_heat is not None:
+                extra["heat_heating_day_kwh"] = h_heat
+            if h_ww is not None:
+                extra["heat_ww_day_kwh"] = h_ww
+            if h_heat is not None or h_ww is not None:
+                extra["heat_day_kwh"] = round((h_heat or 0.0) + (h_ww or 0.0), 1)
+            elif heat_total_day_st:
+                extra["heat_day_kwh"] = _safe_float(heat_total_day_st.get("state"))
+
+            if comp_hours_st:
+                extra["compressor_hours"] = _safe_int(comp_hours_st.get("state"))
+            if comp_starts_st:
+                extra["compressor_starts"] = _safe_int(comp_starts_st.get("state"))
+            if rod_hours_st:
+                extra["rod_hours"] = _safe_int(rod_hours_st.get("state"))
+            if rod_starts_st:
+                extra["rod_starts"] = _safe_int(rod_starts_st.get("state"))
+
+            if num_comfort:
+                extra["temp_comfort"] = _safe_int(num_comfort.get("state"))
+                extra["entities"]["temp_comfort"] = num_comfort["entity_id"]
+            if num_normal:
+                extra["temp_normal"] = _safe_int(num_normal.get("state"))
+                extra["entities"]["temp_normal"] = num_normal["entity_id"]
+            if num_reduced:
+                extra["temp_reduced"] = _safe_int(num_reduced.get("state"))
+                extra["entities"]["temp_reduced"] = num_reduced["entity_id"]
+            if num_slope:
+                extra["curve_slope"] = _safe_float(num_slope.get("state"))
+                extra["entities"]["curve_slope"] = num_slope["entity_id"]
+            if num_shift:
+                extra["curve_shift"] = _safe_int(num_shift.get("state"))
+                extra["entities"]["curve_shift"] = num_shift["entity_id"]
+
             # ViCare exposes heating-circuit Vorlauftemperatur (e.g. 32.3 °C) as climate.current_temperature
             # when no dedicated room thermostat (Vitotrol) is installed. Do not report flow temp as room temp!
             room_temp_val = _safe_float(room_temp_st.get("state")) if room_temp_st else None
@@ -375,6 +553,7 @@ def build_rich_ha_devices_from_states(
                 room=room,
                 visible=True,
                 is_on=hvac_mode not in ("off", "unavailable", "unknown"),
+                power_w=climate_power_w,
                 model=model,
                 ha_entity_id=eid,
                 capabilities=sorted(set(caps)),
@@ -632,21 +811,116 @@ def build_web_enrichments_from_states(
                 enrichments[dev.id] = (["printer_ink"], ink_extra)
                 break
 
-    # 2. FRITZ!Box Guest Wi-Fi & Main Wi-Fi
+    # 2. FRITZ!Box Router Diagnosis, Wi-Fi, Guest QR, Maintenance & Call/Port Controls
     guest_sw = _find_matching_state(states, "switch", ("fritz_box", "gast")) or _find_matching_state(
         states, "switch", ("fritz", "guest")
     )
     wifi24_sw = _find_matching_state(states, "switch", ("fritz_box", "2_4ghz"))
     wifi5_sw = _find_matching_state(states, "switch", ("fritz_box", "5ghz"))
+    wan_bin = (
+        _find_matching_state(states, "binary_sensor", ("fritz_box", "wan_status"), exclude_substrings=("_2",))
+        or _find_matching_state(states, "binary_sensor", ("fritz_box", "verbindung"), exclude_substrings=("_2",))
+    )
+    down_st = _find_matching_state(
+        states, "sensor", ("fritz_box", "download_durchsatz"), exclude_substrings=("link_", "maximaler_", "_2")
+    )
+    up_st = _find_matching_state(
+        states, "sensor", ("fritz_box", "upload_durchsatz"), exclude_substrings=("link_", "maximaler_", "_2")
+    )
+    link_down_st = _find_matching_state(states, "sensor", ("fritz_box", "link_download_durchsatz"))
+    link_up_st = _find_matching_state(states, "sensor", ("fritz_box", "link_upload_durchsatz"))
+    cpu_temp_st = _find_matching_state(states, "sensor", ("fritz_box", "cpu_temperatur"))
+    gb_rx_st = _find_matching_state(states, "sensor", ("fritz_box", "gb_empfangen"))
+    gb_tx_st = _find_matching_state(states, "sensor", ("fritz_box", "gb_gesendet"))
+    ext_ip_st = _find_matching_state(
+        states, "sensor", ("fritz_box", "externe_ip"), exclude_substrings=("ipv6", "_2", "_3")
+    )
+    reboot_ts_st = _find_matching_state(states, "sensor", ("fritz_box", "letzter_neustart"))
+    update_st = _find_matching_state(states, "update", ("fritz_box", "fritz_os"))
+    qr_img_st = _find_matching_state(
+        states, "image", ("fritz_box", "gastzugang"), exclude_substrings=("repeater", "powerline")
+    )
+    reconnect_btn = _find_matching_state(states, "button", ("fritz_box", "neu_verbinden"))
+    reboot_btn = _find_matching_state(states, "button", ("fritz_box", "neu_starten"))
+    call_def_0_sw = _find_matching_state(states, "switch", ("fritz_box", "call_deflection_0"))
+    call_def_1_sw = _find_matching_state(states, "switch", ("fritz_box", "call_deflection_1"))
+    port_https_sw = _find_matching_state(states, "switch", ("fritz_box", "port_forward_https"))
 
-    if guest_sw is not None:
-        router_extra: dict[str, Any] = {
-            "guest_wifi_on": guest_sw.get("state") == "on",
-            "guest_wifi_entity": guest_sw["entity_id"],
-            "wifi_24_on": (wifi24_sw.get("state") == "on") if wifi24_sw else None,
-            "wifi_5_on": (wifi5_sw.get("state") == "on") if wifi5_sw else None,
-            "entities": {"guest_wifi": guest_sw["entity_id"]},
-        }
+    has_router_diag = any(
+        x is not None
+        for x in (wan_bin, down_st, up_st, cpu_temp_st, qr_img_st, reconnect_btn, reboot_btn)
+    )
+
+    if guest_sw is not None or has_router_diag:
+        router_entities: dict[str, str] = {}
+        router_extra: dict[str, Any] = {}
+        if guest_sw is not None:
+            router_extra["guest_wifi_on"] = guest_sw.get("state") == "on"
+            router_extra["guest_wifi_entity"] = guest_sw["entity_id"]
+            router_entities["guest_wifi"] = guest_sw["entity_id"]
+        if wifi24_sw is not None:
+            router_extra["wifi_24_on"] = wifi24_sw.get("state") == "on"
+            router_entities["wifi_24"] = wifi24_sw["entity_id"]
+        else:
+            router_extra["wifi_24_on"] = None
+        if wifi5_sw is not None:
+            router_extra["wifi_5_on"] = wifi5_sw.get("state") == "on"
+            router_entities["wifi_5"] = wifi5_sw["entity_id"]
+        else:
+            router_extra["wifi_5_on"] = None
+
+        if wan_bin is not None:
+            router_extra["wan_connected"] = wan_bin.get("state") == "on"
+        if down_st is not None:
+            router_extra["down_kbs"] = _safe_float(down_st.get("state"))
+        if up_st is not None:
+            router_extra["up_kbs"] = _safe_float(up_st.get("state"))
+        if link_down_st is not None:
+            ld_kbit = _safe_float(link_down_st.get("state"))
+            if ld_kbit is not None:
+                router_extra["link_down_mbit"] = round(ld_kbit / 1000.0, 1)
+        if link_up_st is not None:
+            lu_kbit = _safe_float(link_up_st.get("state"))
+            if lu_kbit is not None:
+                router_extra["link_up_mbit"] = round(lu_kbit / 1000.0, 1)
+        if cpu_temp_st is not None:
+            router_extra["cpu_temp_c"] = _safe_int(cpu_temp_st.get("state"))
+        if gb_rx_st is not None:
+            router_extra["gb_received"] = _safe_float(gb_rx_st.get("state"))
+        if gb_tx_st is not None:
+            router_extra["gb_sent"] = _safe_float(gb_tx_st.get("state"))
+        if ext_ip_st is not None:
+            ip_s = _clean_state_str(ext_ip_st)
+            if ip_s:
+                router_extra["external_ip"] = ip_s
+        if reboot_ts_st is not None:
+            rb_s = _clean_state_str(reboot_ts_st)
+            if rb_s:
+                router_extra["last_reboot"] = rb_s
+        if update_st is not None:
+            router_extra["update_available"] = update_st.get("state") == "on"
+        if qr_img_st is not None:
+            router_extra["guest_wifi_qr_available"] = True
+            router_entities["guest_wifi_qr"] = qr_img_st["entity_id"]
+        if reconnect_btn is not None:
+            router_entities["reconnect"] = reconnect_btn["entity_id"]
+        if reboot_btn is not None:
+            router_entities["reboot"] = reboot_btn["entity_id"]
+        if call_def_0_sw is not None:
+            router_extra["call_deflection_0_on"] = call_def_0_sw.get("state") == "on"
+            router_entities["call_deflection_0"] = call_def_0_sw["entity_id"]
+        if call_def_1_sw is not None:
+            router_extra["call_deflection_1_on"] = call_def_1_sw.get("state") == "on"
+            router_entities["call_deflection_1"] = call_def_1_sw["entity_id"]
+        if port_https_sw is not None:
+            router_extra["port_forward_https_on"] = port_https_sw.get("state") == "on"
+            router_entities["port_forward_https"] = port_https_sw["entity_id"]
+
+        router_extra["entities"] = router_entities
+        router_caps = ["router_guest_wifi"]
+        if has_router_diag:
+            router_caps.append("router_diag")
+
         # Prefer the main router IP (ends with .1) or name "FRITZ!Box"
         router_dev = next(
             (
@@ -658,7 +932,7 @@ def build_web_enrichments_from_states(
             None,
         )
         if router_dev is not None:
-            enrichments[router_dev.id] = (["router_guest_wifi"], router_extra)
+            enrichments[router_dev.id] = (router_caps, router_extra)
 
     # 3. Fronius GEN24 BYD HVS Tower Diagnosis, Calibration & Quick Controls
     byd_data = extract_byd_fronius_enrichment(states)

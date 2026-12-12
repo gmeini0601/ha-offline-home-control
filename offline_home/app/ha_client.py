@@ -615,6 +615,52 @@ class HomeAssistantClient:
                 logger.debug("Kamera-Snapshot %s fehlgeschlagen: %s", url, exc)
         return None
 
+    async def fetch_image_entity(
+        self,
+        session: aiohttp.ClientSession,
+        entity_id: str,
+        *,
+        timeout: float = 6.0,
+    ) -> tuple[bytes, str] | None:
+        """Fetch raw image bytes for a Home Assistant image.* entity (e.g. FRITZ!Box Guest Wi-Fi QR)."""
+        if not self.token or not entity_id.startswith("image."):
+            return None
+
+        # Resolve fresh access_token via entity state so /api/image_proxy succeeds cleanly
+        picture_path = f"/image_proxy/{entity_id}"
+        st_res = await self._request(session, "GET", f"/states/{entity_id}", timeout=timeout)
+        if st_res and st_res[0] == 200:
+            try:
+                st_json = json.loads(st_res[1])
+                raw_pic = str((st_json.get("attributes") or {}).get("entity_picture") or "").strip()
+                if raw_pic.startswith("/api/"):
+                    picture_path = raw_pic[4:]  # strip leading "/api"
+                elif raw_pic.startswith("/"):
+                    picture_path = raw_pic
+            except (TypeError, ValueError, json.JSONDecodeError):
+                pass
+
+        bases = [self.api_base]
+        if self.api_base != self._fallback_base:
+            bases.append(self._fallback_base)
+
+        headers = {"Authorization": f"Bearer {self.token}"}
+        for base in bases:
+            url = f"{base}{picture_path}"
+            try:
+                async with session.get(
+                    url,
+                    headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=timeout),
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.read()
+                        content_type = resp.headers.get("Content-Type", "image/png")
+                        return data, content_type
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("HA-Bildabruf %s fehlgeschlagen: %s", url, exc)
+        return None
+
     async def fetch_all_states(
         self,
         session: aiohttp.ClientSession,

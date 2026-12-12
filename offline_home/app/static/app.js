@@ -1403,9 +1403,20 @@
         } else if (device.type === "ha_climate") {
           const curT = typeof extra.current_temp === "number" ? extra.current_temp : null;
           const tgtT = typeof extra.target_temp === "number" ? extra.target_temp : null;
-          if (hasCapability(device, "water_heater") && typeof extra.ww_current_temp === "number") {
-            stateLabel = `WW ${extra.ww_current_temp.toLocaleString("de-DE", { maximumFractionDigits: 0 })} °C`;
-            if (typeof extra.outdoor_temp === "number") {
+          if (hasCapability(device, "water_heater")) {
+            const parts = [];
+            if (typeof extra.flow_temp === "number") {
+              parts.push(`Vorl. ${extra.flow_temp.toLocaleString("de-DE", { maximumFractionDigits: 0 })} °C`);
+            }
+            if (typeof extra.ww_current_temp === "number") {
+              parts.push(`WW ${extra.ww_current_temp.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C`);
+            }
+            stateLabel = parts.length ? parts.join(" · ") : (tgtT !== null ? `Ziel ${tgtT} °C` : "Bereit");
+            if (typeof extra.elec_power_w === "number" && extra.elec_power_w > 25) {
+              rightBadgeHtml = `<span class="tile-power" title="Elektrische Leistung">${escapeHtml(formatPower(extra.elec_power_w))}</span>`;
+            } else if (typeof extra.cop_day === "number") {
+              rightBadgeHtml = `<span class="tile-power" title="Tages-COP">COP ${extra.cop_day.toLocaleString("de-DE", { maximumFractionDigits: 1 })}</span>`;
+            } else if (typeof extra.outdoor_temp === "number") {
               rightBadgeHtml = `<span class="tile-power">${extra.outdoor_temp.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C</span>`;
             }
           } else if (curT !== null && tgtT !== null) {
@@ -1443,7 +1454,21 @@
               .join("")}</span>`;
           }
         } else if (hasCapability(device, "router_guest_wifi")) {
-          stateLabel = extra.guest_wifi_on ? "Gast-WLAN: An" : "Gast-WLAN: Aus";
+          const fmtRate = (kbs) => {
+            if (typeof kbs !== "number") return null;
+            if (kbs >= 1000) return `${(kbs / 1000).toLocaleString("de-DE", { maximumFractionDigits: 1 })} MB/s`;
+            return `${Math.round(kbs)} kB/s`;
+          };
+          const dStr = fmtRate(extra.down_kbs);
+          const uStr = fmtRate(extra.up_kbs);
+          if (dStr || uStr) {
+            stateLabel = `↓ ${dStr || "0 kB/s"} · ↑ ${uStr || "0 kB/s"}`;
+          } else {
+            stateLabel = extra.guest_wifi_on ? "Gast-WLAN: An" : "Gast-WLAN: Aus";
+          }
+          if (typeof extra.cpu_temp_c === "number") {
+            rightBadgeHtml = `<span class="tile-power" title="FRITZ!Box CPU-Temperatur">CPU ${extra.cpu_temp_c} °C</span>`;
+          }
         } else if (switchable) {
           if (!isOnline) {
             stateLabel = "Offline";
@@ -1523,14 +1548,35 @@
                 ? `<span class="safety-pill confirm" title="Schaltschutz aktiv">🛡️</span>`
                 : "";
 
-        const froniusTileBadge =
-          device.type === "fronius" && extra.byd
-            ? extra.byd.error_number > 0
+        let froniusTileBadge = "";
+        if (device.type === "fronius" && extra.byd) {
+          froniusTileBadge =
+            extra.byd.error_number > 0
               ? `<span class="fronius-tile-badge is-error" title="${escapeHtml(extra.byd.error_string || "BYD-Fehler")}">⚠ BYD Fehler</span>`
               : extra.byd.calibration && extra.byd.calibration.active
                 ? `<span class="fronius-tile-badge is-calibrating" title="${escapeHtml(extra.byd.calibration.status || "BYD-Kalibrierung aktiv")}">⚡ Kalibrierung</span>`
-                : ""
-            : "";
+                : "";
+        } else if (device.type === "ha_climate" && hasCapability(device, "water_heater")) {
+          if (extra.frost_protection) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-error">❄ Frostschutz</span>`;
+          } else if (extra.ww_boost_active) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-calibrating">🔥 WW-Boost</span>`;
+          } else if (extra.compressor_on) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-ok">● Kompressor aktiv</span>`;
+          } else if (extra.operating_mode === "standby" || extra.hvac_mode === "off") {
+            froniusTileBadge = `<span class="fronius-tile-badge is-neutral">Standby</span>`;
+          }
+        } else if (hasCapability(device, "router_guest_wifi")) {
+          if (extra.wan_connected === false) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-error">● WAN Offline</span>`;
+          } else if (extra.guest_wifi_on) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-calibrating">📶 Gast-WLAN AN</span>`;
+          } else if (extra.update_available) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-info">⬆ FRITZ!OS Update</span>`;
+          } else if (extra.wan_connected === true) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-ok">● Online</span>`;
+          }
+        }
 
         const powerText = formatPower(device.power_w);
         const showPower =
@@ -4596,6 +4642,11 @@
       const nextDown = Math.max(minT, Math.round((targetT - stepT) * 10) / 10);
       const nextUp = Math.min(maxT, Math.round((targetT + stepT) * 10) / 10);
       const isHeatPumpCurve = Boolean(extra.current_temp_is_flow);
+      const isVitocal = Boolean(
+        hasCapability(device, "water_heater") ||
+          extra.compressor_on !== undefined ||
+          extra.cop_day !== undefined
+      );
       const programLabels = {
         reducedHeating: "Reduziert",
         reducedEnergySaving: "Reduziert (Eco)",
@@ -4628,6 +4679,117 @@
           ? targetT.toLocaleString("de-DE", { maximumFractionDigits: 0 })
           : targetT.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
+      // 4.1 Vitocal 4-Node Live Status Grid
+      if (isVitocal && (extra.compressor_on !== undefined || extra.cop_day !== undefined || extra.system_pressure_bar !== undefined)) {
+        const compOn = Boolean(extra.compressor_on);
+        const elW = typeof extra.elec_power_w === "number" ? extra.elec_power_w : null;
+        const thW = typeof extra.thermal_power_w === "number" ? extra.thermal_power_w : null;
+        const compVal = compOn ? (elW !== null ? formatPower(elW) : "Aktiv") : "Bereit";
+        const compSub = compOn && thW !== null
+          ? `→ ${formatPower(thW)} Wärme`
+          : extra.circ_pump_on
+            ? "Umwälzpumpe aktiv"
+            : "Standby";
+
+        const copVal =
+          typeof extra.cop_day === "number"
+            ? `COP ${extra.cop_day.toLocaleString("de-DE", { maximumFractionDigits: 1 })}`
+            : typeof extra.jaz_total === "number"
+              ? `JAZ ${extra.jaz_total.toLocaleString("de-DE", { maximumFractionDigits: 1 })}`
+              : "–";
+        const jazParts = [];
+        if (typeof extra.jaz_total === "number") {
+          jazParts.push(`JAZ ${extra.jaz_total.toLocaleString("de-DE", { maximumFractionDigits: 1 })}`);
+        }
+        if (typeof extra.jaz_heating === "number" && typeof extra.jaz_ww === "number") {
+          jazParts.push(`H ${extra.jaz_heating.toLocaleString("de-DE", { maximumFractionDigits: 1 })} · WW ${extra.jaz_ww.toLocaleString("de-DE", { maximumFractionDigits: 1 })}`);
+        }
+        const copSub = jazParts.join(" · ") || "Tages-Effizienz";
+
+        const press = typeof extra.system_pressure_bar === "number" ? extra.system_pressure_bar : null;
+        const pressCls =
+          press === null ? "" : press < 0.9 ? "is-import" : press < 1.2 ? "is-discharge" : "is-export";
+        const pressVal =
+          press !== null
+            ? `${press.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} bar`
+            : "–";
+        const hydParts = [];
+        if (typeof extra.flow_rate_m3h === "number") {
+          hydParts.push(`${extra.flow_rate_m3h.toLocaleString("de-DE", { maximumFractionDigits: 2 })} m³/h`);
+        }
+        if (typeof extra.internal_pump_pct === "number") {
+          hydParts.push(`Pumpe ${extra.internal_pump_pct} %`);
+        }
+        const hydSub = hydParts.join(" · ") || (extra.circ_pump_on ? "Pumpe aktiv" : "Pumpe aus");
+
+        const elecToday = typeof extra.elec_day_kwh === "number" ? extra.elec_day_kwh : null;
+        const heatToday = typeof extra.heat_day_kwh === "number" ? extra.heat_day_kwh : null;
+        const todayVal =
+          elecToday !== null
+            ? `${elecToday.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh`
+            : "–";
+        const todaySub =
+          heatToday !== null
+            ? `Wärme: ${heatToday.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh`
+            : "Strom heute";
+
+        sections.push(`
+          <div class="fronius-flow-grid" aria-label="Vitocal Live-Status">
+            <div class="fronius-flow-node node-batt ${compOn ? "is-charge" : ""}">
+              <div class="fronius-flow-head"><span class="fronius-flow-ico">⚙️</span><span>Kompressor</span></div>
+              <div class="fronius-flow-val">${escapeHtml(compVal)}</div>
+              <div class="fronius-flow-dir">${escapeHtml(compSub)}</div>
+            </div>
+            <div class="fronius-flow-node node-pv ${typeof extra.cop_day === "number" && extra.cop_day >= 3 ? "is-active" : ""}">
+              <div class="fronius-flow-head"><span class="fronius-flow-ico">📊</span><span>Effizienz</span></div>
+              <div class="fronius-flow-val">${escapeHtml(copVal)}</div>
+              <div class="fronius-flow-dir">${escapeHtml(copSub)}</div>
+            </div>
+            <div class="fronius-flow-node node-grid ${pressCls}">
+              <div class="fronius-flow-head"><span class="fronius-flow-ico">💧</span><span>Hydraulik</span></div>
+              <div class="fronius-flow-val">${escapeHtml(pressVal)}</div>
+              <div class="fronius-flow-dir">${escapeHtml(hydSub)}</div>
+            </div>
+            <div class="fronius-flow-node node-load">
+              <div class="fronius-flow-head"><span class="fronius-flow-ico">⚡</span><span>Heute</span></div>
+              <div class="fronius-flow-val">${escapeHtml(todayVal)}</div>
+              <div class="fronius-flow-dir">${escapeHtml(todaySub)}</div>
+            </div>
+          </div>
+        `);
+      }
+
+      // 4.2 Haupt-Stepper + Betriebsart + Programm-Presets
+      const presetMap = { comfort: "Komfort", home: "Normal", sleep: "Reduziert" };
+      const opModeMap = { heating: "Heizen", standby: "Standby" };
+      const presetButtonsHtml =
+        Array.isArray(extra.preset_modes) && extra.preset_modes.length > 0
+          ? `<div class="detail-section-head" style="margin-top:4px">
+              <span class="detail-section-title">Heizprogramm</span>
+              <span class="detail-section-val">${escapeHtml(presetMap[extra.preset_mode] || progLabel || "")}</span>
+            </div>
+            <div class="detail-pill-row">
+              ${extra.preset_modes
+                .map(
+                  (pm) =>
+                    `<button type="button" class="detail-pill ${extra.preset_mode === pm ? "active" : ""}" data-ctrl-action="climate_preset" data-ctrl-mode="${escapeHtml(pm)}">${escapeHtml(presetMap[pm] || pm)}</button>`
+                )
+                .join("")}
+            </div>`
+          : "";
+
+      const opModeHtml =
+        Array.isArray(extra.operating_modes) && extra.operating_modes.length > 1 && extra.entities && extra.entities.operating_mode
+          ? `<div class="detail-pill-row">
+              ${extra.operating_modes
+                .map(
+                  (om) =>
+                    `<button type="button" class="detail-pill ${extra.operating_mode === om ? "active" : ""}" data-ctrl-action="climate_operating_mode" data-ctrl-mode="${escapeHtml(om)}">${escapeHtml(opModeMap[om] || om)}</button>`
+                )
+                .join("")}
+            </div>`
+          : "";
+
       sections.push(`
         <div class="detail-section">
           <div class="detail-section-head">
@@ -4654,18 +4816,125 @@
                 </div>`
               : ""
           }
+          ${presetButtonsHtml}
+          ${opModeHtml}
         </div>
       `);
 
-      // Viessmann Water Heater + Boost
-      if (hasCapability(device, "water_heater")) {
-        const wwTarget = typeof extra.ww_target_temp === "number" ? extra.ww_target_temp : 48;
-        const wwCur = typeof extra.ww_current_temp === "number" ? extra.ww_current_temp : null;
+      // 4.3 Vitocal 3 Soll-Stufen (Komfort / Normal / Reduziert) + Heizkurven-Feintuning
+      const hasLevels =
+        extra.entities &&
+        (extra.entities.temp_comfort || extra.entities.temp_normal || extra.entities.temp_reduced);
+      if (hasLevels) {
+        const levelRows = [
+          { key: "comfort", label: "Komfort-Temperatur", sub: "Tag / Anwesend", val: extra.temp_comfort },
+          { key: "normal", label: "Normal-Temperatur", sub: "Standardbetrieb", val: extra.temp_normal },
+          { key: "reduced", label: "Reduziert-Temperatur", sub: "Nacht / Absenkung", val: extra.temp_reduced },
+        ]
+          .filter((lvl) => typeof lvl.val === "number" && extra.entities[`temp_${lvl.key}`])
+          .map(
+            (lvl) => `
+              <div class="detail-switch-row">
+                <div class="detail-switch-info">
+                  <span class="detail-switch-title">${escapeHtml(lvl.label)}</span>
+                  <span class="detail-switch-sub">${escapeHtml(lvl.sub)}</span>
+                </div>
+                <div class="detail-mini-stepper">
+                  <button type="button" class="detail-mini-btn" data-ctrl-action="climate_level_temp" data-ctrl-mode="${lvl.key}" data-ctrl-temp="${Math.max(10, lvl.val - 1)}" aria-label="${escapeHtml(lvl.label)} senken">−</button>
+                  <span class="detail-mini-val">${lvl.val} °C</span>
+                  <button type="button" class="detail-mini-btn" data-ctrl-action="climate_level_temp" data-ctrl-mode="${lvl.key}" data-ctrl-temp="${Math.min(30, lvl.val + 1)}" aria-label="${escapeHtml(lvl.label)} erhöhen">+</button>
+                </div>
+              </div>
+            `
+          )
+          .join("");
+
+        const hasCurve =
+          (typeof extra.curve_slope === "number" && extra.entities.curve_slope) ||
+          (typeof extra.curve_shift === "number" && extra.entities.curve_shift);
+        const curveHtml = hasCurve
+          ? `<details class="detail-collapsible">
+              <summary class="detail-collapsible-summary">⚙ Heizkurven-Feintuning (Steigung &amp; Niveau)</summary>
+              <div class="detail-collapsible-body">
+                ${
+                  typeof extra.curve_slope === "number" && extra.entities.curve_slope
+                    ? `<div class="detail-switch-row">
+                        <div class="detail-switch-info">
+                          <span class="detail-switch-title">Steigung</span>
+                          <span class="detail-switch-sub">Neigung der Heizkurve (0,2–3,5)</span>
+                        </div>
+                        <div class="detail-mini-stepper">
+                          <button type="button" class="detail-mini-btn" data-ctrl-action="climate_curve_slope" data-ctrl-value="${Math.max(0.2, Math.round((extra.curve_slope - 0.1) * 10) / 10)}" aria-label="Steigung senken">−</button>
+                          <span class="detail-mini-val">${extra.curve_slope.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</span>
+                          <button type="button" class="detail-mini-btn" data-ctrl-action="climate_curve_slope" data-ctrl-value="${Math.min(3.5, Math.round((extra.curve_slope + 0.1) * 10) / 10)}" aria-label="Steigung erhöhen">+</button>
+                        </div>
+                      </div>`
+                    : ""
+                }
+                ${
+                  typeof extra.curve_shift === "number" && extra.entities.curve_shift
+                    ? `<div class="detail-switch-row">
+                        <div class="detail-switch-info">
+                          <span class="detail-switch-title">Verschiebung (Niveau)</span>
+                          <span class="detail-switch-sub">Parallelverschiebung in Kelvin</span>
+                        </div>
+                        <div class="detail-mini-stepper">
+                          <button type="button" class="detail-mini-btn" data-ctrl-action="climate_curve_shift" data-ctrl-value="${Math.max(-13, extra.curve_shift - 1)}" aria-label="Niveau senken">−</button>
+                          <span class="detail-mini-val">${extra.curve_shift > 0 ? `+${extra.curve_shift}` : extra.curve_shift} K</span>
+                          <button type="button" class="detail-mini-btn" data-ctrl-action="climate_curve_shift" data-ctrl-value="${Math.min(40, extra.curve_shift + 1)}" aria-label="Niveau erhöhen">+</button>
+                        </div>
+                      </div>`
+                    : ""
+                }
+              </div>
+            </details>`
+          : "";
+
         sections.push(`
           <div class="detail-section">
             <div class="detail-section-head">
+              <span class="detail-section-title">Soll-Stufen &amp; Heizkurve</span>
+            </div>
+            ${levelRows}
+            ${curveHtml}
+          </div>
+        `);
+      }
+
+      // 4.4 Viessmann Warmwasser (Stepper + Betriebsart + Boost Start/Stopp)
+      if (hasCapability(device, "water_heater")) {
+        const wwTarget = typeof extra.ww_target_temp === "number" ? extra.ww_target_temp : 48;
+        const wwCur = typeof extra.ww_current_temp === "number" ? extra.ww_current_temp : null;
+        const wwModeLabels = {
+          efficient: "Effizient",
+          efficient_with_min_comfort: "Komfort",
+          off: "Aus",
+        };
+        const wwModesHtml =
+          Array.isArray(extra.ww_modes) && extra.ww_modes.length > 0 && extra.entities && extra.entities.ww_mode
+            ? `<div class="detail-pill-row">
+                ${extra.ww_modes
+                  .map(
+                    (wm) =>
+                      `<button type="button" class="detail-pill ${extra.ww_mode === wm ? "active" : ""}" data-ctrl-action="water_heater_mode" data-ctrl-mode="${escapeHtml(wm)}">${escapeHtml(wwModeLabels[wm] || wm)}</button>`
+                  )
+                  .join("")}
+              </div>`
+            : "";
+
+        const wwBoostActive = Boolean(extra.ww_boost_active);
+        let wwBoostBtnHtml = "";
+        if (wwBoostActive && extra.entities && extra.entities.ww_boost_stop) {
+          wwBoostBtnHtml = `<button type="button" class="detail-pill danger" data-ctrl-action="water_heater_boost_stop">⏹ Warmwasser-Boost abbrechen</button>`;
+        } else if (extra.entities && extra.entities.ww_boost) {
+          wwBoostBtnHtml = `<button type="button" class="detail-pill success" data-ctrl-action="water_heater_boost">🔥 Einmalige Warmwasser-Aufladung (Boost)</button>`;
+        }
+
+        sections.push(`
+          <div class="detail-section ${wwBoostActive ? "fronius-cal-box is-cal-active" : ""}">
+            <div class="detail-section-head">
               <span class="detail-section-title">Warmwasser</span>
-              <span class="detail-section-val">${wwCur !== null ? `Ist: ${wwCur.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C` : ""}</span>
+              <span class="detail-section-val">${wwBoostActive ? "🔥 Boost aktiv · " : ""}${wwCur !== null ? `Ist: ${wwCur.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C` : ""}</span>
             </div>
             <div class="temp-stepper">
               <button type="button" class="temp-step-btn" data-ctrl-action="water_heater_temperature" data-ctrl-ww="${Math.max(30, wwTarget - 1)}" aria-label="Warmwasser kälter">−</button>
@@ -4675,15 +4944,13 @@
               </div>
               <button type="button" class="temp-step-btn" data-ctrl-action="water_heater_temperature" data-ctrl-ww="${Math.min(60, wwTarget + 1)}" aria-label="Warmwasser wärmer">+</button>
             </div>
-            ${
-              extra.entities && extra.entities.ww_boost
-                ? `<button type="button" class="detail-pill success" data-ctrl-action="water_heater_boost">🔥 Einmalige Warmwasser-Aufladung (Boost)</button>`
-                : ""
-            }
+            ${wwModesHtml}
+            ${wwBoostBtnHtml}
           </div>
         `);
       }
 
+      // 4.5 Anlagen-Diagnose & Energie-KPIs
       const climateKpis = [];
       if (typeof extra.outdoor_temp === "number") {
         climateKpis.push({ label: "Außentemperatur", val: `${extra.outdoor_temp.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C` });
@@ -4693,6 +4960,27 @@
       }
       if (typeof extra.return_temp === "number") {
         climateKpis.push({ label: "Rücklauftemperatur", val: `${extra.return_temp.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C` });
+      }
+      if (typeof extra.buffer_temp === "number") {
+        climateKpis.push({ label: "Pufferspeicher", val: `${extra.buffer_temp.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C` });
+      }
+      if (typeof extra.elec_heat_day_kwh === "number" || typeof extra.elec_ww_day_kwh === "number") {
+        const eh = typeof extra.elec_heat_day_kwh === "number" ? extra.elec_heat_day_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 }) : "–";
+        const ew = typeof extra.elec_ww_day_kwh === "number" ? extra.elec_ww_day_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 }) : "–";
+        climateKpis.push({ label: "Strom heute (H / WW)", val: `${eh} / ${ew} kWh` });
+      }
+      if (typeof extra.heat_heating_day_kwh === "number" || typeof extra.heat_ww_day_kwh === "number") {
+        const hh = typeof extra.heat_heating_day_kwh === "number" ? extra.heat_heating_day_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 }) : "–";
+        const hw = typeof extra.heat_ww_day_kwh === "number" ? extra.heat_ww_day_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 }) : "–";
+        climateKpis.push({ label: "Wärme heute (H / WW)", val: `${hh} / ${hw} kWh` });
+      }
+      if (typeof extra.compressor_hours === "number") {
+        const stStr = typeof extra.compressor_starts === "number" ? ` · ${extra.compressor_starts.toLocaleString("de-DE")} Starts` : "";
+        climateKpis.push({ label: "Kompressor", val: `${extra.compressor_hours.toLocaleString("de-DE")} h${stStr}` });
+      }
+      if (typeof extra.rod_hours === "number") {
+        const rsStr = typeof extra.rod_starts === "number" ? ` · ${extra.rod_starts.toLocaleString("de-DE")} Starts` : "";
+        climateKpis.push({ label: "Heizstab", val: `${extra.rod_hours.toLocaleString("de-DE")} h${rsStr}` });
       }
       if (typeof extra.valve_pct === "number") {
         climateKpis.push({ label: "Ventilöffnung", val: `${extra.valve_pct} %` });
@@ -4865,22 +5153,251 @@
       `);
     }
 
-    // 7) FRITZ!Box Router Guest Wi-Fi Sheet
+    // 7) FRITZ!Box Router Diagnosis, Wi-Fi + Guest QR, Maintenance & Call/Port Sheet
     if (hasCapability(device, "router_guest_wifi")) {
+      const routerEntities = extra.entities || {};
+      const fmtRate = (kbs) => {
+        if (typeof kbs !== "number") return "–";
+        if (kbs >= 1000) return `${(kbs / 1000).toLocaleString("de-DE", { maximumFractionDigits: 1 })} MB/s`;
+        return `${Math.round(kbs)} kB/s`;
+      };
+
+      // 7.1 4-Node Internet & Router Health Grid
+      const hasDiag =
+        extra.wan_connected !== undefined ||
+        typeof extra.down_kbs === "number" ||
+        typeof extra.cpu_temp_c === "number" ||
+        typeof extra.link_down_mbit === "number";
+
+      if (hasDiag) {
+        const wanOk = extra.wan_connected !== false;
+        let uptimeText = wanOk ? "Internet aktiv" : "Keine Verbindung";
+        if (extra.last_reboot) {
+          const rbDate = new Date(String(extra.last_reboot));
+          if (!Number.isNaN(rbDate.getTime())) {
+            const diffMin = Math.max(0, Math.floor((Date.now() - rbDate.getTime()) / 60000));
+            const days = Math.floor(diffMin / 1440);
+            const hrs = Math.floor((diffMin % 1440) / 60);
+            const mins = diffMin % 60;
+            const durStr =
+              days > 0
+                ? `${days} T ${hrs} Std.`
+                : hrs > 0
+                  ? `${hrs} Std. ${mins} Min.`
+                  : `${mins} Min.`;
+            uptimeText = `Online: ${durStr}`;
+          }
+        }
+
+        const linkVal =
+          typeof extra.link_down_mbit === "number"
+            ? `${extra.link_down_mbit.toLocaleString("de-DE", { maximumFractionDigits: 0 })} Mbit/s`
+            : "–";
+        const linkSub =
+          typeof extra.link_up_mbit === "number"
+            ? `↑ ${extra.link_up_mbit.toLocaleString("de-DE", { maximumFractionDigits: 1 })} Mbit/s Sync`
+            : "Kabel-Leitung";
+
+        const cpuT = typeof extra.cpu_temp_c === "number" ? extra.cpu_temp_c : null;
+        const cpuCls =
+          cpuT === null ? "" : cpuT >= 85 ? "is-import" : cpuT >= 70 ? "is-discharge" : "is-export";
+        const gbSub =
+          typeof extra.gb_received === "number" || typeof extra.gb_sent === "number"
+            ? `↓ ${(extra.gb_received ?? 0).toLocaleString("de-DE", { maximumFractionDigits: 1 })} · ↑ ${(extra.gb_sent ?? 0).toLocaleString("de-DE", { maximumFractionDigits: 1 })} GB`
+            : "CPU-Temperatur";
+
+        sections.push(`
+          <div class="fronius-flow-grid" aria-label="FRITZ!Box Live-Status">
+            <div class="fronius-flow-node node-grid ${wanOk ? "is-export" : "is-import"}">
+              <div class="fronius-flow-head"><span class="fronius-flow-ico">🌐</span><span>WAN-Status</span></div>
+              <div class="fronius-flow-val">${wanOk ? "Verbunden" : "Getrennt"}</div>
+              <div class="fronius-flow-dir">${escapeHtml(uptimeText)}</div>
+            </div>
+            <div class="fronius-flow-node node-load">
+              <div class="fronius-flow-head"><span class="fronius-flow-ico">⇅</span><span>Live-Traffic</span></div>
+              <div class="fronius-flow-val">↓ ${escapeHtml(fmtRate(extra.down_kbs))}</div>
+              <div class="fronius-flow-dir">↑ ${escapeHtml(fmtRate(extra.up_kbs))}</div>
+            </div>
+            <div class="fronius-flow-node node-batt is-charge">
+              <div class="fronius-flow-head"><span class="fronius-flow-ico">📡</span><span>Leitung</span></div>
+              <div class="fronius-flow-val">${escapeHtml(linkVal)}</div>
+              <div class="fronius-flow-dir">${escapeHtml(linkSub)}</div>
+            </div>
+            <div class="fronius-flow-node node-grid ${cpuCls}">
+              <div class="fronius-flow-head"><span class="fronius-flow-ico">🌡</span><span>FRITZ!Box</span></div>
+              <div class="fronius-flow-val">${cpuT !== null ? `${cpuT} °C` : "–"}</div>
+              <div class="fronius-flow-dir">${escapeHtml(gbSub)}</div>
+            </div>
+          </div>
+        `);
+      }
+
+      // 7.2 WLAN-Zentrale + Gast-WLAN QR-Code
+      const guestOn = Boolean(extra.guest_wifi_on);
+      const showQrBox = guestOn && Boolean(extra.guest_wifi_qr_available) && state.haConnected !== false;
+      const qrSrc = `./api/devices/${encodeURIComponent(device.id)}/guest-wifi-qr?t=${Math.floor(Date.now() / 30000)}`;
+
+      const qrHtml = showQrBox
+        ? `<div class="router-qr-box">
+            <div class="router-qr-frame">
+              <img class="router-qr-img" src="${escapeHtml(qrSrc)}" alt="Gast-WLAN QR-Code" loading="lazy" onerror="this.closest('.router-qr-box').style.display='none'">
+            </div>
+            <div class="router-qr-caption">
+              <strong>Gast-WLAN QR-Code</strong>
+              <span>Einfach mit der Handykamera scannen zum Verbinden</span>
+            </div>
+          </div>`
+        : "";
+
+      const mainWifiRows = [];
+      if (routerEntities.wifi_24) {
+        const w24 = Boolean(extra.wifi_24_on);
+        mainWifiRows.push(`
+          <div class="detail-switch-row">
+            <div class="detail-switch-info">
+              <span class="detail-switch-title">Haupt-WLAN 2,4 GHz</span>
+              <span class="detail-switch-sub">${w24 ? "Aktiv (Smart Home & Reichweite)" : "Ausgeschaltet"}</span>
+            </div>
+            <button type="button" class="detail-pill ${w24 ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="router_wifi_24" data-ctrl-on="${!w24}">
+              ${w24 ? "An" : "Aus"}
+            </button>
+          </div>
+        `);
+      }
+      if (routerEntities.wifi_5) {
+        const w5 = Boolean(extra.wifi_5_on);
+        mainWifiRows.push(`
+          <div class="detail-switch-row">
+            <div class="detail-switch-info">
+              <span class="detail-switch-title">Haupt-WLAN 5 GHz</span>
+              <span class="detail-switch-sub">${w5 ? "Aktiv (Highspeed-WLAN)" : "Ausgeschaltet"}</span>
+            </div>
+            <button type="button" class="detail-pill ${w5 ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="router_wifi_5" data-ctrl-on="${!w5}">
+              ${w5 ? "An" : "Aus"}
+            </button>
+          </div>
+        `);
+      }
+
       sections.push(`
         <div class="detail-section">
-          <div class="detail-section-head"><span class="detail-section-title">WLAN-Steuerung</span></div>
+          <div class="detail-section-head">
+            <span class="detail-section-title">WLAN-Zentrale</span>
+            ${guestOn ? `<span class="fronius-cal-status is-active">Gast-WLAN aktiv</span>` : ""}
+          </div>
           <div class="detail-switch-row">
             <div class="detail-switch-info">
               <span class="detail-switch-title">FRITZ!Box Gast-WLAN</span>
-              <span class="detail-switch-sub">${extra.guest_wifi_on ? "Derzeit eingeschaltet" : "Derzeit ausgeschaltet"}</span>
+              <span class="detail-switch-sub">${guestOn ? "Eingeschaltet – QR-Code bereit" : "Derzeit ausgeschaltet"}</span>
             </div>
-            <button type="button" class="detail-pill ${extra.guest_wifi_on ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="router_guest_wifi" data-ctrl-on="${!extra.guest_wifi_on}">
-              ${extra.guest_wifi_on ? "An" : "Aus"}
+            <button type="button" class="detail-pill ${guestOn ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="router_guest_wifi" data-ctrl-on="${!guestOn}">
+              ${guestOn ? "An" : "Aus"}
             </button>
           </div>
+          ${qrHtml}
+          ${mainWifiRows.join("")}
         </div>
       `);
+
+      // 7.3 Wartung & Leitung (Reconnect / Neustart + Externe IP & FRITZ!OS)
+      const hasMaint = Boolean(routerEntities.reconnect || routerEntities.reboot);
+      if (hasMaint || extra.external_ip || extra.update_available !== undefined) {
+        const routerKpis = [];
+        if (extra.external_ip) {
+          routerKpis.push({ label: "Externe IPv4", val: extra.external_ip });
+        }
+        if (extra.update_available !== undefined) {
+          routerKpis.push({
+            label: "FRITZ!OS",
+            val: extra.update_available ? "⬆ Update verfügbar" : "✓ Aktuell",
+          });
+        }
+        sections.push(`
+          <div class="detail-section">
+            <div class="detail-section-head">
+              <span class="detail-section-title">Wartung &amp; Anschluss</span>
+            </div>
+            ${
+              routerKpis.length
+                ? `<div class="detail-kpi-grid">
+                    ${routerKpis.map((k) => `<div class="detail-kpi"><span class="detail-kpi-label">${escapeHtml(k.label)}</span><span class="detail-kpi-val">${escapeHtml(k.val)}</span></div>`).join("")}
+                  </div>`
+                : ""
+            }
+            ${
+              hasMaint
+                ? `<div class="detail-pill-row">
+                    ${
+                      routerEntities.reconnect
+                        ? `<button type="button" class="detail-pill" data-ctrl-action="router_reconnect">🔄 Neu verbinden</button>`
+                        : ""
+                    }
+                    ${
+                      routerEntities.reboot
+                        ? `<button type="button" class="detail-pill danger" data-ctrl-action="router_reboot">⚠ FRITZ!Box neu starten</button>`
+                        : ""
+                    }
+                  </div>`
+                : ""
+            }
+          </div>
+        `);
+      }
+
+      // 7.4 Rufumleitung & Portfreigabe
+      const advRows = [];
+      if (routerEntities.call_deflection_0) {
+        const c0 = Boolean(extra.call_deflection_0_on);
+        advRows.push(`
+          <div class="detail-switch-row">
+            <div class="detail-switch-info">
+              <span class="detail-switch-title">Rufumleitung 1</span>
+              <span class="detail-switch-sub">${c0 ? "Aktiviert" : "Ausgeschaltet"}</span>
+            </div>
+            <button type="button" class="detail-pill ${c0 ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="router_call_deflection_0" data-ctrl-on="${!c0}">
+              ${c0 ? "An" : "Aus"}
+            </button>
+          </div>
+        `);
+      }
+      if (routerEntities.call_deflection_1) {
+        const c1 = Boolean(extra.call_deflection_1_on);
+        advRows.push(`
+          <div class="detail-switch-row">
+            <div class="detail-switch-info">
+              <span class="detail-switch-title">Rufumleitung 2</span>
+              <span class="detail-switch-sub">${c1 ? "Aktiviert" : "Ausgeschaltet"}</span>
+            </div>
+            <button type="button" class="detail-pill ${c1 ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="router_call_deflection_1" data-ctrl-on="${!c1}">
+              ${c1 ? "An" : "Aus"}
+            </button>
+          </div>
+        `);
+      }
+      if (routerEntities.port_forward_https) {
+        const pf = Boolean(extra.port_forward_https_on);
+        advRows.push(`
+          <div class="detail-switch-row">
+            <div class="detail-switch-info">
+              <span class="detail-switch-title">HTTPS-Portfreigabe</span>
+              <span class="detail-switch-sub">${pf ? "Freigegeben (Fernzugriff)" : "Gesperrt"}</span>
+            </div>
+            <button type="button" class="detail-pill ${pf ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="router_port_forward_https" data-ctrl-on="${!pf}">
+              ${pf ? "An" : "Aus"}
+            </button>
+          </div>
+        `);
+      }
+      if (advRows.length) {
+        sections.push(`
+          <div class="detail-section">
+            <div class="detail-section-head">
+              <span class="detail-section-title">Telefonie &amp; Freigaben</span>
+            </div>
+            ${advRows.join("")}
+          </div>
+        `);
+      }
     }
 
     // Optional Direct Local Web-UI Button
@@ -4970,6 +5487,39 @@
         toastMsg = `Next Trip Abfahrt: ${val.slice(0, 5)} Uhr`;
       } else if (action === "water_heater_boost") {
         toastMsg = "Warmwasser-Boost gestartet";
+      } else if (action === "water_heater_boost_stop") {
+        toastMsg = "Warmwasser-Boost abgebrochen";
+      } else if (action === "water_heater_mode") {
+        const wmMap = { efficient: "Effizient", efficient_with_min_comfort: "Komfort", off: "Aus" };
+        toastMsg = `Warmwasser-Modus: ${wmMap[payload.mode] || payload.mode}`;
+      } else if (action === "climate_preset") {
+        const pMap = { comfort: "Komfort", home: "Normal", sleep: "Reduziert" };
+        toastMsg = `Heizprogramm: ${pMap[payload.mode] || payload.mode}`;
+      } else if (action === "climate_operating_mode") {
+        toastMsg = `Betriebsart: ${payload.mode === "standby" ? "Standby" : "Heizen"}`;
+      } else if (action === "climate_level_temp") {
+        const lMap = { comfort: "Komfort", normal: "Normal", reduced: "Reduziert" };
+        toastMsg = `${lMap[payload.mode] || payload.mode}: ${payload.temperature} °C`;
+      } else if (action === "climate_curve_slope") {
+        toastMsg = `Heizkurve Steigung: ${payload.value.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`;
+      } else if (action === "climate_curve_shift") {
+        toastMsg = `Heizkurve Niveau: ${payload.value > 0 ? `+${payload.value}` : payload.value} K`;
+      } else if (action === "router_guest_wifi") {
+        toastMsg = payload.on ? "Gast-WLAN eingeschaltet" : "Gast-WLAN ausgeschaltet";
+      } else if (action === "router_wifi_24") {
+        toastMsg = payload.on ? "Haupt-WLAN 2,4 GHz aktiviert" : "Haupt-WLAN 2,4 GHz deaktiviert";
+      } else if (action === "router_wifi_5") {
+        toastMsg = payload.on ? "Haupt-WLAN 5 GHz aktiviert" : "Haupt-WLAN 5 GHz deaktiviert";
+      } else if (action === "router_reconnect") {
+        toastMsg = "FRITZ!Box verbindet Internet neu…";
+      } else if (action === "router_reboot") {
+        toastMsg = "FRITZ!Box startet neu (ca. 2–3 Min.)…";
+      } else if (action === "router_call_deflection_0") {
+        toastMsg = payload.on ? "Rufumleitung 1 aktiviert" : "Rufumleitung 1 deaktiviert";
+      } else if (action === "router_call_deflection_1") {
+        toastMsg = payload.on ? "Rufumleitung 2 aktiviert" : "Rufumleitung 2 deaktiviert";
+      } else if (action === "router_port_forward_https") {
+        toastMsg = payload.on ? "HTTPS-Portfreigabe aktiviert" : "HTTPS-Portfreigabe gesperrt";
       } else if (action === "wallbox_start") {
         toastMsg = "Ladevorgang gestartet";
       } else if (action === "wallbox_stop") {
@@ -4996,6 +5546,61 @@
           : "Entladesperre deaktiviert";
       } else if (action === "fronius_min_reserve") {
         toastMsg = `Notstrom-Mindestreserve auf ${payload.value} % gesetzt`;
+      }
+
+      // FRITZ!Box safety confirmations (Reboot, Reconnect, Main Wi-Fi OFF, Call Deflection, HTTPS Port)
+      if (
+        action === "router_reboot" ||
+        action === "router_reconnect" ||
+        ((action === "router_wifi_24" || action === "router_wifi_5") && payload.on === false) ||
+        action === "router_call_deflection_0" ||
+        action === "router_call_deflection_1" ||
+        action === "router_port_forward_https"
+      ) {
+        const targetId = activeDetailDeviceId;
+        const dev = state.devices.find((d) => d.id === targetId);
+        if (dev) {
+          if ((dev.safety_mode || "normal") === "readonly") {
+            showToast(`${dev.name}: Schaltschutz aktiv (Nur Messen)`, "info");
+            return;
+          }
+          let title = "Sicherheitsabfrage";
+          let msg = "";
+          let okLabel = "Ja, ausführen";
+          if (action === "router_reboot") {
+            title = "FRITZ!Box neu starten?";
+            msg = "Internet, WLAN und Telefon sind für ca. 2–3 Minuten unterbrochen. Wirklich neu starten?";
+            okLabel = "Ja, neu starten";
+          } else if (action === "router_reconnect") {
+            title = "Internet neu verbinden?";
+            msg = "Die Internetverbindung wird kurz getrennt und neu aufgebaut (neue Verbindung). Fortfahren?";
+            okLabel = "Ja, neu verbinden";
+          } else if (action === "router_wifi_24" || action === "router_wifi_5") {
+            const band = action === "router_wifi_24" ? "2,4 GHz" : "5 GHz";
+            title = `Haupt-WLAN (${band}) ausschalten?`;
+            msg = `Möchtest du das ${band}-WLAN wirklich ausschalten? Verbunde Geräte verlieren dabei die WLAN-Verbindung.`;
+            okLabel = "Ja, ausschalten";
+          } else if (action === "router_port_forward_https") {
+            title = payload.on ? "HTTPS-Portfreigabe aktivieren?" : "HTTPS-Portfreigabe sperren?";
+            msg = payload.on
+              ? "Möchtest du die HTTPS-Portfreigabe für den Fernzugriff wirklich aktivieren?"
+              : "Möchtest du die HTTPS-Portfreigabe wirklich sperren? Der externe Zugriff über DuckDNS funktioniert dann nicht mehr.";
+            okLabel = payload.on ? "Ja, aktivieren" : "Ja, sperren";
+          } else {
+            const nr = action === "router_call_deflection_0" ? "1" : "2";
+            title = `Rufumleitung ${nr} ${payload.on ? "aktivieren" : "deaktivieren"}?`;
+            msg = `Möchtest du Rufumleitung ${nr} wirklich ${payload.on ? "einschalten" : "ausschalten"}?`;
+            okLabel = payload.on ? "Ja, einschalten" : "Ja, ausschalten";
+          }
+          openConfirmModal({
+            title,
+            subtitle: dev.name,
+            message: msg,
+            okLabel,
+            onConfirm: () => sendDeviceControl(targetId, payload, { toastMsg }),
+          });
+          return;
+        }
       }
 
       // Fronius / BYD guards: calibration lock on Entladesperre + confirm before starting calibration

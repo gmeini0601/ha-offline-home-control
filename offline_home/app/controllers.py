@@ -1647,7 +1647,7 @@ class DeviceControllerManager:
             return await self._control_shelly_gen2(device, req)
         if device.type == "fronius":
             return await self._control_fronius_byd(device, req)
-        if device.type in ("ha_wallbox", "ha_climate", "ha_powerstation", "ha_pc") or action == "router_guest_wifi":
+        if device.type in ("ha_wallbox", "ha_climate", "ha_powerstation", "ha_pc") or action.startswith("router_"):
             return await self._control_ha_rich(device, req)
 
         raise ValueError(
@@ -2050,6 +2050,67 @@ class DeviceControllerManager:
             )
             extra_patch["hvac_mode"] = req.hvac_mode
             new_is_on = req.hvac_mode != "off"
+        elif action == "climate_preset" and req.mode:
+            eid = entities.get("climate") or device.ha_entity_id
+            domain, service, payload = (
+                "climate",
+                "set_preset_mode",
+                {"entity_id": eid, "preset_mode": req.mode},
+            )
+            extra_patch["preset_mode"] = req.mode
+            prog_map = {
+                "comfort": "comfortHeating",
+                "home": "normalHeating",
+                "sleep": "reducedHeating",
+            }
+            if req.mode in prog_map:
+                extra_patch["active_program"] = prog_map[req.mode]
+        elif action == "climate_operating_mode" and req.mode:
+            eid = entities.get("operating_mode")
+            if not eid:
+                raise ValueError("Betriebsart-Entity fehlt.")
+            domain, service, payload = (
+                "select",
+                "select_option",
+                {"entity_id": eid, "option": req.mode},
+            )
+            extra_patch["operating_mode"] = req.mode
+        elif action == "climate_level_temp" and req.mode and req.temperature is not None:
+            level = req.mode.strip().lower()
+            if level not in ("comfort", "normal", "reduced"):
+                raise ValueError(f"Unbekannte Heizstufe: '{req.mode}'")
+            eid = entities.get(f"temp_{level}")
+            if not eid:
+                raise ValueError(f"Heiztemperatur-Entity für '{level}' fehlt.")
+            val = max(3, min(37, int(round(float(req.temperature)))))
+            domain, service, payload = (
+                "number",
+                "set_value",
+                {"entity_id": eid, "value": val},
+            )
+            extra_patch[f"temp_{level}"] = val
+        elif action == "climate_curve_slope" and req.value is not None:
+            eid = entities.get("curve_slope")
+            if not eid:
+                raise ValueError("Heizkurven-Steigung-Entity fehlt.")
+            val = max(0.2, min(3.5, round(float(req.value), 1)))
+            domain, service, payload = (
+                "number",
+                "set_value",
+                {"entity_id": eid, "value": val},
+            )
+            extra_patch["curve_slope"] = val
+        elif action == "climate_curve_shift" and req.value is not None:
+            eid = entities.get("curve_shift")
+            if not eid:
+                raise ValueError("Heizkurven-Verschiebung-Entity fehlt.")
+            val = max(-13, min(40, int(round(float(req.value)))))
+            domain, service, payload = (
+                "number",
+                "set_value",
+                {"entity_id": eid, "value": val},
+            )
+            extra_patch["curve_shift"] = val
         elif action == "water_heater_temperature" and req.ww_temperature is not None:
             temp = round(float(req.ww_temperature), 1)
             if entities.get("water_heater"):
@@ -2072,6 +2133,13 @@ class DeviceControllerManager:
             if not eid:
                 raise ValueError("Warmwasser-Boost-Entity fehlt.")
             domain, service, payload = "button", "press", {"entity_id": eid}
+            extra_patch["ww_boost_active"] = True
+        elif action == "water_heater_boost_stop":
+            eid = entities.get("ww_boost_stop")
+            if not eid:
+                raise ValueError("Warmwasser-Boost-Abbruch-Entity fehlt.")
+            domain, service, payload = "button", "press", {"entity_id": eid}
+            extra_patch["ww_boost_active"] = False
         elif action == "water_heater_mode" and req.mode:
             eid = entities.get("ww_mode")
             if not eid:
@@ -2121,6 +2189,35 @@ class DeviceControllerManager:
             service = "turn_on" if want_on else "turn_off"
             payload = {"entity_id": eid}
             extra_patch["guest_wifi_on"] = want_on
+        elif action in (
+            "router_wifi_24",
+            "router_wifi_5",
+            "router_call_deflection_0",
+            "router_call_deflection_1",
+            "router_port_forward_https",
+        ):
+            ent_key = action.replace("router_", "", 1)
+            extra_key = f"{ent_key}_on"
+            eid = entities.get(ent_key)
+            if not eid:
+                raise ValueError(f"FRITZ!Box-Schalter '{ent_key}' fehlt in Home Assistant.")
+            want_on = (
+                (not bool(device.extra.get(extra_key))) if req.on is None else bool(req.on)
+            )
+            domain = "switch"
+            service = "turn_on" if want_on else "turn_off"
+            payload = {"entity_id": eid}
+            extra_patch[extra_key] = want_on
+        elif action == "router_reconnect":
+            eid = entities.get("reconnect")
+            if not eid:
+                raise ValueError("FRITZ!Box Neu-verbinden-Entity fehlt.")
+            domain, service, payload = "button", "press", {"entity_id": eid}
+        elif action == "router_reboot":
+            eid = entities.get("reboot")
+            if not eid:
+                raise ValueError("FRITZ!Box Neustart-Entity fehlt.")
+            domain, service, payload = "button", "press", {"entity_id": eid}
         elif action == "pc_wake":
             if device.mac:
                 send_wol_magic_packet(device.mac)

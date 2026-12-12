@@ -3772,6 +3772,226 @@ async def test_fronius_byd_ha_enrichment_and_control_actions(
     ]
 
 
+@pytest.mark.asyncio
+async def test_vitocal_extended_telemetry_and_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.ha_rich import build_rich_ha_devices_from_states
+
+    vitocal_states = [
+        {
+            "entity_id": "climate.e3_vitocal_heizung",
+            "state": "auto",
+            "attributes": {
+                "friendly_name": "E3 Vitocal 16 Heizung",
+                "current_temperature": 42.0,
+                "temperature": 22,
+                "hvac_modes": ["off", "auto"],
+                "preset_modes": ["comfort", "home", "sleep"],
+                "preset_mode": "comfort",
+                "active_vicare_program": "comfortHeating",
+                "min_temp": 3,
+                "max_temp": 37,
+                "target_temp_step": 1,
+            },
+        },
+        {"entity_id": "water_heater.e3_vitocal_warmwasser", "state": "on", "attributes": {"current_temperature": 43.5, "temperature": 48}},
+        {"entity_id": "button.e3_vitocal_einmalige_aufladung_aktivieren", "state": "unknown", "attributes": {}},
+        {"entity_id": "button.e3_vitocal_16_einmalige_ladung_deaktivieren", "state": "unknown", "attributes": {}},
+        {"entity_id": "binary_sensor.e3_vitocal_einmalige_ladung", "state": "off", "attributes": {}},
+        {"entity_id": "binary_sensor.e3_vitocal_kompressor", "state": "on", "attributes": {}},
+        {"entity_id": "binary_sensor.e3_vitocal_heizkreisumwalzpumpe", "state": "on", "attributes": {}},
+        {"entity_id": "binary_sensor.e3_vitocal_frostschutz", "state": "off", "attributes": {}},
+        {"entity_id": "select.e3_vitocal_16_warmwasser_betriebsart", "state": "efficient", "attributes": {"options": ["efficient_with_min_comfort", "efficient", "off"]}},
+        {"entity_id": "select.heizungskeller_e3_vitocal_16_betriebsart", "state": "heating", "attributes": {"options": ["heating", "standby"]}},
+        {"entity_id": "number.e3_vitocal_komfort_heiztemperatur", "state": "22", "attributes": {"min": 3, "max": 37}},
+        {"entity_id": "number.e3_vitocal_normale_heiztemperatur", "state": "20", "attributes": {"min": 3, "max": 37}},
+        {"entity_id": "number.e3_vitocal_reduzierte_heiztemperatur", "state": "18", "attributes": {"min": 3, "max": 37}},
+        {"entity_id": "number.e3_vitocal_steigung_der_heizkurve", "state": "0.9", "attributes": {"min": 0.2, "max": 3.5}},
+        {"entity_id": "number.e3_vitocal_verschiebung_der_heizkurve", "state": "0", "attributes": {"min": -13, "max": 40}},
+        {"entity_id": "sensor.e3_vitocal_aussentemperatur", "state": "1.9", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_vorlauftemperatur", "state": "42", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_rucklauftemperatur", "state": "41.4", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_puffertemperatur", "state": "42.5", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_16_vorlaufdruck", "state": "1.7", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_volumenstrom", "state": "1.95", "attributes": {}},
+        {"entity_id": "sensor.heizungskeller_e3_vitocal_16_modulation_der_internen_pumpe", "state": "100.0", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_16_vitocal_leistung_positiv", "state": "3232", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_16_vitocal_thermische_leistung", "state": "4072", "attributes": {}},
+        {"entity_id": "sensor.vitocal_tages_cop", "state": "3.4", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_16_saisonale_arbeitszahl", "state": "3.4", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_16_saisonale_arbeitszahl_heizung", "state": "3.3", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_16_saisonale_arbeitszahl_warmwasser", "state": "4.3", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_stromverbrauch_heute", "state": "17.6", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_heizung_stromverbrauch_heute", "state": "12.9", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_ww_stromverbrauch_heute", "state": "4.7", "attributes": {}},
+        {"entity_id": "sensor.heizungskeller_e3_vitocal_16_warmeerzeugung_fur_heizung_heute", "state": "49.0", "attributes": {}},
+        {"entity_id": "sensor.heizungskeller_e3_vitocal_16_warmeerzeugung_fur_warmwasser_heute", "state": "16.6", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_kompressorbetriebsstunden", "state": "3948", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_kompressorstarts", "state": "2024", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_16_heizstab_stunden", "state": "18", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_16_heizstab_starts", "state": "90", "attributes": {}},
+    ]
+
+    devs = build_rich_ha_devices_from_states(vitocal_states)
+    assert len(devs) == 1
+    vc = devs[0]
+    assert vc.power_w == 3232.0
+    assert vc.extra["compressor_on"] is True
+    assert vc.extra["cop_day"] == 3.4
+    assert vc.extra["system_pressure_bar"] == 1.7
+    assert vc.extra["flow_rate_m3h"] == 1.95
+    assert vc.extra["heat_day_kwh"] == 65.6
+    assert vc.extra["temp_comfort"] == 22
+    assert vc.extra["temp_normal"] == 20
+    assert vc.extra["temp_reduced"] == 18
+    assert vc.extra["curve_slope"] == 0.9
+    assert vc.extra["curve_shift"] == 0
+    assert vc.extra["rod_hours"] == 18
+
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token="test-ha-token",
+        supervisor_api_base="http://127.0.0.1:1/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+    await app.state.runtime.store.merge_scan_results([vc])
+
+    calls: list[tuple[str, str, dict]] = []
+
+    async def _fake_call(session, domain: str, service: str, data: dict, *, timeout: float = 5.0) -> bool:
+        calls.append((domain, service, data))
+        return True
+
+    monkeypatch.setattr(app.state.runtime.ha_client, "call_service", _fake_call)
+
+    with TestClient(app) as client:
+        assert client.post(f"/api/devices/{vc.id}/control", json={"action": "climate_preset", "mode": "home"}).status_code == 200
+        assert client.post(f"/api/devices/{vc.id}/control", json={"action": "climate_operating_mode", "mode": "standby"}).status_code == 200
+        assert client.post(f"/api/devices/{vc.id}/control", json={"action": "climate_level_temp", "mode": "comfort", "temperature": 23}).status_code == 200
+        assert client.post(f"/api/devices/{vc.id}/control", json={"action": "climate_curve_slope", "value": 1.0}).status_code == 200
+        assert client.post(f"/api/devices/{vc.id}/control", json={"action": "climate_curve_shift", "value": 2}).status_code == 200
+        assert client.post(f"/api/devices/{vc.id}/control", json={"action": "water_heater_boost_stop"}).status_code == 200
+
+    assert calls == [
+        ("climate", "set_preset_mode", {"entity_id": "climate.e3_vitocal_heizung", "preset_mode": "home"}),
+        ("select", "select_option", {"entity_id": "select.heizungskeller_e3_vitocal_16_betriebsart", "option": "standby"}),
+        ("number", "set_value", {"entity_id": "number.e3_vitocal_komfort_heiztemperatur", "value": 23}),
+        ("number", "set_value", {"entity_id": "number.e3_vitocal_steigung_der_heizkurve", "value": 1.0}),
+        ("number", "set_value", {"entity_id": "number.e3_vitocal_verschiebung_der_heizkurve", "value": 2}),
+        ("button", "press", {"entity_id": "button.e3_vitocal_16_einmalige_ladung_deaktivieren"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_fritzbox_extended_telemetry_controls_and_qr_proxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.ha_rich import build_web_enrichments_from_states
+
+    fritz_states = [
+        {"entity_id": "binary_sensor.fritz_box_6591_cable_vodafone_wan_status", "state": "on", "attributes": {}},
+        {"entity_id": "sensor.fritz_box_6591_cable_vodafone_download_durchsatz", "state": "13.9", "attributes": {}},
+        {"entity_id": "sensor.fritz_box_6591_cable_vodafone_upload_durchsatz", "state": "88.7", "attributes": {}},
+        {"entity_id": "sensor.fritz_box_6591_cable_vodafone_link_download_durchsatz", "state": "1150000.0", "attributes": {}},
+        {"entity_id": "sensor.fritz_box_6591_cable_vodafone_link_upload_durchsatz", "state": "56710.0", "attributes": {}},
+        {"entity_id": "sensor.fritz_box_6591_cable_vodafone_cpu_temperatur", "state": "57", "attributes": {}},
+        {"entity_id": "sensor.fritz_box_6591_cable_vodafone_gb_empfangen", "state": "8.7", "attributes": {}},
+        {"entity_id": "sensor.fritz_box_6591_cable_vodafone_gb_gesendet", "state": "6.8", "attributes": {}},
+        {"entity_id": "sensor.fritz_box_6591_cable_vodafone_externe_ip", "state": "91.65.162.248", "attributes": {}},
+        {"entity_id": "sensor.fritz_box_6591_cable_vodafone_letzter_neustart", "state": "2026-12-12T05:40:07+00:00", "attributes": {}},
+        {"entity_id": "update.fritz_box_6591_cable_vodafone_fritz_os", "state": "off", "attributes": {}},
+        {"entity_id": "image.fritz_box_6591_cable_vodafone_fritz_box_gastzugang", "state": "2026-12-12T14:30:44+00:00", "attributes": {}},
+        {"entity_id": "switch.fritz_box_6591_cable_vodafone_wi_fi_fritz_box_gastzugang", "state": "on", "attributes": {}},
+        {"entity_id": "switch.fritz_box_6591_cable_vodafone_wi_fi_fritz_box_6591_cable_ot_2_4ghz", "state": "on", "attributes": {}},
+        {"entity_id": "switch.fritz_box_6591_cable_vodafone_wi_fi_fritz_box_6591_cable_ot_5ghz", "state": "on", "attributes": {}},
+        {"entity_id": "button.fritz_box_6591_cable_vodafone_neu_verbinden", "state": "unknown", "attributes": {}},
+        {"entity_id": "button.fritz_box_6591_cable_vodafone_neu_starten", "state": "unknown", "attributes": {}},
+        {"entity_id": "switch.fritz_box_6591_cable_vodafone_call_deflection_0", "state": "on", "attributes": {}},
+        {"entity_id": "switch.heizungskeller_fritz_box_6591_cable_vodafone_port_forward_https_server", "state": "on", "attributes": {}},
+    ]
+
+    fritz = Device(
+        id="fritz-6591",
+        ip="192.168.178.1",
+        type="http_web",
+        name="FRITZ!Box 6591",
+        room="Heizungskeller",
+        web_url="http://192.168.178.1",
+        visible=True,
+    )
+    enrich = build_web_enrichments_from_states(fritz_states, [fritz])
+    caps, extra = enrich["fritz-6591"]
+    assert "router_guest_wifi" in caps
+    assert "router_diag" in caps
+    assert extra["wan_connected"] is True
+    assert extra["link_down_mbit"] == 1150.0
+    assert extra["link_up_mbit"] == 56.7
+    assert extra["cpu_temp_c"] == 57
+    assert extra["external_ip"] == "91.65.162.248"
+    assert extra["guest_wifi_qr_available"] is True
+    assert extra["entities"]["guest_wifi_qr"] == "image.fritz_box_6591_cable_vodafone_fritz_box_gastzugang"
+
+    fritz.capabilities = caps
+    fritz.extra = extra
+
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token="test-ha-token",
+        supervisor_api_base="http://127.0.0.1:1/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+    await app.state.runtime.store.merge_scan_results([fritz])
+
+    calls: list[tuple[str, str, dict]] = []
+
+    async def _fake_call(session, domain: str, service: str, data: dict, *, timeout: float = 5.0) -> bool:
+        calls.append((domain, service, data))
+        return True
+
+    async def _fake_img(session, entity_id: str, *, timeout: float = 6.0):
+        assert entity_id == "image.fritz_box_6591_cable_vodafone_fritz_box_gastzugang"
+        return b"\x89PNG\r\n\x1a\nFAKEQR", "image/png"
+
+    monkeypatch.setattr(app.state.runtime.ha_client, "call_service", _fake_call)
+    monkeypatch.setattr(app.state.runtime.ha_client, "fetch_image_entity", _fake_img)
+
+    with TestClient(app) as client:
+        r_qr = client.get("/api/devices/fritz-6591/guest-wifi-qr")
+        assert r_qr.status_code == 200
+        assert r_qr.headers["content-type"].startswith("image/png")
+        assert r_qr.content.startswith(b"\x89PNG")
+
+        assert client.post("/api/devices/fritz-6591/control", json={"action": "router_wifi_5", "on": False}).status_code == 200
+        assert client.post("/api/devices/fritz-6591/control", json={"action": "router_reconnect"}).status_code == 200
+        assert client.post("/api/devices/fritz-6591/control", json={"action": "router_reboot"}).status_code == 200
+        assert client.post("/api/devices/fritz-6591/control", json={"action": "router_call_deflection_0", "on": False}).status_code == 200
+        assert client.post("/api/devices/fritz-6591/control", json={"action": "router_port_forward_https", "on": False}).status_code == 200
+
+    assert calls == [
+        ("switch", "turn_off", {"entity_id": "switch.fritz_box_6591_cable_vodafone_wi_fi_fritz_box_6591_cable_ot_5ghz"}),
+        ("button", "press", {"entity_id": "button.fritz_box_6591_cable_vodafone_neu_verbinden"}),
+        ("button", "press", {"entity_id": "button.fritz_box_6591_cable_vodafone_neu_starten"}),
+        ("switch", "turn_off", {"entity_id": "switch.fritz_box_6591_cable_vodafone_call_deflection_0"}),
+        ("switch", "turn_off", {"entity_id": "switch.heizungskeller_fritz_box_6591_cable_vodafone_port_forward_https_server"}),
+    ]
+
+
+
 
 
 

@@ -544,6 +544,36 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
         return {"device": updated.model_dump(mode="json")}
 
+    @application.get("/api/devices/{device_id}/guest-wifi-qr")
+    async def get_guest_wifi_qr(device_id: str) -> Response:
+        device = await runtime.store.get_device(device_id)
+        if device is None:
+            raise HTTPException(status_code=404, detail="Gerät nicht gefunden.")
+        if not runtime.ha_client.enabled:
+            raise HTTPException(
+                status_code=503,
+                detail="Home-Assistant-Bridge im Offline-Modus nicht verfügbar.",
+            )
+        qr_eid = str((device.extra.get("entities") or {}).get("guest_wifi_qr") or "").strip()
+        if not qr_eid:
+            raise HTTPException(
+                status_code=404,
+                detail="Kein Gast-WLAN-QR-Code in Home Assistant hinterlegt.",
+            )
+        async with aiohttp.ClientSession() as session:
+            result = await runtime.ha_client.fetch_image_entity(session, qr_eid, timeout=6.0)
+        if not result:
+            raise HTTPException(
+                status_code=502,
+                detail="Gast-WLAN-QR-Code konnte nicht von Home Assistant geladen werden.",
+            )
+        raw_bytes, content_type = result
+        return Response(
+            content=raw_bytes,
+            media_type=content_type,
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
+
     @application.post("/api/rooms/turn-off")
     async def turn_off_room(body: RoomTurnOffRequest) -> dict[str, Any]:
         target_room = body.room.strip()

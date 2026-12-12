@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.9.5
+
+- **Viessmann E3 Vitocal 16 Komplett-Ausbau:**
+  - Hauptkachel mit Live-Status-Badge (`● Kompressor aktiv`, `🔥 WW-Boost`, `❄ Frostschutz`, `Standby`), Vorlauf- & Warmwasser-Temperatur sowie Live-Leistung / Tages-COP.
+  - Detail-Sheet mit 4-Knoten-Live-Status (Kompressor el./th., Effizienz COP/JAZ, Hydraulik mit farbcodiertem Systemdruck/Volumenstrom/Pumpe, Tagesbilanz Strom/Wärme), Heizprogramm-Presets (`Komfort` / `Normal` / `Reduziert`), Betriebsart (`Heizen` / `Standby`), direkten Steppern für alle 3 Soll-Stufen, aufklappbarem Heizkurven-Feintuning (Steigung & Niveau), Warmwasser-Betriebsart (`Effizient` / `Komfort` / `Aus`), WW-Boost Start & Abbruch sowie Diagnose-KPIs (Pufferspeicher, Kompressor- & Heizstab-Stunden/Starts).
+- **FRITZ!Box 6591 Cable Komplett-Ausbau:**
+  - Hauptkachel mit `● Online` / `📶 Gast-WLAN AN` / `⬆ FRITZ!OS Update`-Badge, Live-Download-/Upload-Durchsatz und CPU-Temperatur.
+  - Detail-Sheet mit 4-Knoten-Status (WAN & Betriebszeit, Live-Traffic, Leitungssync Mbit/s, CPU-Temp & GB-Zähler), WLAN-Zentrale mit direktem **Gast-WLAN QR-Code** (über sicheren HA-Image-Proxy `/api/devices/{id}/guest-wifi-qr`), Haupt-WLAN 2,4 GHz & 5 GHz (mit Bestätigung beim Ausschalten), Wartungsaktionen (`🔄 Neu verbinden`, `⚠ FRITZ!Box neu starten` mit Sicherheitsabfrage), externer IPv4, FRITZ!OS-Status sowie Rufumleitungen & HTTPS-Portfreigabe.
+
 ## 1.9.4
 
 - **Wischgeste Rechts/Links für Ansichts- & Raumwechsel (voll rotierend ohne Anschlag):** Einfach im Hauptbereich nach links oder rechts wischen, um flüssig durch **★ Favoriten**, **Alle Geräte** und alle **Räume** (z. B. *Heizungskeller → Kellerflur → Marcus → Partykeller → …*) endlos durchzurotieren – mit sanfter Gleit-Animation, haptischem Feedback, Android-Rand-Schutz (für System-Zurückgeste) und Konfliktschutz für vertikales Scrollen, Energiescrollleiste & Drag-&-Drop-Sortierung.
