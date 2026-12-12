@@ -3338,5 +3338,67 @@ async def test_keller_pc_discovery_controls_and_voice(
         assert calls[-1] == ("button", "press", {"entity_id": "button.keller_pc_standby"})
 
 
+def test_keller_pc_three_state_standby_vs_off_detection() -> None:
+    from app.ha_rich import build_rich_ha_devices_from_states
+
+    # 1. Standby pressed 13s before switch went off -> pc_state == "standby"
+    states_standby = [
+        {
+            "entity_id": "switch.keller_pc",
+            "state": "off",
+            "last_changed": "2026-12-12T12:32:00+00:00",
+            "attributes": {"friendly_name": "Keller-PC"},
+        },
+        {
+            "entity_id": "button.keller_pc_standby",
+            "state": "2026-12-12T12:31:47+00:00",
+            "attributes": {"friendly_name": "Keller PC Standby"},
+        },
+        {
+            "entity_id": "button.keller_pc_herunterfahren",
+            "state": "unknown",
+            "attributes": {"friendly_name": "Keller PC Herunterfahren"},
+        },
+    ]
+    pc_sb = build_rich_ha_devices_from_states(states_standby)[0]
+    assert pc_sb.is_on is False
+    assert pc_sb.extra["pc_state"] == "standby"
+
+    # 2. Shutdown pressed more recently than standby -> pc_state == "off"
+    states_off = [
+        {
+            "entity_id": "switch.keller_pc",
+            "state": "off",
+            "last_changed": "2026-12-12T13:05:15+00:00",
+            "attributes": {"friendly_name": "Keller-PC"},
+        },
+        {
+            "entity_id": "button.keller_pc_standby",
+            "state": "2026-12-12T12:31:47+00:00",
+            "attributes": {"friendly_name": "Keller PC Standby"},
+        },
+        {
+            "entity_id": "button.keller_pc_herunterfahren",
+            "state": "2026-12-12T13:05:00+00:00",
+            "attributes": {"friendly_name": "Keller PC Herunterfahren"},
+        },
+    ]
+    pc_off = build_rich_ha_devices_from_states(states_off)[0]
+    assert pc_off.is_on is False
+    assert pc_off.extra["pc_state"] == "off"
+
+    # 3. Explicit sensor.keller_pc_status overrides cleanly
+    states_sensor = states_off + [
+        {
+            "entity_id": "sensor.keller_pc_status",
+            "state": "Standby",
+            "attributes": {"friendly_name": "Keller PC Status"},
+        }
+    ]
+    pc_sens = build_rich_ha_devices_from_states(states_sensor)[0]
+    assert pc_sens.extra["pc_state"] == "standby"
+
+
+
 
 

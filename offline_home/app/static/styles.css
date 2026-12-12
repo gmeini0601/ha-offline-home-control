@@ -3849,6 +3849,34 @@ html[data-theme="light"] .device-tile.type-pc.is-on .tile-state {
   color: #0369a1;
 }
 
+.device-tile.type-pc.is-standby {
+  background: linear-gradient(145deg, #272219 0%, #1c1914 100%);
+  border-color: rgba(251, 191, 36, 0.38);
+}
+
+.device-tile.type-pc.is-standby .tile-icon {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fbbf24;
+}
+
+.device-tile.type-pc.is-standby .tile-state {
+  color: #fde68a;
+}
+
+html[data-theme="light"] .device-tile.type-pc.is-standby {
+  background: linear-gradient(145deg, #fffbeb 0%, #fef3c7 100%);
+  border-color: rgba(217, 119, 6, 0.34);
+}
+
+html[data-theme="light"] .device-tile.type-pc.is-standby .tile-icon {
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+}
+
+html[data-theme="light"] .device-tile.type-pc.is-standby .tile-state {
+  color: #b45309;
+}
+
 .detail-pc-hint {
   margin: 4px 0 0;
   font-size: 0.74rem;

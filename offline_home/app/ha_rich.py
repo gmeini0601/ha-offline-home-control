@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import re
 from typing import Any
 
 from .room_inference import infer_room_from_name
 from .storage import Device
+
+
+def _parse_iso_ts(val: Any) -> float | None:
+    if not val or val in ("unknown", "unavailable", ""):
+        return None
+    try:
+        s = str(val).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        return datetime.fromisoformat(s).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 def _safe_float(val: Any) -> float | None:
@@ -537,6 +550,29 @@ def build_rich_ha_devices_from_states(
             caps.append("pc_shutdown")
 
         is_pc_on = st.get("state") == "on"
+        status_st = _find_state(
+            state_map,
+            f"sensor.{obj_id}_status",
+            f"sensor.{obj_id}_state",
+            f"input_select.{obj_id}_status",
+        )
+        pc_state = "on" if is_pc_on else "off"
+        if not is_pc_on:
+            explicit_val = str((status_st or {}).get("state") or "").strip().lower()
+            if explicit_val in ("standby", "sleep", "suspended", "ruhezustand"):
+                pc_state = "standby"
+            elif explicit_val in ("off", "aus", "shutdown", "heruntergefahren"):
+                pc_state = "off"
+            else:
+                sb_ts = _parse_iso_ts((standby_btn or {}).get("state"))
+                sd_ts = _parse_iso_ts((shutdown_btn or {}).get("state"))
+                sw_ts = _parse_iso_ts(st.get("last_changed"))
+                if sb_ts is not None:
+                    newer_than_shutdown = sd_ts is None or sb_ts > sd_ts
+                    near_switch_off = sw_ts is None or (-15.0 <= (sw_ts - sb_ts) <= 180.0)
+                    if newer_than_shutdown and near_switch_off:
+                        pc_state = "standby"
+
         discovered.append(
             Device(
                 id=f"ha_pc:{obj_id}",
@@ -551,6 +587,7 @@ def build_rich_ha_devices_from_states(
                 ha_entity_id=eid,
                 capabilities=caps,
                 extra={
+                    "pc_state": pc_state,
                     "has_standby": "pc_standby" in caps,
                     "has_shutdown": "pc_shutdown" in caps,
                     "entities": entities_map,

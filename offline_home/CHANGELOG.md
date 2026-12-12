@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.2
+
+- **Keller PC 3-Zustands-Anzeige (`🟢 Online · An` / `🌙 Standby` / `Aus`):**
+  - Erkennt jetzt automatisch, ob der Keller PC im **Standby** oder komplett **aus (heruntergefahren)** ist – sowohl über einen optionalen HA-Status-Sensor (`sensor.keller_pc_status`) als auch automatisch über die Zeitstempel von `button.keller_pc_standby` vs. `button.keller_pc_herunterfahren` & `switch.keller_pc`.
+  - Im **Standby** wird die Kachel deutlich mit eigenem warm-gelbem Mond-Akzent (**`🌙 Standby`**) hervorgehoben, im ausgeschalteten Zustand neutral grau (**`Aus`**).
+
 ## 1.9.1
 
 - **Keller PC „Herunterfahren“-Button mit gestochen scharfem SVG-Power-Symbol:** Ersetzt das auf Android nicht dargestellte Unicode-Zeichen (`U+23FB`) durch ein natives Inline-SVG-Powerbutton-Icon.

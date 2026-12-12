@@ -1910,6 +1910,7 @@ class DeviceControllerManager:
             if not eid:
                 raise ValueError("Wake-on-LAN-Entity für PC fehlt.")
             domain, service, payload = "switch", "turn_on", {"entity_id": eid}
+            extra_patch["pc_state"] = "on"
             new_is_on = True
         elif action == "pc_standby":
             btn_eid = entities.get("standby_button")
@@ -1924,6 +1925,7 @@ class DeviceControllerManager:
                 if not sw_eid:
                     raise ValueError("Standby-Befehl für PC fehlt.")
                 domain, service, payload = "switch", "turn_off", {"entity_id": sw_eid}
+            extra_patch["pc_state"] = "standby"
             new_is_on = False
         elif action == "pc_shutdown":
             btn_eid = entities.get("shutdown_button")
@@ -1938,6 +1940,7 @@ class DeviceControllerManager:
                     "Herunterfahren ist in Home Assistant noch nicht eingerichtet "
                     "(z. B. button.keller_pc_shutdown oder rest_command.keller_pc_shutdown)."
                 )
+            extra_patch["pc_state"] = "off"
             new_is_on = False
         else:
             raise ValueError(f"Unbekannte HA-Steuerungsaktion: '{req.action}'")

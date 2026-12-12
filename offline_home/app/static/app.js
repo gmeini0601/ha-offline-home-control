@@ -1363,7 +1363,10 @@
         else if (device.type === "ha_wallbox") tileClasses.push("type-wallbox");
         else if (device.type === "ha_climate") tileClasses.push("type-climate");
         else if (device.type === "ha_powerstation") tileClasses.push("type-powerstation");
-        else if (device.type === "ha_pc") tileClasses.push("type-pc");
+        else if (device.type === "ha_pc") {
+          tileClasses.push("type-pc");
+          if (!isOn && extra.pc_state === "standby") tileClasses.push("is-standby");
+        }
         else if (!switchable) tileClasses.push("type-web");
         if (!isOnline) tileClasses.push("is-offline");
         if (isBusy) tileClasses.push("is-busy");
@@ -1411,7 +1414,13 @@
           const soc = typeof extra.soc_pct === "number" ? `${extra.soc_pct} %` : "—";
           stateLabel = `🔋 ${soc}${extra.ac_on ? " · AC" : ""}${extra.dc_on ? " · DC" : ""}`;
         } else if (device.type === "ha_pc") {
-          stateLabel = !isOnline ? "Offline" : isOn ? "Online · An" : "Standby / Aus";
+          stateLabel = !isOnline
+            ? "Offline"
+            : isOn
+              ? "Online · An"
+              : extra.pc_state === "standby"
+                ? "🌙 Standby"
+                : "Aus";
         } else if (hasCapability(device, "printer_ink")) {
           stateLabel = extra.printer_status ? String(extra.printer_status).replace("Druckerstatus ", "") : "Drucker";
           const inks = [
@@ -4454,6 +4463,12 @@
     // 5B) Wake-on-LAN Computer / Keller PC Sheet
     if (device.type === "ha_pc") {
       const pcOn = device.is_on === true;
+      const pcStandby = !pcOn && extra.pc_state === "standby";
+      const statusLabel = pcOn
+        ? "🟢 Online · An"
+        : pcStandby
+          ? "🌙 Standby"
+          : "Aus (Heruntergefahren)";
       const hasStandby = Boolean(extra.has_standby ?? hasCapability(device, "pc_standby"));
       const hasShutdown = Boolean(extra.has_shutdown ?? hasCapability(device, "pc_shutdown"));
       const pcSafety = device.safety_mode || "normal";
@@ -4465,7 +4480,7 @@
         <div class="detail-kpi-grid">
           <div class="detail-kpi">
             <span class="detail-kpi-label">Status</span>
-            <span class="detail-kpi-val">${pcOn ? "🟢 Online · An" : "🌙 Standby / Aus"}</span>
+            <span class="detail-kpi-val">${statusLabel}</span>
           </div>
           <div class="detail-kpi">
             <span class="detail-kpi-label">Steuerung</span>

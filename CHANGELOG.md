@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.2
+
+- **Keller PC 3-Zustands-Status (`Online · An` / `🌙 Standby` / `Aus`):** Unterscheidet jetzt auf der Kachel (mit eigenem Standby-Akzent) und im Dialog klar zwischen **An**, **🌙 Standby** und **Aus (Heruntergefahren)**.
+
 ## 1.9.1
 
 - **Keller PC Power-Button-Icon:** Gestochen scharfes Inline-SVG-Power-Symbol für den „Herunterfahren“-Button (ersetzt das unter Android fehlende Unicode-Zeichen).
