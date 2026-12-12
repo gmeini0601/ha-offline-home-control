@@ -626,9 +626,39 @@
           <span id="camera-loading-text">Verbinde Live-Stream…</span>
         </div>
         <span class="camera-status-pill" id="camera-status-pill">Verbinde…</span>
+        <div class="camera-fs-top-actions">
+          <button
+            type="button"
+            id="camera-fit-btn"
+            class="camera-stage-icon-btn hidden"
+            aria-label="Bild einpassen oder ausfüllen"
+            title="Einpassen / Ausfüllen umschalten"
+          >
+            ⤢
+          </button>
+          <button
+            type="button"
+            id="camera-fullscreen-stage-btn"
+            class="camera-stage-icon-btn"
+            aria-label="Vollbild umschalten"
+            title="Vollbild umschalten"
+          >
+            <svg class="icon-fs-enter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/>
+              <line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>
+            </svg>
+            <svg class="icon-fs-exit hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/>
+              <line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div class="camera-controls">
+        <button type="button" id="camera-fullscreen-btn" class="secondary-btn camera-ctrl-btn" aria-pressed="false" title="Kamera im Vollbild anzeigen">
+          ⛶ Vollbild
+        </button>
         <button type="button" id="camera-mute-btn" class="secondary-btn camera-ctrl-btn" aria-pressed="true">
           🔇 Ton aus
         </button>
@@ -681,6 +711,9 @@
         <div class="recordings-player-bar">
           <span class="recordings-player-meta" id="recordings-player-meta"></span>
           <div class="recordings-player-actions">
+            <button type="button" id="recordings-fullscreen-btn" class="secondary-btn camera-ctrl-btn" title="Aufnahme im Vollbild abspielen">
+              ⛶ Vollbild
+            </button>
             <a id="recordings-download-link" class="secondary-btn camera-ctrl-btn camera-talk-link" download>
               ⬇ Laden
             </a>

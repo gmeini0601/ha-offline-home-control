@@ -157,11 +157,15 @@
   const elCameraTitle = document.getElementById("camera-modal-title");
   const elCameraSubtitle = document.getElementById("camera-modal-subtitle");
   const elCameraCloseBtn = document.getElementById("camera-close-btn");
+  const elCameraStage = document.getElementById("camera-stage");
   const elCameraVideo = document.getElementById("camera-video");
   const elCameraSnapshot = document.getElementById("camera-snapshot");
   const elCameraLoading = document.getElementById("camera-loading");
   const elCameraLoadingText = document.getElementById("camera-loading-text");
   const elCameraStatusPill = document.getElementById("camera-status-pill");
+  const elCameraFitBtn = document.getElementById("camera-fit-btn");
+  const elCameraFullscreenStageBtn = document.getElementById("camera-fullscreen-stage-btn");
+  const elCameraFullscreenBtn = document.getElementById("camera-fullscreen-btn");
   const elCameraMuteBtn = document.getElementById("camera-mute-btn");
   const elCameraReloadBtn = document.getElementById("camera-reload-btn");
   const elCameraRecordBtn = document.getElementById("camera-record-btn");
@@ -177,6 +181,7 @@
   const elRecordingsPlayerWrap = document.getElementById("recordings-player-wrap");
   const elRecordingsPlayer = document.getElementById("recordings-player");
   const elRecordingsPlayerMeta = document.getElementById("recordings-player-meta");
+  const elRecordingsFullscreenBtn = document.getElementById("recordings-fullscreen-btn");
   const elRecordingsDownloadLink = document.getElementById("recordings-download-link");
   const elRecordingsDeleteBtn = document.getElementById("recordings-delete-btn");
   const elRecordingsList = document.getElementById("recordings-list");
@@ -3289,7 +3294,74 @@
     startCameraWebRTC(device.id, { startMuted: Boolean(isDoorbell) });
   }
 
+  function isCameraFullscreen() {
+    return Boolean(elCameraBackdrop && elCameraBackdrop.classList.contains("is-fullscreen"));
+  }
+
+  function setCameraFullscreen(active, { skipNative = false } = {}) {
+    if (!elCameraBackdrop) return;
+    const on = Boolean(active);
+    elCameraBackdrop.classList.toggle("is-fullscreen", on);
+    elCameraBackdrop.classList.remove("fs-ui-hidden");
+    if (!on && elCameraStage) {
+      elCameraStage.classList.remove("is-cover");
+    }
+    if (elCameraFitBtn) {
+      elCameraFitBtn.classList.toggle("hidden", !on);
+      elCameraFitBtn.textContent =
+        elCameraStage && elCameraStage.classList.contains("is-cover") ? "⊡" : "⤢";
+    }
+    if (elCameraFullscreenBtn) {
+      elCameraFullscreenBtn.setAttribute("aria-pressed", String(on));
+      elCameraFullscreenBtn.textContent = on ? "✕ Vollbild aus" : "⛶ Vollbild";
+    }
+    if (elCameraFullscreenStageBtn) {
+      const enterIco = elCameraFullscreenStageBtn.querySelector(".icon-fs-enter");
+      const exitIco = elCameraFullscreenStageBtn.querySelector(".icon-fs-exit");
+      if (enterIco) enterIco.classList.toggle("hidden", on);
+      if (exitIco) exitIco.classList.toggle("hidden", !on);
+    }
+
+    // Best-effort native browser Fullscreen API (skipped in Android WebView APK where CSS 100dvh is native Edge-to-Edge)
+    if (!skipNative && !getNativeAndroidBridge()) {
+      try {
+        if (on && !document.fullscreenElement && elCameraBackdrop.requestFullscreen) {
+          elCameraBackdrop.requestFullscreen().catch(() => {});
+        } else if (!on && document.fullscreenElement === elCameraBackdrop && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        }
+      } catch (_err) {
+        // Fallback CSS fullscreen already active
+      }
+    }
+  }
+
+  function isRecordingsFullscreen() {
+    return Boolean(elRecordingsPlayerWrap && elRecordingsPlayerWrap.classList.contains("is-fullscreen"));
+  }
+
+  function setRecordingsFullscreen(active, { skipNative = false } = {}) {
+    if (!elRecordingsPlayerWrap) return;
+    const on = Boolean(active);
+    elRecordingsPlayerWrap.classList.toggle("is-fullscreen", on);
+    if (elRecordingsFullscreenBtn) {
+      elRecordingsFullscreenBtn.textContent = on ? "✕ Vollbild aus" : "⛶ Vollbild";
+    }
+    if (!skipNative && !getNativeAndroidBridge()) {
+      try {
+        if (on && !document.fullscreenElement && elRecordingsPlayerWrap.requestFullscreen) {
+          elRecordingsPlayerWrap.requestFullscreen().catch(() => {});
+        } else if (!on && document.fullscreenElement === elRecordingsPlayerWrap && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        }
+      } catch (_err) {
+        // Fallback CSS fullscreen already active
+      }
+    }
+  }
+
   function closeCameraModal() {
+    setCameraFullscreen(false);
     stopCameraStream();
     state.activeCameraId = null;
     state.activeCameraDoorOpenerId = null;
@@ -3730,6 +3802,7 @@
   }
 
   function closeRecordingsModal() {
+    setRecordingsFullscreen(false);
     if (!elRecordingsBackdrop) return;
     if (elRecordingsPlayer) {
       try {
@@ -6495,13 +6568,76 @@
 
   // Camera Modal Listeners
   if (elCameraCloseBtn) {
-    elCameraCloseBtn.addEventListener("click", closeCameraModal);
+    elCameraCloseBtn.addEventListener("click", () => {
+      if (isCameraFullscreen()) {
+        setCameraFullscreen(false);
+      } else {
+        closeCameraModal();
+      }
+    });
   }
   if (elCameraBackdrop) {
     elCameraBackdrop.addEventListener("click", (event) => {
-      if (event.target === elCameraBackdrop) closeCameraModal();
+      if (event.target === elCameraBackdrop && !isCameraFullscreen()) {
+        closeCameraModal();
+      }
     });
   }
+  if (elCameraFullscreenBtn) {
+    elCameraFullscreenBtn.addEventListener("click", () => {
+      hapticTap();
+      setCameraFullscreen(!isCameraFullscreen());
+    });
+  }
+  if (elCameraFullscreenStageBtn) {
+    elCameraFullscreenStageBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      hapticTap();
+      setCameraFullscreen(!isCameraFullscreen());
+    });
+  }
+  if (elCameraFitBtn) {
+    elCameraFitBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!elCameraStage) return;
+      const isCover = elCameraStage.classList.toggle("is-cover");
+      elCameraFitBtn.textContent = isCover ? "⊡" : "⤢";
+      showToast(isCover ? "Bild: Ausfüllen" : "Bild: Einpassen", "info");
+    });
+  }
+  if (elCameraStage) {
+    let lastStageTapTs = 0;
+    let stageTapTimer = null;
+    elCameraStage.addEventListener("click", (event) => {
+      if (event.target.closest("button")) return;
+      const now = Date.now();
+      if (now - lastStageTapTs < 300) {
+        if (stageTapTimer) {
+          window.clearTimeout(stageTapTimer);
+          stageTapTimer = null;
+        }
+        lastStageTapTs = 0;
+        hapticTap();
+        setCameraFullscreen(!isCameraFullscreen());
+        return;
+      }
+      lastStageTapTs = now;
+      if (isCameraFullscreen() && elCameraBackdrop) {
+        stageTapTimer = window.setTimeout(() => {
+          stageTapTimer = null;
+          if (isCameraFullscreen()) {
+            elCameraBackdrop.classList.toggle("fs-ui-hidden");
+          }
+        }, 280);
+      }
+    });
+  }
+  document.addEventListener("fullscreenchange", () => {
+    if (!document.fullscreenElement) {
+      if (isCameraFullscreen()) setCameraFullscreen(false, { skipNative: true });
+      if (isRecordingsFullscreen()) setRecordingsFullscreen(false, { skipNative: true });
+    }
+  });
   if (elCameraMuteBtn) {
     elCameraMuteBtn.addEventListener("click", () => {
       if (!elCameraVideo) return;
@@ -6549,7 +6685,15 @@
   }
   if (elRecordingsBackdrop) {
     elRecordingsBackdrop.addEventListener("click", (event) => {
-      if (event.target === elRecordingsBackdrop) closeRecordingsModal();
+      if (event.target === elRecordingsBackdrop && !isRecordingsFullscreen()) {
+        closeRecordingsModal();
+      }
+    });
+  }
+  if (elRecordingsFullscreenBtn) {
+    elRecordingsFullscreenBtn.addEventListener("click", () => {
+      hapticTap();
+      setRecordingsFullscreen(!isRecordingsFullscreen());
     });
   }
   if (elRecordingsFilterRow) {
@@ -6670,7 +6814,11 @@
     }
 
     if (event.key !== "Escape") return;
-    if (!elConfirmBackdrop.classList.contains("hidden")) {
+    if (isRecordingsFullscreen()) {
+      setRecordingsFullscreen(false);
+    } else if (isCameraFullscreen()) {
+      setCameraFullscreen(false);
+    } else if (!elConfirmBackdrop.classList.contains("hidden")) {
       closeConfirmModal();
     } else if (elDetailBackdrop && !elDetailBackdrop.classList.contains("hidden")) {
       closeDetailModal();
@@ -6727,6 +6875,14 @@
   };
 
   window.__ohcHandleNativeBack = () => {
+    if (isRecordingsFullscreen()) {
+      setRecordingsFullscreen(false);
+      return true;
+    }
+    if (isCameraFullscreen()) {
+      setCameraFullscreen(false);
+      return true;
+    }
     if (elPinBackdrop && !elPinBackdrop.classList.contains("hidden")) {
       closePinModal();
       return true;

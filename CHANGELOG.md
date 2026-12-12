@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.6
+
+- **Kamera- & Aufnahmen-Vollbildansicht (Edge-to-Edge):**
+  - Echte Vollbildansicht für Live-Kameras und gespeicherte Aufnahmen (funktioniert zuverlässig in der Android-APK, PWA und am Desktop) über den `⛶ Vollbild`-Button, das Vollbild-Icon oben rechts im Videobild oder per **Doppeltipp aufs Kamerabild**.
+  - Im Vollbild: Einmal tippen blendet Bedienelemente aus/ein, **`⤢` Einpassen / Ausfüllen** schaltet randloses Zoomen um, und die Android-Zurück-Taste / `Esc` verlässt sauber zuerst den Vollbildmodus.
+
 ## 1.9.5
 
 - **Viessmann E3 Vitocal 16 Komplett-Ausbau:**
