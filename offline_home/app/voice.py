@@ -533,6 +533,89 @@ def parse_voice_command_offline(
                     require_confirm=eff_safety == "confirm",
                 )
 
+    # 0B3) Wake-on-LAN Computer / Keller PC ("Keller PC einschalten", "Keller PC Standby", "Keller PC herunterfahren")
+    if re.search(r"\b(keller\s*-?\s*pc|computer|rechner)\b", raw, re.IGNORECASE):
+        pc_dev = next((d for d in devices if d.visible and d.type == "ha_pc"), None)
+        if pc_dev:
+            low_raw = raw.lower()
+            wants_shutdown = bool(
+                re.search(r"\b(herunterfahr\w*|runterfahr\w*|shutdown|komplett\s+aus)\b", low_raw)
+            )
+            wants_standby = bool(
+                re.search(r"\b(standby|schlaf\w*|ruhezustand|suspend|schlummer\w*)\b", low_raw)
+            )
+            wants_wake = bool(
+                re.search(r"\b(aufweck\w*|wecken|starten|hochfahr\w*|einschalt\w*|anmach\w*|\ban\b|\bein\b|wol)\b", low_raw)
+            )
+            wants_off = bool(re.search(r"\b(ausschalt\w*|ausmach\w*|\baus\b)\b", low_raw))
+
+            eff_safety = pc_dev.safety_mode
+            if eff_safety == "readonly":
+                return VoicePlan(
+                    intent="switch",
+                    source="offline",
+                    reply=f"{pc_dev.name} ist durch den Schaltschutz (Nur Messen) gesperrt.",
+                    skipped_readonly=[pc_dev.name],
+                )
+
+            if wants_shutdown:
+                if not (pc_dev.extra or {}).get("has_shutdown"):
+                    return VoicePlan(
+                        intent="unknown",
+                        source="offline",
+                        reply=f"Für {pc_dev.name} ist Herunterfahren in Home Assistant noch nicht eingerichtet. Nutze stattdessen Standby.",
+                    )
+                return VoicePlan(
+                    intent="switch",
+                    source="offline",
+                    reply=f"{pc_dev.name} wird heruntergefahren.",
+                    actions=[
+                        PlannedAction(
+                            device_id=pc_dev.id,
+                            device_name=pc_dev.name,
+                            room=pc_dev.room,
+                            on=False,
+                            safety_mode="confirm",
+                            control={"action": "pc_shutdown"},
+                        )
+                    ],
+                    require_confirm=True,
+                )
+            if wants_standby or wants_off:
+                return VoicePlan(
+                    intent="switch",
+                    source="offline",
+                    reply=f"{pc_dev.name} wird in den Standby geschaltet.",
+                    actions=[
+                        PlannedAction(
+                            device_id=pc_dev.id,
+                            device_name=pc_dev.name,
+                            room=pc_dev.room,
+                            on=False,
+                            safety_mode=eff_safety,
+                            control={"action": "pc_standby"},
+                        )
+                    ],
+                    require_confirm=eff_safety == "confirm",
+                )
+            if wants_wake:
+                return VoicePlan(
+                    intent="switch",
+                    source="offline",
+                    reply=f"{pc_dev.name} wird per Wake-on-LAN aufgeweckt.",
+                    actions=[
+                        PlannedAction(
+                            device_id=pc_dev.id,
+                            device_name=pc_dev.name,
+                            room=pc_dev.room,
+                            on=True,
+                            safety_mode=eff_safety,
+                            control={"action": "pc_wake"},
+                        )
+                    ],
+                    require_confirm=eff_safety == "confirm",
+                )
+
     # 0C) Wallbox commands ("Wattpilot auf Eco stellen", "Wattpilot laden starten/stoppen")
     if _WALLBOX_RE.search(raw):
         wallboxes = [d for d in devices if d.visible and d.type == "ha_wallbox"]
@@ -867,6 +950,9 @@ _GEMINI_ALLOWED_CONTROL_ACTIONS: frozenset[str] = frozenset(
         "water_heater_boost",
         "powerstation_ac",
         "powerstation_dc",
+        "pc_wake",
+        "pc_standby",
+        "pc_shutdown",
         "router_guest_wifi",
     }
 )
@@ -890,6 +976,8 @@ _GEMINI_EXTRA_KEYS: tuple[str, ...] = (
     "session_kwh",
     "next_trip_time",
     "next_trip_kwh",
+    "has_standby",
+    "has_shutdown",
     "guest_wifi_on",
     "battery_soc",
 )
@@ -898,7 +986,7 @@ _GEMINI_EXTRA_KEYS: tuple[str, ...] = (
 def _is_controllable_for_ai(dev: Device) -> bool:
     return (
         _is_switchable(dev)
-        or dev.type in ("ha_wallbox", "ha_climate", "ha_powerstation")
+        or dev.type in ("ha_wallbox", "ha_climate", "ha_powerstation", "ha_pc")
         or "router_guest_wifi" in (dev.capabilities or [])
     )
 
@@ -1089,6 +1177,7 @@ async def parse_voice_command_gemini(
         '- Warmwasser: {"action":"water_heater_temperature","ww_temperature":30..60} oder {"action":"water_heater_boost"}\n'
         '- Wallbox: {"action":"wallbox_start"}, {"action":"wallbox_stop"}, {"action":"wallbox_mode","mode":"Default"|"Eco"|"Next Trip"}, {"action":"wallbox_current","current_a":6..16}, {"action":"wallbox_next_trip_time","trigger_time":"07:00"}, {"action":"wallbox_next_trip_kwh","energy_kwh":30}\n'
         '- Powerstation: {"action":"powerstation_ac","on":true|false}, {"action":"powerstation_dc","on":true|false}\n'
+        '- Computer/PC: {"action":"pc_wake"}, {"action":"pc_standby"}, {"action":"pc_shutdown"}\n'
         '- FRITZ!Box: {"action":"router_guest_wifi","on":true|false}\n\n'
         "Regeln:\n"
         "- Achte genau auf Nummern (Garagentor 1 vs. Garagentor2, Wattpilot 1 vs. 2, Licht 1 vs. 2)!\n"

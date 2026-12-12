@@ -3254,4 +3254,89 @@ async def test_slow_bluetti_background_delivery_and_voice_command(
         assert finished_event.is_set()
 
 
+@pytest.mark.asyncio
+async def test_keller_pc_discovery_controls_and_voice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from app.ha_rich import build_rich_ha_devices_from_states
+
+    states = [
+        {
+            "entity_id": "switch.keller_pc",
+            "state": "on",
+            "attributes": {"friendly_name": "Keller-PC"},
+        },
+        {
+            "entity_id": "button.keller_pc_standby",
+            "state": "2026-12-11T02:56:36+00:00",
+            "attributes": {"friendly_name": "Keller PC Standby"},
+        },
+    ]
+
+    # Case 1: Only standby button present (no shutdown service yet)
+    devs = build_rich_ha_devices_from_states(states)
+    assert len(devs) == 1
+    pc = devs[0]
+    assert pc.id == "ha_pc:keller_pc"
+    assert pc.name == "Keller PC"
+    assert pc.room == "Partykeller"
+    assert pc.is_on is True
+    assert pc.extra["has_standby"] is True
+    assert pc.extra["has_shutdown"] is False
+
+    # Case 2: With rest_command.keller_pc_shutdown available -> auto-detected!
+    devs2 = build_rich_ha_devices_from_states(
+        states, services_by_domain={"rest_command": {"keller_pc_standby", "keller_pc_shutdown"}}
+    )
+    pc2 = devs2[0]
+    assert pc2.extra["has_shutdown"] is True
+    assert pc2.extra["entities"]["shutdown_service"] == "rest_command.keller_pc_shutdown"
+
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token="test-ha-token",
+        supervisor_api_base="http://127.0.0.1:1/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+    await app.state.runtime.store.merge_scan_results([pc2])
+
+    calls: list[tuple[str, str, dict]] = []
+
+    async def _fake_call_service(session, domain: str, service: str, data: dict, *, timeout: float = 5.0) -> bool:
+        calls.append((domain, service, data))
+        return True
+
+    monkeypatch.setattr(app.state.runtime.ha_client, "call_service", _fake_call_service)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        r_wake = await client.post(f"/api/devices/{pc2.id}/control", json={"action": "pc_wake"})
+        assert r_wake.status_code == 200
+        assert calls[-1] == ("switch", "turn_on", {"entity_id": "switch.keller_pc"})
+
+        r_sb = await client.post(f"/api/devices/{pc2.id}/control", json={"action": "pc_standby"})
+        assert r_sb.status_code == 200
+        assert calls[-1] == ("button", "press", {"entity_id": "button.keller_pc_standby"})
+
+        r_sd = await client.post(f"/api/devices/{pc2.id}/control", json={"action": "pc_shutdown"})
+        assert r_sd.status_code == 200
+        assert calls[-1] == ("rest_command", "keller_pc_shutdown", {})
+
+        # Offline voice command: Standby
+        r_v = await client.post("/api/voice/command", json={"text": "Keller PC in Standby"})
+        assert r_v.status_code == 200
+        assert r_v.json()["status"] == "ok"
+        assert calls[-1] == ("button", "press", {"entity_id": "button.keller_pc_standby"})
+
+
+
 

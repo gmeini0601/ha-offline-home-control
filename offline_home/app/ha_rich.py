@@ -65,9 +65,11 @@ def _find_matching_state(
 def build_rich_ha_devices_from_states(
     states: list[dict[str, Any]],
     area_by_entity: dict[str, str] | None = None,
+    services_by_domain: dict[str, set[str]] | None = None,
 ) -> list[Device]:
-    """Build rich HA devices (Wallboxes, Climate/TRVs, Powerstations) from HA /api/states."""
+    """Build rich HA devices (Wallboxes, Climate/TRVs, Powerstations, WoL PCs) from HA /api/states."""
     areas = area_by_entity or {}
+    services = services_by_domain or {}
     state_map: dict[str, dict[str, Any]] = {
         str(s.get("entity_id") or ""): s for s in states if isinstance(s, dict)
     }
@@ -448,6 +450,112 @@ def build_rich_ha_devices_from_states(
                     "entities": entities_map,
                 },
                 online=batt_st.get("state") not in ("unavailable",),
+            )
+        )
+
+    # 4. Wake-on-LAN Computers / PCs (e.g. switch.keller_pc + button.keller_pc_standby / shutdown) -> ha_pc
+    seen_pcs: set[str] = set()
+    rest_svcs = services.get("rest_command") or set()
+    shell_svcs = services.get("shell_command") or set()
+    script_svcs = services.get("script") or set()
+
+    for st in states:
+        eid = str(st.get("entity_id") or "")
+        if not eid.startswith("switch."):
+            continue
+        obj_id = eid.split(".", 1)[1]
+        if obj_id in seen_pcs or obj_id.endswith("_internetzugang"):
+            continue
+
+        standby_btn = _find_state(
+            state_map,
+            f"button.{obj_id}_standby",
+            f"button.{obj_id}_sleep",
+            f"button.{obj_id}_ruhezustand",
+            f"button.{obj_id}_suspend",
+        )
+        shutdown_btn = _find_state(
+            state_map,
+            f"button.{obj_id}_shutdown",
+            f"button.{obj_id}_herunterfahren",
+            f"button.{obj_id}_power_off",
+            f"button.{obj_id}_ausschalten",
+        )
+
+        standby_svc: str | None = None
+        for dom_name, dom_set in (("rest_command", rest_svcs), ("shell_command", shell_svcs), ("script", script_svcs)):
+            for suffix in ("standby", "sleep", "ruhezustand", "suspend"):
+                cand_svc = f"{obj_id}_{suffix}"
+                if cand_svc in dom_set:
+                    standby_svc = f"{dom_name}.{cand_svc}"
+                    break
+            if standby_svc:
+                break
+
+        shutdown_svc: str | None = None
+        for dom_name, dom_set in (("rest_command", rest_svcs), ("shell_command", shell_svcs), ("script", script_svcs)):
+            for suffix in ("shutdown", "herunterfahren", "power_off", "poweroff", "ausschalten"):
+                cand_svc = f"{obj_id}_{suffix}"
+                if cand_svc in dom_set:
+                    shutdown_svc = f"{dom_name}.{cand_svc}"
+                    break
+            if shutdown_svc:
+                break
+
+        if not (standby_btn or shutdown_btn or standby_svc or shutdown_svc):
+            continue
+
+        seen_pcs.add(obj_id)
+        attrs = st.get("attributes") or {}
+        raw_name = str(attrs.get("friendly_name") or obj_id.replace("_", " ").title()).strip()
+        # Clean hyphenated "Keller-PC" -> "Keller PC"
+        clean_name = re.sub(r"\bKeller-PC\b", "Keller PC", raw_name, flags=re.IGNORECASE)
+
+        default_room = "Partykeller" if "keller_pc" in obj_id.lower() or "keller pc" in clean_name.lower() else ""
+        room = (
+            areas.get(eid)
+            or (areas.get(standby_btn["entity_id"]) if standby_btn else "")
+            or default_room
+            or infer_room_from_name(clean_name, device_type="ha_pc")
+            or "Partykeller"
+        )
+
+        entities_map: dict[str, str] = {"switch": eid}
+        caps = ["pc"]
+        if standby_btn:
+            entities_map["standby_button"] = standby_btn["entity_id"]
+            caps.append("pc_standby")
+        elif standby_svc:
+            entities_map["standby_service"] = standby_svc
+            caps.append("pc_standby")
+
+        if shutdown_btn:
+            entities_map["shutdown_button"] = shutdown_btn["entity_id"]
+            caps.append("pc_shutdown")
+        elif shutdown_svc:
+            entities_map["shutdown_service"] = shutdown_svc
+            caps.append("pc_shutdown")
+
+        is_pc_on = st.get("state") == "on"
+        discovered.append(
+            Device(
+                id=f"ha_pc:{obj_id}",
+                ip="",
+                vendor="Wake-on-LAN",
+                type="ha_pc",
+                name=clean_name,
+                room=room,
+                visible=True,
+                is_on=is_pc_on,
+                model="PC (Wake-on-LAN)",
+                ha_entity_id=eid,
+                capabilities=caps,
+                extra={
+                    "has_standby": "pc_standby" in caps,
+                    "has_shutdown": "pc_shutdown" in caps,
+                    "entities": entities_map,
+                },
+                online=st.get("state") not in ("unavailable",),
             )
         )
 

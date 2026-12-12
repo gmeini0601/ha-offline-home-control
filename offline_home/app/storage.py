@@ -29,6 +29,7 @@ DeviceType = Literal[
     "ha_climate",
     "ha_wallbox",
     "ha_powerstation",
+    "ha_pc",
 ]
 SafetyMode = Literal["normal", "confirm", "readonly"]
 
@@ -525,6 +526,7 @@ class DeviceStore:
                     "ha_climate",
                     "ha_wallbox",
                     "ha_powerstation",
+                    "ha_pc",
                 ):
                     existing.type = candidate.type
 

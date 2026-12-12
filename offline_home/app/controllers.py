@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import socket
 import time
 from typing import Any
 
@@ -24,6 +25,23 @@ from .ha_rich import build_rich_ha_devices_from_states, build_web_enrichments_fr
 from .storage import Device, DeviceControlRequest, DeviceStore, utc_now_iso
 
 logger = logging.getLogger(__name__)
+
+
+def send_wol_magic_packet(mac: str, broadcast_ip: str = "255.255.255.255", port: int = 9) -> bool:
+    """Send a local Wake-on-LAN UDP magic packet directly on the LAN."""
+    clean = "".join(ch for ch in (mac or "") if ch in "0123456789abcdefABCDEF")
+    if len(clean) != 12:
+        return False
+    try:
+        mac_bytes = bytes.fromhex(clean)
+        packet = b"\xff" * 6 + mac_bytes * 16
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.sendto(packet, (broadcast_ip, port))
+        return True
+    except OSError as exc:
+        logger.debug("Lokales WoL-Paket an %s fehlgeschlagen: %s", mac, exc)
+        return False
 
 
 def extract_fronius_energy(
@@ -1089,10 +1107,14 @@ class DeviceControllerManager:
                 return
 
             areas: dict[str, str] = {}
+            services_by_domain: dict[str, set[str]] = {}
             if merge_new:
                 areas = await self.ha_client.fetch_entity_areas(session, timeout=5.0)
+            services_by_domain = await self.ha_client.fetch_services(session, timeout=4.0)
 
-            rich_devices = build_rich_ha_devices_from_states(states, area_by_entity=areas)
+            rich_devices = build_rich_ha_devices_from_states(
+                states, area_by_entity=areas, services_by_domain=services_by_domain
+            )
             if merge_new and rich_devices:
                 all_devs, _, new_cnt = await self.store.merge_scan_results(rich_devices)
                 if new_cnt > 0:
@@ -1407,7 +1429,7 @@ class DeviceControllerManager:
             return await self._control_shelly_gen1(device, req)
         if device.type == "shelly_gen2":
             return await self._control_shelly_gen2(device, req)
-        if device.type in ("ha_wallbox", "ha_climate", "ha_powerstation") or action == "router_guest_wifi":
+        if device.type in ("ha_wallbox", "ha_climate", "ha_powerstation", "ha_pc") or action == "router_guest_wifi":
             return await self._control_ha_rich(device, req)
 
         raise ValueError(
@@ -1881,6 +1903,42 @@ class DeviceControllerManager:
             service = "turn_on" if want_on else "turn_off"
             payload = {"entity_id": eid}
             extra_patch["guest_wifi_on"] = want_on
+        elif action == "pc_wake":
+            if device.mac:
+                send_wol_magic_packet(device.mac)
+            eid = entities.get("switch") or device.ha_entity_id
+            if not eid:
+                raise ValueError("Wake-on-LAN-Entity für PC fehlt.")
+            domain, service, payload = "switch", "turn_on", {"entity_id": eid}
+            new_is_on = True
+        elif action == "pc_standby":
+            btn_eid = entities.get("standby_button")
+            svc_ref = entities.get("standby_service")
+            if btn_eid:
+                domain, service, payload = "button", "press", {"entity_id": btn_eid}
+            elif svc_ref and "." in svc_ref:
+                domain, service = svc_ref.split(".", 1)
+                payload = {}
+            else:
+                sw_eid = entities.get("switch") or device.ha_entity_id
+                if not sw_eid:
+                    raise ValueError("Standby-Befehl für PC fehlt.")
+                domain, service, payload = "switch", "turn_off", {"entity_id": sw_eid}
+            new_is_on = False
+        elif action == "pc_shutdown":
+            btn_eid = entities.get("shutdown_button")
+            svc_ref = entities.get("shutdown_service")
+            if btn_eid:
+                domain, service, payload = "button", "press", {"entity_id": btn_eid}
+            elif svc_ref and "." in svc_ref:
+                domain, service = svc_ref.split(".", 1)
+                payload = {}
+            else:
+                raise ValueError(
+                    "Herunterfahren ist in Home Assistant noch nicht eingerichtet "
+                    "(z. B. button.keller_pc_shutdown oder rest_command.keller_pc_shutdown)."
+                )
+            new_is_on = False
         else:
             raise ValueError(f"Unbekannte HA-Steuerungsaktion: '{req.action}'")
 

@@ -693,6 +693,34 @@ class HomeAssistantClient:
         val = res[1].strip()
         return val if val and val.lower() not in ("none", "unknown", "unavailable") else None
 
+    async def fetch_services(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        timeout: float = 5.0,
+    ) -> dict[str, set[str]]:
+        """Fetch available Home Assistant service names grouped by domain via GET /services."""
+        if not self.enabled:
+            return {}
+        res = await self._request(session, "GET", "/services", timeout=timeout)
+        if not res or res[0] != 200:
+            return {}
+        try:
+            items = json.loads(res[1])
+            if not isinstance(items, list):
+                return {}
+            out: dict[str, set[str]] = {}
+            for entry in items:
+                if not isinstance(entry, dict):
+                    continue
+                dom = str(entry.get("domain") or "").strip()
+                svcs = entry.get("services")
+                if dom and isinstance(svcs, dict):
+                    out[dom] = {str(k) for k in svcs.keys()}
+            return out
+        except json.JSONDecodeError:
+            return {}
+
     async def call_service(
         self,
         session: aiohttp.ClientSession,

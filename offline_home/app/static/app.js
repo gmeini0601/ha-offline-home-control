@@ -226,6 +226,7 @@
     ha_wallbox: "Fronius Wattpilot Wallbox",
     ha_climate: "Heizung / Thermostat",
     ha_powerstation: "Powerstation (Bluetti)",
+    ha_pc: "Computer (Wake-on-LAN)",
   };
 
   function isSwitchable(device) {
@@ -257,7 +258,8 @@
       device.type === "fronius" ||
       device.type === "ha_wallbox" ||
       device.type === "ha_climate" ||
-      device.type === "ha_powerstation"
+      device.type === "ha_powerstation" ||
+      device.type === "ha_pc"
     );
   }
 
@@ -267,6 +269,7 @@
       device.type === "ha_wallbox" ||
       device.type === "ha_climate" ||
       device.type === "ha_powerstation" ||
+      device.type === "ha_pc" ||
       hasCapability(device, "printer_ink") ||
       hasCapability(device, "router_guest_wifi")
     );
@@ -379,6 +382,14 @@
         <rect x="2" y="7" width="18" height="11" rx="2"/>
         <path d="M22 11v3"/>
         <path d="M11.5 9.5 9 13h2.5l-1 3 3-4H11l.5-2.5Z" fill="currentColor" stroke="none"/>
+      </svg>`;
+    }
+
+    if (device.type === "ha_pc") {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="18" height="12" rx="2"/>
+        <path d="M8 20h8"/>
+        <path d="M12 16v4"/>
       </svg>`;
     }
 
@@ -1335,7 +1346,10 @@
         const isOnline = device.online !== false;
         const extra = device.extra || {};
         const isOn =
-          (switchable || device.type === "ha_wallbox" || device.type === "ha_powerstation") &&
+          (switchable ||
+            device.type === "ha_wallbox" ||
+            device.type === "ha_powerstation" ||
+            device.type === "ha_pc") &&
           isOnline &&
           device.is_on === true;
         const isBusy = state.busyIds.has(device.id);
@@ -1349,6 +1363,7 @@
         else if (device.type === "ha_wallbox") tileClasses.push("type-wallbox");
         else if (device.type === "ha_climate") tileClasses.push("type-climate");
         else if (device.type === "ha_powerstation") tileClasses.push("type-powerstation");
+        else if (device.type === "ha_pc") tileClasses.push("type-pc");
         else if (!switchable) tileClasses.push("type-web");
         if (!isOnline) tileClasses.push("is-offline");
         if (isBusy) tileClasses.push("is-busy");
@@ -1395,6 +1410,8 @@
         } else if (device.type === "ha_powerstation") {
           const soc = typeof extra.soc_pct === "number" ? `${extra.soc_pct} %` : "—";
           stateLabel = `🔋 ${soc}${extra.ac_on ? " · AC" : ""}${extra.dc_on ? " · DC" : ""}`;
+        } else if (device.type === "ha_pc") {
+          stateLabel = !isOnline ? "Offline" : isOn ? "Online · An" : "Standby / Aus";
         } else if (hasCapability(device, "printer_ink")) {
           stateLabel = extra.printer_status ? String(extra.printer_status).replace("Druckerstatus ", "") : "Drucker";
           const inks = [
@@ -1469,9 +1486,13 @@
         const safetyBadge =
           camera && isOnline
             ? `<span class="camera-live-badge"><span class="camera-live-dot" aria-hidden="true"></span>LIVE</span>`
-            : (switchable && safetyMode === "readonly") || psBothReadonly
+            : (switchable && safetyMode === "readonly") ||
+                psBothReadonly ||
+                (device.type === "ha_pc" && safetyMode === "readonly")
               ? `<span class="safety-pill readonly" title="Nur Messen (Schaltschutz)">🔒 Messen</span>`
-              : (switchable && safetyMode === "confirm") || psAnyProtected
+              : (switchable && safetyMode === "confirm") ||
+                  psAnyProtected ||
+                  (device.type === "ha_pc" && safetyMode === "confirm")
                 ? `<span class="safety-pill confirm" title="Schaltschutz aktiv">🛡️</span>`
                 : "";
 
@@ -2663,8 +2684,9 @@
     }
     elEditVisible.checked = Boolean(device.visible);
     const isPowerstation = device.type === "ha_powerstation";
+    const supportsGenericSafety = isSwitchable(device) || device.type === "ha_pc";
     if (elEditSafetyGroup) {
-      elEditSafetyGroup.classList.toggle("hidden", isPowerstation || !isSwitchable(device));
+      elEditSafetyGroup.classList.toggle("hidden", isPowerstation || !supportsGenericSafety);
     }
     if (elEditPowerstationSafetyGroup) {
       elEditPowerstationSafetyGroup.classList.toggle("hidden", !isPowerstation);
@@ -4429,6 +4451,52 @@
       `);
     }
 
+    // 5B) Wake-on-LAN Computer / Keller PC Sheet
+    if (device.type === "ha_pc") {
+      const pcOn = device.is_on === true;
+      const hasStandby = Boolean(extra.has_standby ?? hasCapability(device, "pc_standby"));
+      const hasShutdown = Boolean(extra.has_shutdown ?? hasCapability(device, "pc_shutdown"));
+      const pcSafety = device.safety_mode || "normal";
+      const pcLocked = pcSafety === "readonly";
+      const editSafetyBtnHtml = !state.familyMode
+        ? `<button type="button" class="detail-edit-safety-link" data-open-edit-safety="1" title="Schaltschutz einstellen">⚙️ Schaltschutz</button>`
+        : "";
+      sections.push(`
+        <div class="detail-kpi-grid">
+          <div class="detail-kpi">
+            <span class="detail-kpi-label">Status</span>
+            <span class="detail-kpi-val">${pcOn ? "🟢 Online · An" : "🌙 Standby / Aus"}</span>
+          </div>
+          <div class="detail-kpi">
+            <span class="detail-kpi-label">Steuerung</span>
+            <span class="detail-kpi-val">Wake-on-LAN</span>
+          </div>
+        </div>
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">PC-Steuerung</span>
+            ${editSafetyBtnHtml}
+          </div>
+          <div class="detail-pill-row">
+            <button type="button" class="detail-pill success ${pcLocked ? "is-locked" : ""}" data-ctrl-action="pc_wake">⚡ Aufwecken (WoL)</button>
+            ${
+              hasStandby
+                ? `<button type="button" class="detail-pill ${pcLocked ? "is-locked" : ""}" data-ctrl-action="pc_standby">🌙 Standby</button>`
+                : ""
+            }
+          </div>
+          <div class="detail-pill-row" style="margin-top:8px">
+            <button type="button" class="detail-pill danger ${pcLocked || !hasShutdown ? "is-locked" : ""}" data-ctrl-action="pc_shutdown" ${!hasShutdown ? 'data-pc-shutdown-missing="1"' : ""}>⏻ Herunterfahren</button>
+          </div>
+          ${
+            !hasShutdown
+              ? `<p class="detail-pc-hint">Hinweis: Für „Herunterfahren“ in Home Assistant einfach <code>rest_command.keller_pc_shutdown</code> oder <code>button.keller_pc_shutdown</code> anlegen – der Button wird dann automatisch aktiv.</p>`
+              : ""
+          }
+        </div>
+      `);
+    }
+
     // 6) Epson Printer Ink Sheet
     if (hasCapability(device, "printer_ink")) {
       const inks = [
@@ -4572,6 +4640,54 @@
         toastMsg = "Ladevorgang gestoppt";
       } else if (action === "wallbox_force") {
         toastMsg = "Sofortladen aktiviert";
+      } else if (action === "pc_wake") {
+        toastMsg = "Wake-on-LAN Paket gesendet";
+      } else if (action === "pc_standby") {
+        toastMsg = "PC wird in Standby geschaltet";
+      } else if (action === "pc_shutdown") {
+        toastMsg = "PC wird heruntergefahren";
+      }
+
+      // Enforce Schaltschutz & Shutdown confirmation for ha_pc
+      if (action === "pc_wake" || action === "pc_standby" || action === "pc_shutdown") {
+        const targetId = activeDetailDeviceId;
+        const dev = state.devices.find((d) => d.id === targetId);
+        if (dev) {
+          if (action === "pc_shutdown" && btn.dataset.pcShutdownMissing === "1") {
+            showToast(
+              "Herunterfahren ist in HA noch nicht eingerichtet (rest_command.keller_pc_shutdown).",
+              "info"
+            );
+            return;
+          }
+          const pcSafety = dev.safety_mode || "normal";
+          if (pcSafety === "readonly") {
+            showToast(`${dev.name}: Schaltschutz aktiv (Nur Messen)`, "info");
+            return;
+          }
+          if (action === "pc_shutdown" || pcSafety === "confirm") {
+            const actionText =
+              action === "pc_shutdown"
+                ? "wirklich komplett herunterfahren"
+                : action === "pc_standby"
+                  ? "wirklich in den Standby schalten"
+                  : "wirklich per Wake-on-LAN aufwecken";
+            const okText =
+              action === "pc_shutdown"
+                ? "Ja, herunterfahren"
+                : action === "pc_standby"
+                  ? "Ja, Standby"
+                  : "Ja, aufwecken";
+            openConfirmModal({
+              title: "Sicherheitsabfrage",
+              subtitle: `${dev.name} · ${dev.room || "Computer"}`,
+              message: `Möchtest du „${dev.name}“ ${actionText}?`,
+              okLabel: okText,
+              onConfirm: () => sendDeviceControl(targetId, payload, { toastMsg }),
+            });
+            return;
+          }
+        }
       }
 
       // Enforce per-output Schaltschutz (Normal / Bestätigen / Nur Messen) for Bluetti AC & DC

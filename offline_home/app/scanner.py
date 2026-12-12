@@ -575,8 +575,13 @@ async def scan_network(
         discovered.extend(ha_cameras)
 
     ha_states_list = list(ha_index.states_by_entity.values())
+    ha_services: dict[str, set[str]] = {}
+    if ha_client and ha_client.enabled and ha_states_list:
+        ha_services = await ha_client.fetch_services(session, timeout=4.0)
     rich_ha_devices = (
-        build_rich_ha_devices_from_states(ha_states_list, area_by_entity=ha_areas)
+        build_rich_ha_devices_from_states(
+            ha_states_list, area_by_entity=ha_areas, services_by_domain=ha_services
+        )
         if ha_states_list
         else []
     )

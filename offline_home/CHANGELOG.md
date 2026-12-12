@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.0
+
+- **Keller PC Kachel (Raum „Partykeller“) mit Wake-on-LAN, Standby & Herunterfahren (`ha_pc`):**
+  - Erkennt automatisch Wake-on-LAN-Rechner wie `switch.keller_pc` samt `button.keller_pc_standby` sowie optional `button.keller_pc_shutdown` / `rest_command.keller_pc_shutdown` / `shell_command.keller_pc_shutdown` und legt automatisch die Kachel **„Keller PC“** im Raum **„Partykeller“** an.
+  - **Steuerungs-Dialog:** Live-Status (*Online / An* vs. *Standby / Aus*), **⚡ Aufwecken (WoL)** (über Home Assistant + lokales UDP-Magic-Packet), **🌙 Standby** und **⏻ Herunterfahren** (mit Sicherheitsabfrage).
+  - **Schaltschutz & KI-Sprachsteuerung:** Unterstützt `Normal` / `Bestätigen` / `Nur Messen` sowie Sprachbefehle wie *„Keller PC aufwecken“*, *„Keller PC in Standby“* und *„Keller PC herunterfahren“*.
+
 ## 1.8.10
 
 - **Shelly RGBW2 Lichteffekte bereinigt (kein HTTP-400 bei „Atem“):**

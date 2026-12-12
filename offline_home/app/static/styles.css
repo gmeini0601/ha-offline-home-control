@@ -3797,6 +3797,65 @@ html[data-theme="light"] .detail-safety-tag.confirm {
   padding: 2px 4px;
 }
 
+/* ============================================================================
+   Wake-on-LAN Computer / Keller PC Tile & Sheet (v1.9.0)
+   ============================================================================ */
+
+.device-tile.type-pc {
+  background: linear-gradient(145deg, #1b2232 0%, #151b28 100%);
+  border-color: rgba(129, 140, 248, 0.25);
+}
+
+.device-tile.type-pc .tile-icon {
+  background: rgba(129, 140, 248, 0.14);
+  color: #a5b4fc;
+}
+
+.device-tile.type-pc.is-on {
+  background: linear-gradient(145deg, #1e2d45 0%, #172338 100%);
+  border-color: rgba(56, 189, 248, 0.42);
+}
+
+.device-tile.type-pc.is-on .tile-icon {
+  background: rgba(56, 189, 248, 0.2);
+  color: #38bdf8;
+}
+
+.device-tile.type-pc.is-on .tile-state {
+  color: #7dd3fc;
+}
+
+html[data-theme="light"] .device-tile.type-pc {
+  background: linear-gradient(145deg, #f8fafc 0%, #eef2ff 100%);
+  border-color: rgba(99, 102, 241, 0.22);
+}
+
+html[data-theme="light"] .device-tile.type-pc .tile-icon {
+  background: rgba(99, 102, 241, 0.12);
+  color: #4f46e5;
+}
+
+html[data-theme="light"] .device-tile.type-pc.is-on {
+  background: linear-gradient(145deg, #e0f2fe 0%, #dbeafe 100%);
+  border-color: rgba(2, 132, 199, 0.36);
+}
+
+html[data-theme="light"] .device-tile.type-pc.is-on .tile-icon {
+  background: rgba(2, 132, 199, 0.16);
+  color: #0369a1;
+}
+
+html[data-theme="light"] .device-tile.type-pc.is-on .tile-state {
+  color: #0369a1;
+}
+
+.detail-pc-hint {
+  margin: 4px 0 0;
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
 
 html[data-theme="light"] .device-tile.drag-ghost {
   border-color: #2563eb !important;

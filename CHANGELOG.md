@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.0
+
+- **Keller PC Kachel im Raum Partykeller (WoL, Standby & Herunterfahren):** Automatische Erkennung von `switch.keller_pc` + `button.keller_pc_standby` (sowie automatische Aktivierung von **Herunterfahren** sobald `button.keller_pc_shutdown` oder `rest_command.keller_pc_shutdown` in HA vorhanden ist), inkl. Schaltschutz & KI-Sprachsteuerung.
+
 ## 1.8.10
 
 - **Shelly RGBW2 Lichteffekte-Fix:** Blendet den vom Shelly RGBW2 nicht unterstützten Effekt *„Atem“* (Effekt-ID 4, HTTP 400) aus und zeigt die 4 unterstützten RGBW2-Effekte (*Aus*, *Meteor*, *Übergang*, *Blitz*) sauber auf einer Zeile an.
