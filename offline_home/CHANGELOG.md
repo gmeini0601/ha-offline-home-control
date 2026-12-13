@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.3
+
+- **Shelly BLU Door/Window Lichtstärke-Erkennung (`shelly_blu.py`):** Erkennt neben `Beleuchtungsstärke` jetzt auch die deutsche BTHome-Variante `Lichtstärke` (`*_lichtstarke`) neuerer Shelly-BLU-Sensoren – dadurch wird beim *Fenster WC EG* sowohl der saubere Name (ohne Suffix `Lichtstärke`) als auch der Live-Lux-Wert (`0 lx` usw.) angezeigt.
+
 ## 1.11.2
 
 - **💻 Eigenständige Windows-Desktop-App (`OfflineHome.exe`, 64-Bit portabel):**

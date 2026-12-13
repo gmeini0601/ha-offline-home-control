@@ -306,6 +306,10 @@ def extract_ha_blu_sensors(
         " bewegung",
         " beleuchtungsstärke",
         " beleuchtungsstarke",
+        " lichtstärke",
+        " lichtstarke",
+        " helligkeit",
+        " illuminance",
         " drehung",
         " signalstärke",
     )
@@ -369,7 +373,13 @@ def extract_ha_blu_sensors(
             rec["window_open"] = val_str == "on"
         elif "bewegung" in metric or "motion" in metric or attrs.get("device_class") == "motion":
             rec["motion"] = val_str == "on"
-        elif "beleucht" in metric or "illuminance" in metric or attrs.get("device_class") == "illuminance":
+        elif (
+            "beleucht" in metric
+            or "lichtst" in metric
+            or "helligkeit" in metric
+            or "illuminance" in metric
+            or attrs.get("device_class") == "illuminance"
+        ):
             try:
                 rec["lux"] = int(round(float(val_str)))
             except ValueError:

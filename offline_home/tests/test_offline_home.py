@@ -4976,6 +4976,10 @@ async def test_blu_gateway_offline_trv_rpc_and_shelly_firmware_center(
             "state": "43",
             "attributes": {"friendly_name": "Tür Fenster Sensor Toilette Batterie", "device_class": "battery"},
         },
+        "sensor.bthome_sensor_019d_lichtstarke": {
+            "state": "0",
+            "attributes": {"friendly_name": "Tür Fenster Sensor Toilette Lichtstärke"},
+        },
     }
     blu_sensors = extract_ha_blu_sensors(ha_states)
     assert len(blu_sensors) == 2
@@ -4983,7 +4987,9 @@ async def test_blu_gateway_offline_trv_rpc_and_shelly_firmware_center(
     assert blu_sensors[0]["low_battery"] is True
     assert blu_sensors[0]["battery_pct"] == 6
     assert blu_sensors[0]["temp_c"] == 20.4
+    assert blu_sensors[1]["name"] == "Tür Fenster Sensor Toilette"
     assert blu_sensors[1]["window_open"] is True
+    assert blu_sensors[1]["lux"] == 0
 
     # 2) Mock local Shelly BLU Gateway Gen3 + Gen2 + Gen1 HTTP servers
     rpc_log: list[tuple[str, Any]] = []
