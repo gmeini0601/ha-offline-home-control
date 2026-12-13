@@ -201,74 +201,95 @@
           </div>
         </nav>
 
-        <div class="drawer-settings">
-          <div class="drawer-setting-block">
-            <span class="drawer-setting-label">Design</span>
-            <div class="segmented-control" id="theme-segmented" role="group" aria-label="Hell- oder Dunkel-Modus">
-              <button type="button" class="seg-btn" data-theme-choice="dark" aria-pressed="true">
-                <span aria-hidden="true">🌙</span> Dunkel
-              </button>
-              <button type="button" class="seg-btn" data-theme-choice="light" aria-pressed="false">
-                <span aria-hidden="true">☀️</span> Hell
-              </button>
-            </div>
-          </div>
-
-          <div class="drawer-setting-block">
-            <span class="drawer-setting-label">Schriftgröße</span>
-            <div class="segmented-control segmented-3" id="font-size-segmented" role="group" aria-label="Schriftgröße">
-              <button type="button" class="seg-btn seg-font-small" data-font-choice="small" aria-pressed="false">
-                Klein
-              </button>
-              <button type="button" class="seg-btn seg-font-medium" data-font-choice="medium" aria-pressed="true">
-                Mittel
-              </button>
-              <button type="button" class="seg-btn seg-font-large" data-font-choice="large" aria-pressed="false">
-                Groß
-              </button>
-            </div>
-          </div>
-
-          <div class="drawer-app-actions">
-            <button
-              type="button"
-              id="shelly-fw-open-btn"
-              class="drawer-app-btn"
-              title="Firmware-Stand aller Shellys prüfen und gestaffelt aktualisieren"
-            >
-              <span aria-hidden="true">🔄</span>
-              <span>Shelly-Updates</span>
-              <span class="drawer-fw-badge hidden" id="shelly-fw-badge">0</span>
-            </button>
-            <a
-              id="android-apk-download-btn"
-              class="drawer-app-btn"
-              href="./download/OfflineHome.apk"
-              download="OfflineHome.apk"
-              title="Echte Vollbild-Android-App ohne Chrome-Leiste & ohne Chrome-Symbol herunterladen"
-            >
-              <span aria-hidden="true">📱</span>
-              <span>Android-App (APK) installieren</span>
-            </a>
-            <a
-              id="windows-exe-download-btn"
-              class="drawer-app-btn"
-              href="./download/OfflineHome.exe"
-              download="OfflineHome.exe"
-              title="Eigenständige Windows-Desktop-App (64-Bit .exe, portabel ohne Installation) herunterladen"
-            >
-              <span aria-hidden="true">💻</span>
-              <span>Windows-App (.exe) herunterladen</span>
-            </a>
-            <button
-              type="button"
-              id="native-server-btn"
-              class="drawer-app-btn secondary admin-only hidden"
-              title="Lokale Server-Adresse der App ändern (nur im Bearbeitungsmodus)"
-            >
+        <div class="drawer-settings" id="drawer-settings">
+          <button
+            type="button"
+            class="drawer-settings-toggle"
+            id="drawer-settings-toggle"
+            aria-expanded="false"
+            aria-controls="drawer-settings-body"
+          >
+            <span class="drawer-settings-toggle-left">
               <span aria-hidden="true">⚙️</span>
-              <span>Server-Adresse ändern</span>
-            </button>
+              <span>App-Einstellungen</span>
+            </span>
+            <span class="drawer-settings-toggle-right">
+              <span class="drawer-fw-badge hidden" id="drawer-settings-fw-badge" title="Shelly-Updates verfügbar">0</span>
+              <svg class="drawer-settings-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"/>
+              </svg>
+            </span>
+          </button>
+
+          <div class="drawer-settings-body hidden" id="drawer-settings-body">
+            <div class="drawer-setting-block">
+              <span class="drawer-setting-label">Design</span>
+              <div class="segmented-control" id="theme-segmented" role="group" aria-label="Hell- oder Dunkel-Modus">
+                <button type="button" class="seg-btn" data-theme-choice="dark" aria-pressed="true">
+                  <span aria-hidden="true">🌙</span> Dunkel
+                </button>
+                <button type="button" class="seg-btn" data-theme-choice="light" aria-pressed="false">
+                  <span aria-hidden="true">☀️</span> Hell
+                </button>
+              </div>
+            </div>
+
+            <div class="drawer-setting-block">
+              <span class="drawer-setting-label">Schriftgröße</span>
+              <div class="segmented-control segmented-3" id="font-size-segmented" role="group" aria-label="Schriftgröße">
+                <button type="button" class="seg-btn seg-font-small" data-font-choice="small" aria-pressed="false">
+                  Klein
+                </button>
+                <button type="button" class="seg-btn seg-font-medium" data-font-choice="medium" aria-pressed="true">
+                  Mittel
+                </button>
+                <button type="button" class="seg-btn seg-font-large" data-font-choice="large" aria-pressed="false">
+                  Groß
+                </button>
+              </div>
+            </div>
+
+            <div class="drawer-app-actions">
+              <button
+                type="button"
+                id="shelly-fw-open-btn"
+                class="drawer-app-btn"
+                title="Firmware-Stand aller Shellys prüfen und gestaffelt aktualisieren"
+              >
+                <span aria-hidden="true">🔄</span>
+                <span>Shelly-Updates</span>
+                <span class="drawer-fw-badge hidden" id="shelly-fw-badge">0</span>
+              </button>
+              <a
+                id="android-apk-download-btn"
+                class="drawer-app-btn"
+                href="./download/OfflineHome.apk"
+                download="OfflineHome.apk"
+                title="Echte Vollbild-Android-App ohne Chrome-Leiste & ohne Chrome-Symbol herunterladen"
+              >
+                <span aria-hidden="true">📱</span>
+                <span>Android-App (APK) installieren</span>
+              </a>
+              <a
+                id="windows-exe-download-btn"
+                class="drawer-app-btn"
+                href="./download/OfflineHome.exe"
+                download="OfflineHome.exe"
+                title="Eigenständige Windows-Desktop-App (64-Bit .exe, portabel ohne Installation) herunterladen"
+              >
+                <span aria-hidden="true">💻</span>
+                <span>Windows-App (.exe) herunterladen</span>
+              </a>
+              <button
+                type="button"
+                id="native-server-btn"
+                class="drawer-app-btn secondary admin-only hidden"
+                title="Lokale Server-Adresse der App ändern (nur im Bearbeitungsmodus)"
+              >
+                <span aria-hidden="true">⚙️</span>
+                <span>Server-Adresse ändern</span>
+              </button>
+            </div>
           </div>
         </div>
       </aside>

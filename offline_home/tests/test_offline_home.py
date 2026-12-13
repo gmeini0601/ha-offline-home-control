@@ -5426,6 +5426,9 @@ def test_device_category_override_and_search_ui(tmp_path: Path) -> None:
             'id="category-chip-bar"',
             'id="group-by-cat-btn"',
             'id="edit-category"',
+            'id="drawer-settings-toggle"',
+            'id="drawer-settings-body"',
+            'id="drawer-settings-fw-badge"',
         ):
             assert marker in index_resp.text
 

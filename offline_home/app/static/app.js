@@ -88,6 +88,10 @@
   const elDrawerCategories = document.getElementById("drawer-categories");
   const elDrawerRoomsSection = document.getElementById("drawer-rooms-section");
   const elDrawerRooms = document.getElementById("drawer-rooms");
+  const elDrawerSettings = document.getElementById("drawer-settings");
+  const elDrawerSettingsToggle = document.getElementById("drawer-settings-toggle");
+  const elDrawerSettingsBody = document.getElementById("drawer-settings-body");
+  const elDrawerSettingsFwBadge = document.getElementById("drawer-settings-fw-badge");
   const elThemeSegmented = document.getElementById("theme-segmented");
   const elFontSizeSegmented = document.getElementById("font-size-segmented");
   const elAndroidApkDownloadBtn = document.getElementById("android-apk-download-btn");
@@ -1142,11 +1146,20 @@
     document.body.style.overflow = "hidden";
   }
 
+  function setDrawerSettingsOpen(open) {
+    if (!elDrawerSettings || !elDrawerSettingsBody || !elDrawerSettingsToggle) return;
+    const isOpen = Boolean(open);
+    elDrawerSettings.classList.toggle("open", isOpen);
+    elDrawerSettingsBody.classList.toggle("hidden", !isOpen);
+    elDrawerSettingsToggle.setAttribute("aria-expanded", String(isOpen));
+  }
+
   function closeNavDrawer() {
     if (!elNavDrawerBackdrop) return;
     elNavDrawerBackdrop.classList.add("hidden");
     elNavDrawerBackdrop.setAttribute("aria-hidden", "true");
     if (elMenuBtn) elMenuBtn.setAttribute("aria-expanded", "false");
+    setDrawerSettingsOpen(false);
     document.body.style.overflow = "";
   }
 
@@ -4429,6 +4442,13 @@
         renderDevices();
       }
       closeNavDrawer();
+      hapticTap();
+    });
+  }
+  if (elDrawerSettingsToggle) {
+    elDrawerSettingsToggle.addEventListener("click", () => {
+      const nextOpen = elDrawerSettingsBody ? elDrawerSettingsBody.classList.contains("hidden") : false;
+      setDrawerSettingsOpen(nextOpen);
       hapticTap();
     });
   }
@@ -8866,8 +8886,15 @@
     if (count > 0) {
       elShellyFwBadge.textContent = String(count);
       elShellyFwBadge.classList.remove("hidden");
+      if (elDrawerSettingsFwBadge) {
+        elDrawerSettingsFwBadge.textContent = String(count);
+        elDrawerSettingsFwBadge.classList.remove("hidden");
+      }
     } else {
       elShellyFwBadge.classList.add("hidden");
+      if (elDrawerSettingsFwBadge) {
+        elDrawerSettingsFwBadge.classList.add("hidden");
+      }
     }
   }
 

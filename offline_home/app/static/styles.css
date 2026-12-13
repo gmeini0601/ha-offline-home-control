@@ -2556,12 +2556,77 @@ body.family-locked #family-mode-btn {
 /* Drawer Bottom Display & Accessibility Settings */
 .drawer-settings {
   flex-shrink: 0;
-  padding: 14px 16px 16px;
+  padding: 8px 12px 10px;
   border-top: 1px solid var(--border-subtle);
-  background: rgba(0, 0, 0, 0.14);
+  background: rgba(0, 0, 0, 0.16);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 0;
+}
+
+.drawer-settings.open {
+  padding: 10px 12px 14px;
+  gap: 10px;
+}
+
+.drawer-settings-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.drawer-settings-toggle:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--border-subtle);
+}
+
+.drawer-settings.open .drawer-settings-toggle {
+  background: rgba(138, 180, 248, 0.14);
+  border-color: rgba(138, 180, 248, 0.3);
+  color: var(--accent-blue);
+}
+
+.drawer-settings-toggle-left,
+.drawer-settings-toggle-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.drawer-settings-chevron {
+  width: 18px;
+  height: 18px;
+  color: var(--text-muted);
+  transition: transform 0.2s ease, color 0.15s ease;
+}
+
+.drawer-settings.open .drawer-settings-chevron {
+  transform: rotate(180deg);
+  color: var(--accent-blue);
+}
+
+.drawer-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 4px 4px 0;
+  max-height: 56vh;
+  overflow-y: auto;
+}
+
+.drawer-settings-body.hidden {
+  display: none;
 }
 
 .drawer-setting-block {
@@ -2726,6 +2791,21 @@ html[data-theme="light"] .modal-backdrop {
 
 html[data-theme="light"] .drawer-settings {
   background: #f8fafc;
+}
+
+html[data-theme="light"] .drawer-settings-toggle {
+  background: rgba(15, 23, 42, 0.04);
+  color: #0f172a;
+}
+
+html[data-theme="light"] .drawer-settings-toggle:hover {
+  background: rgba(15, 23, 42, 0.08);
+}
+
+html[data-theme="light"] .drawer-settings.open .drawer-settings-toggle {
+  background: #dbeafe;
+  border-color: rgba(29, 78, 216, 0.28);
+  color: #1d4ed8;
 }
 
 html[data-theme="light"] .drawer-count {

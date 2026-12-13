@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.16.0
+
+- **⚙️ Aufgeräumtes Hamburger-Menü mit Untermenü „App-Einstellungen“ (`index.html`, `styles.css`, `app.js`):**
+  - **Design** (*Dunkel / Hell*), **Schriftgröße** (*Klein / Mittel / Groß*), **Shelly-Updates**, **Android-/Windows-App** und **Server-Adresse ändern** sind ab sofort in einem kompakten, ausklappbaren Untermenü **„⚙️ App-Einstellungen“** am unteren Rand gebündelt (standardmäßig eingeklappt → deutlich mehr Platz für *Ansichten*, *Kategorien* & *Räume*!).
+  - Verfügbare Shelly-Firmware-Updates werden als Badge auch direkt auf der eingeklappten **App-Einstellungen**-Zeile angezeigt; beim Schließen des Menüs klappt das Untermenü automatisch wieder ordentlich ein.
+
 ## 1.15.1
 
 - **🟢 Grüner `● AN`-Schalter für Push-Benachrichtigung (`app.js`, `byd-speicher-steuerung-card.js`):** Der aktive Schalter **„🔔 Push-Benachrichtigung“** leuchtet jetzt im selben Smaragdgrün (`● AN`) wie die *Dynamische Notstromreserve* (in Offline Home Control & Keller Zentrale).
