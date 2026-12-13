@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.10.3
+
+- **Multi-Wechselrichter-Fix (`sensor.fronius_gen24_byd_steuerung`):** Wählt bei mehreren Fronius-Wechselrichtern (z. B. GEN24 + Symo) gezielt den Hybrid-Wechselrichter mit BYD-Speicher aus, sodass Min-/Max-SoC und PV-Reserve-Automatik in der Keller Zentrale zuverlässig die Live-Werte des GEN24 anzeigen.
+
 ## 1.10.2
 
 - **🔋 BYD Speicher-Steuerung & PV-Reserve-Automatik direkt in Home Assistant (Keller Zentrale):**

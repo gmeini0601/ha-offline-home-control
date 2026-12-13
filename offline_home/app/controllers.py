@@ -1520,10 +1520,13 @@ class DeviceControllerManager:
                                 auto_exc,
                             )
 
-                # Publish live GEN24 SoC limits & PV-Reserve automation state to Home Assistant
+            # Publish live GEN24 SoC limits & PV-Reserve automation state (only primary battery GEN24!)
+            refreshed_devices = await self.store.list_devices()
+            primary_gen24 = self._select_primary_battery_fronius(refreshed_devices)
+            if primary_gen24 is not None:
                 gen24_sensor_missing = "sensor.fronius_gen24_byd_steuerung" not in states
                 await self.publish_fronius_ha_sensor(
-                    fdev,
+                    primary_gen24,
                     session=session,
                     force=gen24_sensor_missing,
                 )
@@ -3122,6 +3125,26 @@ class DeviceControllerManager:
             if owns:
                 await sess.close()
 
+    @staticmethod
+    def _select_primary_battery_fronius(devices: list[Device]) -> Device | None:
+        """Pick the single hybrid GEN24 inverter with the BYD battery (avoiding non-battery Symo inverters)."""
+        candidates = [d for d in devices if d.type == "fronius"]
+        if not candidates:
+            return None
+
+        def _score(d: Device) -> tuple[int, int, int, int]:
+            ex = d.extra if isinstance(d.extra, dict) else {}
+            sl = ex.get("soc_limits") if isinstance(ex.get("soc_limits"), dict) else {}
+            has_live_limits = 1 if sl.get("mode") in ("manual", "auto") else 0
+            has_batt_soc = 1 if ex.get("battery_soc") is not None else 0
+            hay = f"{d.name or ''} {d.model or ''}".lower()
+            is_gen24 = 1 if "gen24" in hay else 0
+            has_byd = 1 if ex.get("byd") is not None else 0
+            return (has_live_limits, has_batt_soc, is_gen24, has_byd)
+
+        best = max(candidates, key=_score)
+        return best if any(_score(best)) else None
+
     async def handle_ha_control_event(self, event_data: dict[str, Any]) -> bool:
         """Process Home Assistant `offline_home_control` events fired by Lovelace custom cards."""
         if not isinstance(event_data, dict):
@@ -3140,19 +3163,7 @@ class DeviceControllerManager:
         if target_id:
             gen24 = next((d for d in devices if d.id == target_id and d.type == "fronius"), None)
         if gen24 is None:
-            gen24 = next(
-                (
-                    d
-                    for d in devices
-                    if d.type == "fronius"
-                    and (
-                        (d.extra or {}).get("soc_limits") is not None
-                        or (d.extra or {}).get("battery_soc") is not None
-                        or (d.extra or {}).get("byd") is not None
-                    )
-                ),
-                None,
-            )
+            gen24 = self._select_primary_battery_fronius(devices)
         if gen24 is None:
             logger.warning("HA Event offline_home_control (%s): Kein GEN24-Speicher gefunden.", action)
             return False

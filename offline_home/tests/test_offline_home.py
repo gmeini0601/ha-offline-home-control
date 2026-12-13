@@ -4873,7 +4873,15 @@ async def test_ha_byd_control_event_bridge_and_sensor(
                     "battery_soc": 42,
                     "soc_limits": {"configured": True, "mode": "manual", "soc_min": 40, "soc_max": 100},
                 },
-            )
+            ),
+            Device(
+                id="fronius-symo-string",
+                ip="192.168.178.11",
+                type="fronius",
+                name="SymoGemeinholzer",
+                room="Heizungskeller",
+                extra={"soc_limits": {"configured": True}},
+            ),
         ]
     )
 
