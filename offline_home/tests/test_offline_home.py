@@ -4842,6 +4842,79 @@ async def test_vitocal_vicare_history_archive_and_api(
         assert r_ctrl.json()["device"]["extra"]["vitocal_history"]["month_count"] >= 13
 
 
+@pytest.mark.asyncio
+async def test_ha_byd_control_event_bridge_and_sensor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token="test-token",
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+        fronius_web_user="technician",
+        fronius_web_password="secret",
+    )
+    app = create_app(settings)
+    rt = app.state.runtime
+    await rt.store.merge_scan_results(
+        [
+            Device(
+                id="fronius-gen24-bridge",
+                ip="192.168.178.10",
+                type="fronius",
+                name="Fronius GEN24",
+                room="Heizungskeller",
+                extra={
+                    "battery_soc": 42,
+                    "soc_limits": {"configured": True, "mode": "manual", "soc_min": 40, "soc_max": 100},
+                },
+            )
+        ]
+    )
+
+    published: list[tuple[str, Any, dict]] = []
+    writes: list[tuple[str, int | None, int | None]] = []
+
+    async def _fake_publish(session, entity_id, state, attributes, *, timeout=5.0):
+        published.append((entity_id, state, attributes))
+        return True
+
+    async def _fake_set_soc(session, ip, *, username, password, mode, soc_min, soc_max, timeout=6.0):
+        writes.append((mode, soc_min, soc_max))
+        return {"configured": True, "mode": mode, "soc_min": soc_min, "soc_max": soc_max}
+
+    monkeypatch.setattr(rt.ha_client, "publish_sensor_state", _fake_publish)
+    monkeypatch.setattr(rt.controllers._fronius_web, "set_battery_soc_config", _fake_set_soc)
+
+    # 1) Fire HA event to save GEN24 Min/Max SoC
+    ok1 = await rt.ha_events.handle_event(
+        "offline_home_control",
+        {"action": "fronius_soc_limits", "mode": "manual", "soc_min": 65, "soc_max": 100},
+    )
+    assert ok1 is True
+    assert writes == [("manual", 65, 100)]
+    assert any(eid == "sensor.fronius_gen24_byd_steuerung" and st == "65–100 %" for eid, st, _ in published)
+
+    # 2) Fire HA event to toggle PV-Reserve-Automatik and set winter reserve to 75 %
+    ok2 = await rt.ha_events.handle_event(
+        "offline_home_control",
+        {"action": "fronius_soc_auto_config", "on": True, "value": 75},
+    )
+    assert ok2 is True
+    assert rt.controllers.soc_auto.config.enabled is True
+    assert rt.controllers.soc_auto.config.winter_reserve_pct == 75
+    assert published[-1][0] == "sensor.fronius_gen24_byd_steuerung"
+    assert published[-1][2]["soc_auto"]["enabled"] is True
+    assert published[-1][2]["soc_auto"]["winter_reserve_pct"] == 75
+    assert published[-1][2]["last_feedback_ok"] is True
+
+
+
 
 
 

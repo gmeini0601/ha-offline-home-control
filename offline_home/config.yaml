@@ -1,5 +1,5 @@
 name: "Offline Home Control"
-version: "1.10.1"
+version: "1.10.2"
 slug: "offline_home"
 description: "Lokale Offline-Steuerung, Netzwerk-Scanner & Kamera-Event-Recorder (Shelly Gen1/2/3/4, Govee LAN, Fronius, Google Nest Kameras & lokale Web-UIs) im Google-Home-Kachel-Design."
 arch:
@@ -14,6 +14,7 @@ homeassistant_api: true
 map:
   - share:rw
   - media:rw
+  - homeassistant_config:rw
 ingress: true
 ingress_port: 8099
 panel_icon: mdi:home-lightning-bolt

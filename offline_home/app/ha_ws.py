@@ -198,6 +198,7 @@ class HAEventMonitor:
         ws_bridge: ClientWSManager,
         debounce_seconds: float = 4.0,
         recorder: Any = None,
+        controllers: Any = None,
     ) -> None:
         self.token = token
         self.api_base = api_base
@@ -205,6 +206,7 @@ class HAEventMonitor:
         self.ws_bridge = ws_bridge
         self.debounce_seconds = debounce_seconds
         self.recorder = recorder
+        self.controllers = controllers
         self.ha_fallback_opener: str | None = None
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
@@ -251,7 +253,14 @@ class HAEventMonitor:
     async def handle_event(
         self, event_type: str, event_data: dict[str, Any]
     ) -> bool:
-        """Process a single HA WebSocket event; triggers recorder and broadcasts doorbell_ring."""
+        """Process a single HA WebSocket event; triggers recorder, control bridge, and doorbell_ring."""
+        if event_type == "offline_home_control" and self.controllers is not None:
+            try:
+                return bool(await self.controllers.handle_ha_control_event(event_data))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("offline_home_control Event-Handler Fehler: %s", exc)
+                return False
+
         if self.recorder is not None:
             try:
                 await self.recorder.on_ha_event(event_type, event_data)
@@ -290,7 +299,7 @@ class HAEventMonitor:
                 assert self.token is not None
                 ws = await _connect_and_auth_ha_ws(self.api_base, self.token)
                 backoff = 2.0
-                logger.info("Home Assistant Event-Monitor verbunden (Klingel-Überwachung aktiv).")
+                logger.info("Home Assistant Event-Monitor verbunden (Klingel- & Steuerungs-Bridge aktiv).")
 
                 await ws.send(
                     json.dumps(
@@ -307,6 +316,15 @@ class HAEventMonitor:
                             "id": 2,
                             "type": "subscribe_events",
                             "event_type": "nest_event",
+                        }
+                    )
+                )
+                await ws.send(
+                    json.dumps(
+                        {
+                            "id": 3,
+                            "type": "subscribe_events",
+                            "event_type": "offline_home_control",
                         }
                     )
                 )

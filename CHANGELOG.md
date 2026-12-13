@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.10.2
+
+- **🔋 BYD Speicher-Steuerung & PV-Reserve-Automatik direkt in Home Assistant (Keller Zentrale):**
+  - Veröffentlicht den Live-Status des Fronius GEN24 Ladebereichs & der PV-Reserve-Automatik automatisch als `sensor.fronius_gen24_byd_steuerung` in Home Assistant (inkl. automatischer Wiederherstellung nach HA-Neustarts).
+  - Neue Home-Assistant-Event-Bridge (`offline_home_control`): Änderungen aus der Keller Zentrale (Min/Max SoC speichern, PV-Reserve-Automatik umschalten/ausführen) werden sicher über Home Assistant an das Add-on geleitet und bleiben 100 % synchron mit Offline Home Control.
+  - Installiert automatisch die neue Custom Lovelace Card `byd-speicher-steuerung-card.js` nach `/config/www` (*Speicher-Schnellaktionen*, *BYD Ladebereich GEN24* & *PV-Reserve-Automatik*).
+
 ## 1.10.1
 
 - **📊 Automatisches ViCare-Langzeitarchiv & Wintervergleich für Viessmann Vitocal:**

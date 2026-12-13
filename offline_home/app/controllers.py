@@ -1018,6 +1018,8 @@ class DeviceControllerManager:
         )
         self._vitocal_history_last_sync: float = 0.0
         self._vitocal_ha_published: bool = False
+        self._fronius_ha_last_sig: str = ""
+        self._fronius_ha_feedback: dict[str, Any] = {}
         self._gen2_conns: dict[str, _ShellyGen2Connection] = {}
         self._gen1_endpoints: dict[str, str] = {}
         self._gen1_last_status: dict[str, dict[str, Any]] = {}
@@ -1517,6 +1519,14 @@ class DeviceControllerManager:
                                 fdev.ip,
                                 auto_exc,
                             )
+
+                # Publish live GEN24 SoC limits & PV-Reserve automation state to Home Assistant
+                gen24_sensor_missing = "sensor.fronius_gen24_byd_steuerung" not in states
+                await self.publish_fronius_ha_sensor(
+                    fdev,
+                    session=session,
+                    force=gen24_sensor_missing,
+                )
 
             # ViCare monthly & yearly archive sync (every 6h, plus automatic HA sensor restore after HA restart)
             ha_sensor_present = "sensor.vitocal_vicare_archiv" in states
@@ -2727,6 +2737,17 @@ class DeviceControllerManager:
         await self.ws_bridge.broadcast(
             {"type": "device_update", "device": updated.model_dump(mode="json")}
         )
+        mode_lbl = (
+            f"Manuell ({new_limits.get('soc_min')}–{new_limits.get('soc_max')} %)"
+            if new_limits.get("mode") == "manual"
+            else "Automatisch"
+        )
+        await self.publish_fronius_ha_sensor(
+            updated,
+            feedback=f"GEN24 gespeichert: {mode_lbl}",
+            feedback_ok=True,
+            force=True,
+        )
         return updated
 
     async def _apply_soc_automation_to_device(
@@ -2815,6 +2836,13 @@ class DeviceControllerManager:
         await self.ws_bridge.broadcast(
             {"type": "device_update", "device": updated.model_dump(mode="json")}
         )
+        await self.publish_fronius_ha_sensor(
+            updated,
+            session=session,
+            feedback=f"PV-Reserve-Automatik: {cfg.last_action}",
+            feedback_ok=True,
+            force=True,
+        )
         return updated
 
     async def _control_fronius_soc_auto_config(
@@ -2843,6 +2871,20 @@ class DeviceControllerManager:
         assert updated is not None
         await self.ws_bridge.broadcast(
             {"type": "device_update", "device": updated.model_dump(mode="json")}
+        )
+        if req.on is not None:
+            fb = (
+                "PV-Reserve-Automatik aktiviert (06:00 & 17:00 Uhr)"
+                if cfg.enabled
+                else "PV-Reserve-Automatik deaktiviert"
+            )
+        else:
+            fb = f"Max. Winter-Notstromreserve: {cfg.winter_reserve_pct} %"
+        await self.publish_fronius_ha_sensor(
+            updated,
+            feedback=fb,
+            feedback_ok=True,
+            force=True,
         )
         return updated
 
@@ -3005,6 +3047,137 @@ class DeviceControllerManager:
         finally:
             if owns:
                 await sess.close()
+
+    async def publish_fronius_ha_sensor(
+        self,
+        device: Device,
+        *,
+        session: aiohttp.ClientSession | None = None,
+        feedback: str | None = None,
+        feedback_ok: bool | None = None,
+        force: bool = False,
+    ) -> bool:
+        """Publish GEN24 BYD SoC limits & PV-Reserve automation state as sensor.fronius_gen24_byd_steuerung."""
+        if not self.ha_client.enabled:
+            return False
+
+        extra = device.extra if isinstance(device.extra, dict) else {}
+        soc_limits = extra.get("soc_limits")
+        soc_auto = extra.get("soc_auto")
+        if not isinstance(soc_limits, dict):
+            soc_limits = {"configured": bool(self.fronius_web_password)}
+        if not isinstance(soc_auto, dict):
+            soc_auto = build_soc_auto_payload(self.soc_auto.config, self._last_ha_pv_data)
+
+        if feedback is not None:
+            self._fronius_ha_feedback = {
+                "message": str(feedback),
+                "ok": True if feedback_ok is None else bool(feedback_ok),
+                "ts": utc_now_iso(),
+            }
+
+        mode = str(soc_limits.get("mode") or "").lower()
+        soc_min = soc_limits.get("soc_min")
+        soc_max = soc_limits.get("soc_max")
+        if mode == "manual" and soc_min is not None and soc_max is not None:
+            state_str = f"{soc_min}–{soc_max} %"
+        elif mode == "auto":
+            state_str = "Auto"
+        else:
+            state_str = "Unbekannt"
+
+        attrs: dict[str, Any] = {
+            "friendly_name": "Fronius GEN24 BYD Steuerung",
+            "icon": "mdi:battery-charging-high",
+            "device_id": device.id,
+            "device_name": device.name,
+            "battery_soc": extra.get("battery_soc"),
+            "soc_limits": soc_limits,
+            "soc_auto": soc_auto,
+            "last_feedback": self._fronius_ha_feedback.get("message"),
+            "last_feedback_ok": self._fronius_ha_feedback.get("ok"),
+            "last_feedback_ts": self._fronius_ha_feedback.get("ts"),
+        }
+        sig = json.dumps({"s": state_str, "a": attrs}, sort_keys=True, ensure_ascii=False)
+        if not force and sig == self._fronius_ha_last_sig:
+            return True
+
+        sess = session or self._http_session
+        owns = False
+        if sess is None or sess.closed:
+            sess = aiohttp.ClientSession()
+            owns = True
+        try:
+            ok = await self.ha_client.publish_sensor_state(
+                sess,
+                "sensor.fronius_gen24_byd_steuerung",
+                state_str,
+                attrs,
+                timeout=5.0,
+            )
+            if ok:
+                self._fronius_ha_last_sig = sig
+            return ok
+        finally:
+            if owns:
+                await sess.close()
+
+    async def handle_ha_control_event(self, event_data: dict[str, Any]) -> bool:
+        """Process Home Assistant `offline_home_control` events fired by Lovelace custom cards."""
+        if not isinstance(event_data, dict):
+            return False
+        action = str(event_data.get("action") or "").strip().lower()
+        if action not in (
+            "fronius_soc_limits",
+            "fronius_soc_auto_config",
+            "fronius_soc_auto_run",
+        ):
+            return False
+
+        target_id = str(event_data.get("device_id") or "").strip()
+        devices = await self.store.list_devices()
+        gen24: Device | None = None
+        if target_id:
+            gen24 = next((d for d in devices if d.id == target_id and d.type == "fronius"), None)
+        if gen24 is None:
+            gen24 = next(
+                (
+                    d
+                    for d in devices
+                    if d.type == "fronius"
+                    and (
+                        (d.extra or {}).get("soc_limits") is not None
+                        or (d.extra or {}).get("battery_soc") is not None
+                        or (d.extra or {}).get("byd") is not None
+                    )
+                ),
+                None,
+            )
+        if gen24 is None:
+            logger.warning("HA Event offline_home_control (%s): Kein GEN24-Speicher gefunden.", action)
+            return False
+
+        try:
+            req = DeviceControlRequest(
+                action=action,
+                mode=event_data.get("mode"),
+                soc_min=event_data.get("soc_min"),
+                soc_max=event_data.get("soc_max"),
+                on=event_data.get("on"),
+                value=event_data.get("value"),
+            )
+            await self.control_device(gen24, req)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("HA Event offline_home_control (%s) fehlgeschlagen: %s", action, exc)
+            await self.publish_fronius_ha_sensor(
+                gen24,
+                feedback=f"Fehler: {exc}",
+                feedback_ok=False,
+                force=True,
+            )
+            return False
+
 
 
 

@@ -128,6 +128,7 @@ class AppRuntime:
             store=self.store,
             ws_bridge=self.ws_bridge,
             recorder=self.recorder,
+            controllers=self.controllers,
         )
         self.scan_lock = asyncio.Lock()
         self.scanning = False
@@ -135,6 +136,30 @@ class AppRuntime:
         self.resyncing = False
         self.cloud_lock = asyncio.Lock()
         self._startup_camera_task: asyncio.Task | None = None
+
+
+def _sync_bundled_lovelace_cards() -> None:
+    """Copy bundled custom Lovelace card JS files into HA's /homeassistant/www (or /config/www) if mounted."""
+    src_dir = STATIC_DIR / "lovelace"
+    if not src_dir.is_dir():
+        return
+    target_www: Path | None = None
+    for base in (Path("/homeassistant"), Path("/config")):
+        if base.is_dir():
+            target_www = base / "www"
+            break
+    if target_www is None:
+        return
+    try:
+        target_www.mkdir(parents=True, exist_ok=True)
+        for src in src_dir.glob("*.js"):
+            dst = target_www / src.name
+            raw = src.read_bytes()
+            if not dst.exists() or dst.read_bytes() != raw:
+                dst.write_bytes(raw)
+                logger.info("Lovelace-Karte aktualisiert: %s", dst)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Konnte Lovelace-Karten nicht nach %s kopieren: %s", target_www, exc)
 
 
 def create_app(settings: AppSettings | None = None) -> FastAPI:
@@ -175,6 +200,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        _sync_bundled_lovelace_cards()
         runtime.store.load_sync()
         await runtime.controllers.start()
         await runtime.recorder.start()
