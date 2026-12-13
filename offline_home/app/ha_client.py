@@ -250,6 +250,7 @@ class HomeAssistantClient:
         self._external_host_checked: bool = False
         self._cached_vitocal_avg_kwh: float | None = None
         self._vitocal_avg_ts: float = 0.0
+        self._cached_vicare_entry_id: str | None = None
 
     @property
     def enabled(self) -> bool:
@@ -905,6 +906,109 @@ class HomeAssistantClient:
             except Exception:  # noqa: BLE001
                 continue
         return self._cached_vitocal_avg_kwh
+
+    async def fetch_vicare_entry_id(self, *, timeout: float = 5.0) -> str | None:
+        """Discover and cache the Home Assistant config_entry_id for the ViCare integration."""
+        if not self.enabled:
+            return None
+        if self._cached_vicare_entry_id:
+            return self._cached_vicare_entry_id
+
+        import websockets
+
+        for ws_url in supervisor_ws_urls(self.api_base):
+            try:
+                async with websockets.connect(
+                    ws_url, open_timeout=timeout, close_timeout=2.0
+                ) as ws:
+                    first = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                    if first.get("type") != "auth_required":
+                        continue
+                    await ws.send(json.dumps({"type": "auth", "access_token": self.token}))
+                    auth_res = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                    if auth_res.get("type") != "auth_ok":
+                        continue
+                    await ws.send(
+                        json.dumps({"id": 1, "type": "config_entries/get", "domain": "vicare"})
+                    )
+                    reply = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                    if reply.get("success") is False:
+                        continue
+                    entries = reply.get("result") or []
+                    if isinstance(entries, list):
+                        for entry in entries:
+                            if not isinstance(entry, dict):
+                                continue
+                            if str(entry.get("domain") or "").lower() == "vicare":
+                                eid = str(entry.get("entry_id") or "").strip()
+                                if eid:
+                                    self._cached_vicare_entry_id = eid
+                                    return eid
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("ViCare config_entry Ermittlung über %s fehlgeschlagen: %s", ws_url, exc)
+                continue
+        return None
+
+    async def fetch_vicare_diagnostics(
+        self,
+        session: aiohttp.ClientSession,
+        entry_id: str | None = None,
+        *,
+        timeout: float = 8.0,
+    ) -> dict[str, Any] | None:
+        """Fetch ViCare config-entry diagnostics JSON from Home Assistant Core API."""
+        if not self.enabled:
+            return None
+        resolved_id = (entry_id or "").strip() or await self.fetch_vicare_entry_id(timeout=5.0)
+        if not resolved_id:
+            return None
+        res = await self._request(
+            session,
+            "GET",
+            f"/diagnostics/config_entry/{resolved_id}",
+            timeout=timeout,
+        )
+        if not res or res[0] != 200:
+            logger.debug(
+                "ViCare Diagnostics Abruf fehlgeschlagen (HTTP %s)",
+                res[0] if res else "keine Antwort",
+            )
+            return None
+        try:
+            data = json.loads(res[1])
+            return data if isinstance(data, dict) else None
+        except json.JSONDecodeError as exc:
+            logger.warning("Ungültiges JSON von ViCare Diagnostics: %s", exc)
+            return None
+
+    async def publish_sensor_state(
+        self,
+        session: aiohttp.ClientSession,
+        entity_id: str,
+        state: Any,
+        attributes: dict[str, Any],
+        *,
+        timeout: float = 5.0,
+    ) -> bool:
+        """Create or update a sensor state in Home Assistant via POST /states/{entity_id}."""
+        if not self.enabled or not entity_id:
+            return False
+        res = await self._request(
+            session,
+            "POST",
+            f"/states/{entity_id}",
+            json_body={"state": str(state), "attributes": attributes},
+            timeout=timeout,
+        )
+        if not res or res[0] not in (200, 201):
+            logger.debug(
+                "HA-State %s konnte nicht veröffentlicht werden (HTTP %s)",
+                entity_id,
+                res[0] if res else "keine Antwort",
+            )
+            return False
+        return True
+
 
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.10.1
+
+- **📊 Automatisches ViCare-Langzeitarchiv & Wintervergleich für Viessmann Vitocal:**
+  - Liest die bereits in Home Assistant zwischengespeicherten ViCare-Diagnosedaten (0 zusätzliche Cloud-Abrufe) und archiviert alle Monats- und Jahreswerte (Strom Heizung/Warmwasser, erzeugte Wärme, Monats-COP, Heizstab-kWh, JAZ) dauerhaft und verlustfrei in `/data/vitocal_history.json` — so bleibt auch **Dezember 2025** und der komplette **Winter 25/26** nach dem Jahreswechsel dauerhaft erhalten.
+  - Veröffentlicht das Archiv automatisch als Home-Assistant-Entität `sensor.vitocal_vicare_archiv` (inkl. automatischer Wiederherstellung nach HA-Neustarts) für interaktive Auswertungen in der Keller Zentrale.
+  - **Vitocal-Detail-Sheet in Offline Home:** Neuer ausklappbarer Bereich **„📊 Monats- & Wintervergleich (ViCare)“** mit Tabs für **❄️ Winter 25/26 vs. 26/27**, **📅 Jahresvergleich (inkl. Heizstab & JAZ)** und **📈 Monats-Archiv** sowie manuellem Aktualisieren-Button (`GET /api/vitocal/history`, `POST /api/vitocal/history/sync`) — auch vollständig offline lesbar.
+
 ## 1.10.0
 
 - **🤖 Dynamische PV-Reserve-Automatik für Fronius GEN24 & BYD HVS (20,48 kWh):**

@@ -33,6 +33,11 @@ from .soc_automation import (
     utc_now_iso_short,
 )
 from .storage import Device, DeviceControlRequest, DeviceStore, utc_now_iso
+from .vitocal_history import (
+    VitocalHistoryStore,
+    build_vitocal_history_payload,
+    parse_vicare_diagnostics,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1008,6 +1013,11 @@ class DeviceControllerManager:
         self._fronius_soc_last_poll: dict[str, float] = {}
         self.soc_auto = SocAutomationStore(self.store.path.parent / "soc_automation.json")
         self._last_ha_pv_data: dict[str, Any] | None = None
+        self.vitocal_history = VitocalHistoryStore(
+            self.store.path.parent / "vitocal_history.json"
+        )
+        self._vitocal_history_last_sync: float = 0.0
+        self._vitocal_ha_published: bool = False
         self._gen2_conns: dict[str, _ShellyGen2Connection] = {}
         self._gen1_endpoints: dict[str, str] = {}
         self._gen1_last_status: dict[str, dict[str, Any]] = {}
@@ -1027,6 +1037,10 @@ class DeviceControllerManager:
             connector=aiohttp.TCPConnector(limit=64, ssl=False)
         )
         await self.reconcile_devices()
+        if self.vitocal_history.has_data:
+            await self._attach_vitocal_history_to_devices(
+                build_vitocal_history_payload(self.vitocal_history.data)
+            )
         self._gen1_task = asyncio.create_task(
             self._gen1_poll_loop(), name="shelly-gen1-poller"
         )
@@ -1503,6 +1517,12 @@ class DeviceControllerManager:
                                 fdev.ip,
                                 auto_exc,
                             )
+
+            # ViCare monthly & yearly archive sync (every 6h, plus automatic HA sensor restore after HA restart)
+            ha_sensor_present = "sensor.vitocal_vicare_archiv" in states
+            if not ha_sensor_present:
+                self._vitocal_ha_published = False
+            await self.sync_vitocal_history(session=session, force=False)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -1780,6 +1800,10 @@ class DeviceControllerManager:
             if action == "fronius_soc_auto_run":
                 return await self._control_fronius_soc_auto_run(device)
             return await self._control_fronius_byd(device, req)
+        if device.type == "ha_climate" and action == "vitocal_history_sync":
+            await self.sync_vitocal_history(force=True)
+            updated = await self.store.get_device(device.id)
+            return updated or device
         if device.type in ("ha_wallbox", "ha_climate", "ha_powerstation", "ha_pc") or action.startswith("router_"):
             return await self._control_ha_rich(device, req)
 
@@ -2865,6 +2889,123 @@ class DeviceControllerManager:
         finally:
             if owns:
                 await sess.close()
+
+    @staticmethod
+    def _is_vitocal_device(device: Device) -> bool:
+        if device.type != "ha_climate":
+            return False
+        if "water_heater" in (device.capabilities or []):
+            return True
+        if "vitocal" in (device.name or "").lower():
+            return True
+        return "vitocal" in (device.ha_entity_id or "").lower()
+
+    async def _attach_vitocal_history_to_devices(
+        self, payload: dict[str, Any]
+    ) -> None:
+        if not payload or not (payload.get("months") or payload.get("years")):
+            return
+        devices = await self.store.list_devices()
+        for dev in devices:
+            if not self._is_vitocal_device(dev):
+                continue
+            updated, changed = await self.store.update_runtime_state(
+                dev.id,
+                extra={"vitocal_history": payload},
+                persist=True,
+            )
+            if updated and changed:
+                await self.ws_bridge.broadcast(
+                    {"type": "device_update", "device": updated.model_dump(mode="json")}
+                )
+
+    async def sync_vitocal_history(
+        self,
+        *,
+        session: aiohttp.ClientSession | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Sync ViCare diagnostics into persistent archive, attach to Vitocal device, and publish HA sensor."""
+        now_m = time.monotonic()
+        sync_due = (
+            force
+            or self._vitocal_history_last_sync <= 0.0
+            or (now_m - self._vitocal_history_last_sync) >= 21600.0
+        )
+        need_publish = force or not self._vitocal_ha_published
+
+        if not self.ha_client.enabled:
+            payload = build_vitocal_history_payload(self.vitocal_history.data)
+            if self.vitocal_history.has_data:
+                await self._attach_vitocal_history_to_devices(payload)
+            return payload
+
+        if not sync_due and not need_publish:
+            payload = build_vitocal_history_payload(self.vitocal_history.data)
+            if self.vitocal_history.has_data:
+                await self._attach_vitocal_history_to_devices(payload)
+            return payload
+
+        sess = session or self._http_session
+        owns = False
+        if sess is None or sess.closed:
+            sess = aiohttp.ClientSession()
+            owns = True
+
+        try:
+            if sync_due:
+                raw_diag = await self.ha_client.fetch_vicare_diagnostics(sess, timeout=8.0)
+                if raw_diag:
+                    parsed = parse_vicare_diagnostics(raw_diag)
+                    if parsed:
+                        changed = self.vitocal_history.merge_snapshot(parsed)
+                        if changed:
+                            logger.info(
+                                "ViCare-Archiv aktualisiert: %d Monate, %d Jahre gespeichert.",
+                                len(self.vitocal_history.data.get("months") or {}),
+                                len(self.vitocal_history.data.get("years") or {}),
+                            )
+                        self._vitocal_history_last_sync = now_m
+                        need_publish = True
+                elif force:
+                    raise RuntimeError(
+                        "ViCare-Diagnosedaten konnten nicht aus Home Assistant gelesen werden."
+                    )
+
+            payload = build_vitocal_history_payload(self.vitocal_history.data)
+            if self.vitocal_history.has_data:
+                await self._attach_vitocal_history_to_devices(payload)
+                if need_publish:
+                    years_list = payload.get("years") or []
+                    state_val = (
+                        years_list[0].get("elec_total")
+                        if years_list and years_list[0].get("elec_total") is not None
+                        else len(payload.get("months") or [])
+                    )
+                    attrs = {
+                        "friendly_name": "Vitocal ViCare Archiv",
+                        "unit_of_measurement": "kWh",
+                        "icon": "mdi:archive-clock-outline",
+                        **payload,
+                    }
+                    ok = await self.ha_client.publish_sensor_state(
+                        sess,
+                        "sensor.vitocal_vicare_archiv",
+                        state_val,
+                        attrs,
+                        timeout=5.0,
+                    )
+                    if ok:
+                        self._vitocal_ha_published = True
+                        logger.info(
+                            "Home Assistant Sensor sensor.vitocal_vicare_archiv veröffentlicht (%d Monate).",
+                            payload.get("month_count", 0),
+                        )
+            return payload
+        finally:
+            if owns:
+                await sess.close()
+
 
 
 

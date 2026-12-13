@@ -4580,6 +4580,269 @@ async def test_pv_reserve_automation_formula_and_flash_safe_apply(
         assert "Flash geschont" in r_run2.json()["device"]["extra"]["soc_auto"]["last_action"]
 
 
+@pytest.mark.asyncio
+async def test_vitocal_vicare_history_archive_and_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.vitocal_history import (
+        VitocalHistoryStore,
+        build_vitocal_history_payload,
+        parse_vicare_diagnostics,
+    )
+
+    berlin = ZoneInfo("Europe/Berlin")
+
+    # 1) Realistic Dec 2026 ViCare diagnostics snapshot (13 months back to Dec 2025)
+    diag_dec_2026 = {
+        "data": {
+            "devices": [
+                {
+                    "features": [
+                        {
+                            "feature": "heating.power.consumption.heating",
+                            "properties": {
+                                "month": {
+                                    "value": [
+                                        270.3, 416.6, 111.7, 10.5, 0, 0, 0,
+                                        56.6, 182.8, 490.4, 712.0, 1229.8, 948.3,
+                                    ]
+                                },
+                                "monthValueReadAt": {"value": "2026-12-12T05:43:24.333Z"},
+                                "year": {"value": [3489.4, 4263.6]},
+                                "yearValueReadAt": {"value": "2026-12-12T05:43:24.333Z"},
+                            },
+                        },
+                        {
+                            "feature": "heating.power.consumption.dhw",
+                            "properties": {
+                                "month": {
+                                    "value": [
+                                        84.9, 166.8, 94.1, 32.0, 41.9, 22.2, 36.4,
+                                        60.0, 85.7, 59.3, 55.0, 10.6, 18.5,
+                                    ]
+                                },
+                                "monthValueReadAt": {"value": "2026-12-12T05:43:24.333Z"},
+                                "year": {"value": [751.4, 804.8]},
+                                "yearValueReadAt": {"value": "2026-12-12T05:43:24.333Z"},
+                            },
+                        },
+                        {
+                            "feature": "heating.power.consumption.total",
+                            "properties": {
+                                "month": {
+                                    "value": [
+                                        355.2, 583.4, 205.8, 42.5, 41.9, 22.2, 36.4,
+                                        116.6, 268.5, 549.7, 767.0, 1240.4, 966.8,
+                                    ]
+                                },
+                                "monthValueReadAt": {"value": "2026-12-12T05:43:24.318Z"},
+                                "year": {"value": [4240.8, 5068.4]},
+                                "yearValueReadAt": {"value": "2026-12-12T05:43:24.318Z"},
+                            },
+                        },
+                        {
+                            "feature": "heating.heat.production.summary.heating",
+                            "properties": {
+                                "currentMonth": {"value": 957.5},
+                                "lastMonth": {"value": 1497.9},
+                                "currentYear": {"value": 11788.7},
+                                "lastYear": {"value": 15023.1},
+                            },
+                        },
+                        {
+                            "feature": "heating.heat.production.summary.dhw",
+                            "properties": {
+                                "currentMonth": {"value": 301.7},
+                                "lastMonth": {"value": 617.6},
+                                "currentYear": {"value": 3188.3},
+                                "lastYear": {"value": 3236.1},
+                            },
+                        },
+                        {
+                            "feature": "heating.heatingRod.power.consumption.summary.heating",
+                            "properties": {
+                                "currentMonth": {"value": 0.1},
+                                "lastMonth": {"value": 0.0},
+                                "currentYear": {"value": 0.6},
+                                "lastYear": {"value": 58.1},
+                            },
+                        },
+                        {
+                            "feature": "heating.heatingRod.power.consumption.summary.dhw",
+                            "properties": {
+                                "currentMonth": {"value": 0.0},
+                                "lastMonth": {"value": 0.0},
+                                "currentYear": {"value": 0.3},
+                                "lastYear": {"value": 3.0},
+                            },
+                        },
+                        {"feature": "heating.scop.total", "properties": {"value": {"value": 3.4}}},
+                        {"feature": "heating.scop.heating", "properties": {"value": {"value": 3.3}}},
+                        {"feature": "heating.scop.dhw", "properties": {"value": {"value": 4.3}}},
+                    ]
+                }
+            ]
+        }
+    }
+
+    parsed = parse_vicare_diagnostics(
+        diag_dec_2026, now=datetime(2026, 12, 13, 10, 0, tzinfo=berlin)
+    )
+    assert parsed is not None
+    assert len(parsed["months"]) == 13
+    assert parsed["months"]["2025-12"]["elec_total"] == 966.8
+    assert parsed["months"]["2026-11"]["heat_total"] == 2115.5
+    assert parsed["months"]["2026-11"]["cop"] == 3.63
+    assert parsed["months"]["2026-12"]["cop"] == 3.55
+    assert parsed["years"]["2025"]["rod_heating"] == 58.1
+    assert parsed["years"]["2026"]["rod_heating"] == 0.6
+    assert parsed["years"]["2025"]["jaz"] == 3.6
+    assert parsed["years"]["2026"]["jaz"] == 3.53
+
+    # 2) Store persists and preserves 2025-12 + 2026-11 heat/COP when Jan 2027 rolls in!
+    store = VitocalHistoryStore(tmp_path / "vitocal_history.json")
+    assert store.merge_snapshot(parsed, now=datetime(2026, 12, 13, 10, 0, tzinfo=berlin)) is True
+
+    payload_dec = build_vitocal_history_payload(
+        store.data, now=datetime(2026, 12, 13, 10, 0, tzinfo=berlin)
+    )
+    wc = payload_dec["winter_comparison"]
+    assert wc["prev_season"] == "25/26"
+    assert wc["curr_season"] == "26/27"
+    assert wc["prev_total_kwh"] == 3523.9
+    assert wc["rows"][0]["month"] == "Dez"
+    assert wc["rows"][0]["prev_elec"] == 966.8
+    assert wc["rows"][0]["curr_elec"] == 355.2
+    assert wc["rows"][0]["is_partial"] is True
+    assert wc["rows"][0]["delta_pct"] is None  # ongoing month not falsely compared as full month
+
+    # Simulate Jan 2027 rollover (Dec 2025 dropped from ViCare, Dec 2026 finished at 820 kWh)
+    diag_jan_2027 = {
+        "features": [
+            {
+                "feature": "heating.power.consumption.total",
+                "properties": {
+                    "month": {"value": [400.0, 820.0, 583.4]},
+                    "monthValueReadAt": {"value": "2027-01-15T06:00:00Z"},
+                    "year": {"value": [400.0, 4705.6]},
+                    "yearValueReadAt": {"value": "2027-01-15T06:00:00Z"},
+                },
+            },
+            {
+                "feature": "heating.heat.production.summary.heating",
+                "properties": {
+                    "currentMonth": {"value": 1200.0},
+                    "lastMonth": {"value": 2500.0},
+                    "currentYear": {"value": 1200.0},
+                    "lastYear": {"value": 13331.2},
+                },
+            },
+            {
+                "feature": "heating.heat.production.summary.dhw",
+                "properties": {
+                    "currentMonth": {"value": 240.0},
+                    "lastMonth": {"value": 450.0},
+                    "currentYear": {"value": 240.0},
+                    "lastYear": {"value": 3336.6},
+                },
+            },
+        ]
+    }
+    parsed_jan = parse_vicare_diagnostics(
+        diag_jan_2027, now=datetime(2027, 1, 15, 8, 0, tzinfo=berlin)
+    )
+    assert parsed_jan is not None
+    assert store.merge_snapshot(parsed_jan, now=datetime(2027, 1, 15, 8, 0, tzinfo=berlin)) is True
+
+    # Reload from disk and verify non-destructive retention!
+    reloaded = VitocalHistoryStore(tmp_path / "vitocal_history.json")
+    assert "2025-12" in reloaded.data["months"]
+    assert reloaded.data["months"]["2025-12"]["elec_total"] == 966.8
+    assert reloaded.data["months"]["2026-11"]["heat_total"] == 2115.5
+    assert reloaded.data["months"]["2026-11"]["cop"] == 3.63
+    assert reloaded.data["months"]["2026-12"]["elec_total"] == 820.0
+    assert reloaded.data["months"]["2027-01"]["elec_total"] == 400.0
+
+    payload_jan = build_vitocal_history_payload(
+        reloaded.data, now=datetime(2027, 1, 15, 8, 0, tzinfo=berlin)
+    )
+    wc_jan = payload_jan["winter_comparison"]
+    assert wc_jan["rows"][0]["is_partial"] is False
+    assert wc_jan["rows"][0]["delta_pct"] == -15.2  # (820 - 966.8) / 966.8
+    assert wc_jan["rows"][1]["is_partial"] is True  # Jan 2027 ongoing
+    assert wc_jan["comparable_months"] == 1
+    assert wc_jan["comparable_delta_pct"] == -15.2
+
+    # 3) End-to-end API, Vitocal device attachment & HA sensor publishing
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token="test-token",
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    await app.state.runtime.store.merge_scan_results(
+        [
+            Device(
+                id="ha-vitocal-16",
+                type="ha_climate",
+                ha_entity_id="climate.e3_vitocal_heizung",
+                name="Vitocal 250-A",
+                room="Heizungskeller",
+                capabilities=["climate", "water_heater"],
+                extra={"target_temp": 21.0},
+            )
+        ]
+    )
+
+    published_sensors: list[tuple[str, Any, dict]] = []
+
+    async def _fake_diag(session, entry_id=None, *, timeout=8.0):
+        return diag_dec_2026
+
+    async def _fake_publish(session, entity_id, state, attributes, *, timeout=5.0):
+        published_sensors.append((entity_id, state, attributes))
+        return True
+
+    monkeypatch.setattr(app.state.runtime.ha_client, "fetch_vicare_diagnostics", _fake_diag)
+    monkeypatch.setattr(app.state.runtime.ha_client, "publish_sensor_state", _fake_publish)
+
+    import httpx
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        r_sync = await client.post("/api/vitocal/history/sync")
+        assert r_sync.status_code == 200
+        hist = r_sync.json()["history"]
+        assert hist["month_count"] >= 13
+
+        r_get = await client.get("/api/vitocal/history")
+        assert r_get.status_code == 200
+        assert r_get.json()["history"]["winter_comparison"]["prev_season"] == "25/26"
+
+        # Verify HA sensor was published and Vitocal device has extra.vitocal_history
+        assert len(published_sensors) == 1
+        assert published_sensors[0][0] == "sensor.vitocal_vicare_archiv"
+        assert published_sensors[0][2]["month_count"] >= 13
+
+        r_ctrl = await client.post(
+            "/api/devices/ha-vitocal-16/control",
+            json={"action": "vitocal_history_sync"},
+        )
+        assert r_ctrl.status_code == 200
+        assert r_ctrl.json()["device"]["extra"]["vitocal_history"]["month_count"] >= 13
+
+
+
 
 
 

@@ -4032,6 +4032,8 @@
   let routerMeshFilter = "all";
   const routerMeshCollapsedNodes = new Set();
   let froniusSocDraft = null;
+  let vitocalHistoryOpen = false;
+  let vitocalHistoryTab = "winter";
 
   function openDetailModal(device) {
     if (!elDetailBackdrop || !device) return;
@@ -4040,6 +4042,8 @@
     routerMeshFilter = "all";
     routerMeshCollapsedNodes.clear();
     froniusSocDraft = null;
+    vitocalHistoryOpen = false;
+    vitocalHistoryTab = "winter";
     renderDetailModal(device, { resetScroll: true });
     elDetailBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
@@ -4050,6 +4054,7 @@
     activeDetailDeviceId = null;
     routerMeshOpen = false;
     froniusSocDraft = null;
+    vitocalHistoryOpen = false;
     elDetailBackdrop.classList.add("hidden");
     document.body.style.overflow = "";
   }
@@ -5365,6 +5370,173 @@
           </div>
         `);
       }
+
+      // 4.6 ViCare Monats-, Jahres- & Wintervergleich (dauerhaft archiviert)
+      const vh = extra.vitocal_history;
+      if (isVitocal && vh && ((Array.isArray(vh.months) && vh.months.length) || (Array.isArray(vh.years) && vh.years.length))) {
+        const fmtKwh = (v, dec = 0) =>
+          typeof v === "number"
+            ? `${v.toLocaleString("de-DE", { minimumFractionDigits: dec, maximumFractionDigits: dec })} kWh`
+            : "–";
+        const fmtCop = (v) =>
+          typeof v === "number"
+            ? v.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+            : "–";
+        const wc = vh.winter_comparison || {};
+        const prevSeason = wc.prev_season || "25/26";
+        const currSeason = wc.curr_season || "26/27";
+        const wRows = Array.isArray(wc.rows) ? wc.rows : [];
+        const maxWinterKwh = Math.max(
+          1,
+          ...wRows.flatMap((r) => [r.prev_elec || 0, r.curr_elec || 0])
+        );
+
+        let tabContentHtml = "";
+        if (vitocalHistoryTab === "winter") {
+          const rowsHtml = wRows
+            .map((r) => {
+              const pPct = typeof r.prev_elec === "number" ? Math.round((r.prev_elec / maxWinterKwh) * 100) : 0;
+              const cPct = typeof r.curr_elec === "number" ? Math.round((r.curr_elec / maxWinterKwh) * 100) : 0;
+              let badgeHtml = `<span class="vh-badge muted">offen</span>`;
+              if (r.is_partial) {
+                badgeHtml = `<span class="vh-badge live">laufend</span>`;
+              } else if (typeof r.delta_pct === "number") {
+                const sign = r.delta_pct > 0 ? "+" : "";
+                const cls = r.delta_pct <= 0 ? "good" : "warn";
+                badgeHtml = `<span class="vh-badge ${cls}">${sign}${r.delta_pct.toLocaleString("de-DE", { maximumFractionDigits: 1 })} %</span>`;
+              }
+              const copNote =
+                typeof r.curr_cop === "number"
+                  ? `<span class="vh-cop-pill">COP ${fmtCop(r.curr_cop)}</span>`
+                  : "";
+              return `
+                <div class="vh-winter-row">
+                  <div class="vh-winter-head">
+                    <span class="vh-month-name">${escapeHtml(r.month)}</span>
+                    <div class="vh-winter-badges">${copNote}${badgeHtml}</div>
+                  </div>
+                  <div class="vh-dual-bars">
+                    <div class="vh-bar-line">
+                      <span class="vh-bar-lbl">${escapeHtml(prevSeason)}</span>
+                      <div class="vh-bar-track"><div class="vh-bar-fill prev" style="width:${pPct}%"></div></div>
+                      <span class="vh-bar-val">${fmtKwh(r.prev_elec, 0)}</span>
+                    </div>
+                    <div class="vh-bar-line">
+                      <span class="vh-bar-lbl">${escapeHtml(currSeason)}</span>
+                      <div class="vh-bar-track"><div class="vh-bar-fill curr" style="width:${cPct}%"></div></div>
+                      <span class="vh-bar-val">${fmtKwh(r.curr_elec, 0)}</span>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("");
+
+          const compSummary =
+            typeof wc.comparable_delta_pct === "number"
+              ? ` · Vergleichbar (${wc.comparable_months} Mon.): <strong>${wc.comparable_delta_pct > 0 ? "+" : ""}${wc.comparable_delta_pct.toLocaleString("de-DE", { maximumFractionDigits: 1 })} %</strong>`
+              : "";
+          tabContentHtml = `
+            <div class="vh-winter-list">${rowsHtml}</div>
+            <div class="vh-summary-strip">
+              <span><strong>${escapeHtml(prevSeason)}:</strong> ${fmtKwh(wc.prev_total_kwh, 0)}</span>
+              <span><strong>${escapeHtml(currSeason)}:</strong> ${fmtKwh(wc.curr_total_kwh, 0)}${compSummary}</span>
+            </div>
+          `;
+        } else if (vitocalHistoryTab === "years") {
+          const yearsArr = Array.isArray(vh.years) ? vh.years : [];
+          tabContentHtml = `
+            <div class="vh-years-grid">
+              ${yearsArr
+                .map((y) => {
+                  const jazCls =
+                    typeof y.jaz === "number" ? (y.jaz >= 3.5 ? "good" : y.jaz >= 3.0 ? "ok" : "warn") : "muted";
+                  return `
+                    <div class="vh-year-card">
+                      <div class="vh-year-head">
+                        <span class="vh-year-title">${y.year}</span>
+                        <span class="vh-badge ${jazCls}">JAZ ${fmtCop(y.jaz)}</span>
+                      </div>
+                      <div class="vh-year-stats">
+                        <div><span>Strom gesamt</span><strong>${fmtKwh(y.elec_total, 0)}</strong></div>
+                        <div><span>Heizung / WW</span><strong>${fmtKwh(y.elec_heating, 0)} / ${fmtKwh(y.elec_dhw, 0)}</strong></div>
+                        <div><span>Wärme erzeugt</span><strong>${fmtKwh(y.heat_total, 0)}</strong></div>
+                        <div><span>Heizstab</span><strong>${fmtKwh(y.rod_total, 1)}</strong></div>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+          `;
+        } else {
+          const monthsArr = Array.isArray(vh.months) ? vh.months : [];
+          const maxMonthKwh = Math.max(1, ...monthsArr.map((m) => m.elec_total || 0));
+          tabContentHtml = `
+            <div class="vh-months-list">
+              ${monthsArr
+                .map((m) => {
+                  const eh = typeof m.elec_heating === "number" ? m.elec_heating : 0;
+                  const ed = typeof m.elec_dhw === "number" ? m.elec_dhw : 0;
+                  const tot = typeof m.elec_total === "number" ? m.elec_total : eh + ed;
+                  const hPct = Math.round((eh / maxMonthKwh) * 100);
+                  const dPct = Math.round((ed / maxMonthKwh) * 100);
+                  const copHtml =
+                    typeof m.cop === "number"
+                      ? `<span class="vh-cop-pill">COP ${fmtCop(m.cop)}</span>`
+                      : "";
+                  return `
+                    <div class="vh-month-row">
+                      <span class="vh-m-lbl">${escapeHtml(m.short_label || m.ym)}</span>
+                      <div class="vh-bar-track stacked" title="Heizung ${fmtKwh(eh, 1)} · WW ${fmtKwh(ed, 1)}">
+                        <div class="vh-bar-fill heat" style="width:${hPct}%"></div>
+                        <div class="vh-bar-fill dhw" style="width:${dPct}%"></div>
+                      </div>
+                      <span class="vh-m-val">${fmtKwh(tot, 0)}</span>
+                      ${copHtml}
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+            <div class="vh-legend">
+              <span><i class="vh-dot heat"></i>Heizung</span>
+              <span><i class="vh-dot dhw"></i>Warmwasser</span>
+            </div>
+          `;
+        }
+
+        const updatedLabel = vh.updated_at
+          ? new Date(vh.updated_at).toLocaleString("de-DE", {
+              day: "2-digit",
+              month: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+            })
+          : "–";
+
+        sections.push(`
+          <div class="detail-section">
+            <details class="detail-collapsible vitocal-history-details" ${vitocalHistoryOpen ? "open" : ""}>
+              <summary class="detail-collapsible-summary">
+                📊 Monats- &amp; Wintervergleich (ViCare · ${vh.month_count || 0} Mon.)
+              </summary>
+              <div class="detail-collapsible-body vh-body">
+                <div class="detail-pill-row vh-tabs">
+                  <button type="button" class="detail-pill ${vitocalHistoryTab === "winter" ? "active" : ""}" data-vh-tab="winter">❄️ Winter ${escapeHtml(prevSeason)} / ${escapeHtml(currSeason)}</button>
+                  <button type="button" class="detail-pill ${vitocalHistoryTab === "years" ? "active" : ""}" data-vh-tab="years">📅 Jahre</button>
+                  <button type="button" class="detail-pill ${vitocalHistoryTab === "months" ? "active" : ""}" data-vh-tab="months">📈 Monate</button>
+                </div>
+                ${tabContentHtml}
+                <div class="vh-footer">
+                  <span class="vh-updated">Archiv-Stand: ${escapeHtml(updatedLabel)}</span>
+                  <button type="button" class="detail-pill vh-sync-btn" data-ctrl-action="vitocal_history_sync">🔄 Aktualisieren</button>
+                </div>
+              </div>
+            </details>
+          </div>
+        `);
+      }
     }
 
     // 5) Bluetti Powerstation Sheet
@@ -5974,11 +6146,23 @@
         if (det && det.classList && det.classList.contains("mesh-details")) {
           routerMeshOpen = Boolean(det.open);
         }
+        if (det && det.classList && det.classList.contains("vitocal-history-details")) {
+          vitocalHistoryOpen = Boolean(det.open);
+        }
       },
       true
     );
 
     elDetailBody.addEventListener("click", (event) => {
+      const vhTabBtn = event.target.closest("[data-vh-tab]");
+      if (vhTabBtn && activeDetailDeviceId) {
+        vitocalHistoryTab = vhTabBtn.dataset.vhTab || "winter";
+        vitocalHistoryOpen = true;
+        const curDev = state.devices.find((d) => d.id === activeDetailDeviceId);
+        if (curDev) renderDetailModal(curDev);
+        return;
+      }
+
       const meshFilterBtn = event.target.closest("[data-mesh-filter]");
       if (meshFilterBtn && activeDetailDeviceId) {
         routerMeshFilter = meshFilterBtn.dataset.meshFilter || "all";
@@ -6248,6 +6432,8 @@
         }
       } else if (action === "fronius_soc_auto_run") {
         toastMsg = "PV-Reserve-Automatik ausgeführt";
+      } else if (action === "vitocal_history_sync") {
+        toastMsg = "ViCare-Archiv aktualisiert";
       }
 
       if (action === "fronius_soc_auto_run") {

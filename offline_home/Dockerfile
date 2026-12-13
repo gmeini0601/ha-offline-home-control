@@ -32,7 +32,7 @@ LABEL \
     io.hass.description="Lokale Offline-Steuerung und Netzwerk-Scanner für Smart-Home-Geräte (Shelly Gen1/2/3/4, Fronius & lokale Web-UIs)" \
     io.hass.arch="aarch64|amd64" \
     io.hass.type="addon" \
-    io.hass.version="1.10.0" \
+    io.hass.version="1.10.1" \
     org.opencontainers.image.title="Offline Home Control" \
     org.opencontainers.image.description="Lokale Offline-Steuerung und Netzwerk-Scanner für Smart-Home-Geräte" \
     org.opencontainers.image.source="https://github.com/gmeini0601/ha-offline-home-control" \

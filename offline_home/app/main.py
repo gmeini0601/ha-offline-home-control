@@ -300,6 +300,27 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     async def get_energy() -> dict[str, Any]:
         return {"energy": runtime.controllers.latest_energy}
 
+    @application.get("/api/vitocal/history")
+    async def get_vitocal_history() -> dict[str, Any]:
+        from .vitocal_history import build_vitocal_history_payload
+
+        return {
+            "history": build_vitocal_history_payload(
+                runtime.controllers.vitocal_history.data
+            )
+        }
+
+    @application.post("/api/vitocal/history/sync")
+    async def sync_vitocal_history_api() -> dict[str, Any]:
+        try:
+            payload = await runtime.controllers.sync_vitocal_history(force=True)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=502,
+                detail=f"ViCare-Archiv konnte nicht aktualisiert werden: {exc}",
+            ) from exc
+        return {"status": "ok", "history": payload}
+
     @application.get("/api/devices")
     async def get_devices() -> dict[str, Any]:
         devices = await runtime.store.list_devices()
