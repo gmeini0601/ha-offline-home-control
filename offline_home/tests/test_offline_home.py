@@ -4435,6 +4435,152 @@ async def test_fronius_gen24_local_soc_limits_digest_and_control(tmp_path: Path)
         await runner.cleanup()
 
 
+@pytest.mark.asyncio
+async def test_pv_reserve_automation_formula_and_flash_safe_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from app.soc_automation import (
+        SocAutoConfig,
+        active_schedule_slot,
+        compute_target_min_soc,
+        extract_ha_pv_forecast_and_load,
+    )
+
+    sample_states = [
+        {"entity_id": "sensor.energy_production_today", "state": "0.0", "attributes": {"unit_of_measurement": "kWh"}},
+        {"entity_id": "sensor.energy_production_today_2", "state": "2.569", "attributes": {"unit_of_measurement": "kWh"}},
+        {"entity_id": "sensor.energy_production_today_3", "state": "2.997", "attributes": {"unit_of_measurement": "kWh"}},
+        {"entity_id": "sensor.energy_production_today_4", "state": "1.368", "attributes": {"unit_of_measurement": "kWh"}},
+        {"entity_id": "sensor.energy_production_today_5", "state": "2.693", "attributes": {"unit_of_measurement": "kWh"}},
+        {"entity_id": "sensor.energy_production_today_remaining_2", "state": "2.12", "attributes": {"unit_of_measurement": "kWh"}},
+        {"entity_id": "sensor.energy_production_tomorrow_2", "state": "2.538", "attributes": {"unit_of_measurement": "kWh"}},
+        {"entity_id": "sensor.energy_production_tomorrow_3", "state": "2.960", "attributes": {"unit_of_measurement": "kWh"}},
+        {"entity_id": "sensor.energy_production_tomorrow_4", "state": "1.354", "attributes": {"unit_of_measurement": "kWh"}},
+        {"entity_id": "sensor.energy_production_tomorrow_5", "state": "2.657", "attributes": {"unit_of_measurement": "kWh"}},
+        {"entity_id": "sensor.e3_vitocal_16_vitocal_energie_heute", "state": "11.24", "attributes": {"unit_of_measurement": "kWh"}},
+    ]
+
+    extracted = extract_ha_pv_forecast_and_load(sample_states, vitocal_3d_avg_kwh=20.0)
+    assert extracted["forecast_today_kwh"] == 9.6
+    assert extracted["forecast_tomorrow_kwh"] == 9.5
+    assert extracted["base_load_kwh"] == 30.0  # 20.0 Vitocal + 10.0 household
+
+    # Real seasonal test points (20.48 kWh BYD, 70% winter cap)
+    dark_dec = compute_target_min_soc(
+        forecast_today_kwh=1.4, forecast_tomorrow_kwh=1.4, base_load_kwh=35.0, winter_reserve_pct=70
+    )
+    assert dark_dec["target_min_soc"] == 70
+
+    sunny_dec = compute_target_min_soc(
+        forecast_today_kwh=20.3, forecast_tomorrow_kwh=20.3, base_load_kwh=26.0, winter_reserve_pct=70
+    )
+    assert sunny_dec["target_min_soc"] == 60
+
+    nov_20 = compute_target_min_soc(
+        forecast_today_kwh=22.5, forecast_tomorrow_kwh=22.5, base_load_kwh=26.0, winter_reserve_pct=70
+    )
+    assert nov_20["target_min_soc"] == 50
+
+    mild_nov = compute_target_min_soc(
+        forecast_today_kwh=25.0, forecast_tomorrow_kwh=25.0, base_load_kwh=18.0, winter_reserve_pct=70
+    )
+    assert mild_nov["target_min_soc"] == 15
+
+    top_nov = compute_target_min_soc(
+        forecast_today_kwh=36.0, forecast_tomorrow_kwh=36.0, base_load_kwh=26.0, winter_reserve_pct=70
+    )
+    assert top_nov["target_min_soc"] == 5
+
+    # Schedule slots (06:00 morning, 17:00 evening, mid-day None)
+    cfg = SocAutoConfig()
+    tz = ZoneInfo("Europe/Berlin")
+    assert active_schedule_slot(cfg, datetime(2026, 12, 13, 6, 15, tzinfo=tz)) == ("2026-12-13-morning", "morning")
+    assert active_schedule_slot(cfg, datetime(2026, 12, 13, 17, 5, tzinfo=tz)) == ("2026-12-13-evening", "evening")
+    assert active_schedule_slot(cfg, datetime(2026, 12, 13, 12, 0, tzinfo=tz)) is None
+
+    # End-to-end API test with flash-write counting (must skip 2nd identical write!)
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token="test-token",
+        supervisor_api_base="http://127.0.0.1:1/api",
+        arp_table_path=tmp_path / "arp",
+        fronius_web_user="technician",
+        fronius_web_password="pw",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+    gen24 = Device(
+        id="fronius-gen24-auto",
+        ip="192.168.178.67",
+        type="fronius",
+        name="Symo GEN24 10.0",
+        room="Heizungskeller",
+        extra={
+            "battery_soc": 42.0,
+            "soc_limits": {"configured": True, "mode": "manual", "soc_min": 40, "soc_max": 100},
+        },
+        visible=True,
+    )
+    await app.state.runtime.store.merge_scan_results([gen24])
+
+    write_calls: list[tuple[str, int | None, int | None]] = []
+
+    async def _fake_set_soc(session, ip, *, username, password, mode, soc_min=None, soc_max=None, timeout=5.0):
+        write_calls.append((mode, soc_min, soc_max))
+        return {"configured": True, "mode": mode, "soc_min": soc_min, "soc_max": soc_max}
+
+    async def _fake_states(session, *, timeout=6.0):
+        return sample_states
+
+    async def _fake_vitocal_avg(*, statistic_id="", timeout=5.0):
+        return 20.0
+
+    monkeypatch.setattr(app.state.runtime.controllers._fronius_web, "set_battery_soc_config", _fake_set_soc)
+    monkeypatch.setattr(app.state.runtime.ha_client, "fetch_all_states", _fake_states)
+    monkeypatch.setattr(app.state.runtime.ha_client, "fetch_vitocal_3d_avg_kwh", _fake_vitocal_avg)
+
+    import httpx
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        # Update winter reserve to 60% and verify persistence
+        r_cfg = await client.post(
+            "/api/devices/fronius-gen24-auto/control",
+            json={"action": "fronius_soc_auto_config", "value": 60, "on": True},
+        )
+        assert r_cfg.status_code == 200
+        assert r_cfg.json()["device"]["extra"]["soc_auto"]["winter_reserve_pct"] == 60
+        assert (tmp_path / "soc_automation.json").is_file()
+
+        # First run: GEN24 is at 40%, target is 60% -> writes ONCE
+        r_run1 = await client.post(
+            "/api/devices/fronius-gen24-auto/control",
+            json={"action": "fronius_soc_auto_run"},
+        )
+        assert r_run1.status_code == 200
+        assert len(write_calls) == 1
+        assert write_calls[0] == ("manual", 60, 100)
+        assert r_run1.json()["device"]["extra"]["soc_limits"]["soc_min"] == 60
+
+        # Second run immediately after: GEN24 is already at 60% -> MUST NOT write to flash!
+        r_run2 = await client.post(
+            "/api/devices/fronius-gen24-auto/control",
+            json={"action": "fronius_soc_auto_run"},
+        )
+        assert r_run2.status_code == 200
+        assert len(write_calls) == 1
+        assert "Flash geschont" in r_run2.json()["device"]["extra"]["soc_auto"]["last_action"]
+
+
+
 
 
 

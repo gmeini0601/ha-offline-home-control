@@ -5334,6 +5334,168 @@ html[data-theme="light"] .soc-info-note.is-error {
   color: #b91c1c;
 }
 
+/* Sleek Horizontal Stepper Buttons for GEN24 Min/Max SoC (v1.10.0) */
+.detail-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.stepper-btn {
+  flex: 0 0 auto;
+  min-width: 60px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-pill);
+  color: var(--text-primary);
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.1s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.stepper-btn:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.stepper-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.stepper-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.stepper-center {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 2px;
+}
+
+.stepper-target {
+  font-size: 1.15rem;
+  font-weight: 750;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.stepper-sub {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+/* PV-Reserve-Automatik KPI Grid & Calculation Box */
+.soc-auto-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.soc-auto-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.soc-auto-kpi-lbl {
+  font-size: 0.69rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.soc-auto-kpi-val {
+  font-size: 0.88rem;
+  font-weight: 750;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.soc-auto-calc-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.soc-auto-calc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.84rem;
+  color: var(--text-primary);
+}
+
+.soc-auto-stage-pill {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.34);
+}
+
+.soc-auto-calc-sub {
+  font-size: 0.74rem;
+  line-height: 1.38;
+  color: var(--text-secondary);
+}
+
+.soc-auto-last {
+  font-size: 0.71rem;
+  color: var(--text-secondary);
+  opacity: 0.88;
+  padding-top: 3px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+html[data-theme="light"] .detail-stepper,
+html[data-theme="light"] .soc-auto-kpi {
+  background: #f8fafc;
+}
+
+html[data-theme="light"] .stepper-btn {
+  background: #ffffff;
+}
+
+html[data-theme="light"] .soc-auto-calc-box {
+  background: rgba(2, 132, 199, 0.06);
+  border-color: rgba(2, 132, 199, 0.28);
+}
+
+html[data-theme="light"] .soc-auto-stage-pill {
+  background: rgba(5, 150, 105, 0.12);
+  color: #047857;
+  border-color: rgba(5, 150, 105, 0.3);
+}
+
 
 
 

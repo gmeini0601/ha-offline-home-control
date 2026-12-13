@@ -24,6 +24,14 @@ from .govee_lan import (
 )
 from .ha_client import HomeAssistantClient
 from .ha_rich import build_rich_ha_devices_from_states, build_web_enrichments_from_states
+from .soc_automation import (
+    SocAutomationStore,
+    active_schedule_slot,
+    build_soc_auto_payload,
+    compute_target_min_soc,
+    extract_ha_pv_forecast_and_load,
+    utc_now_iso_short,
+)
 from .storage import Device, DeviceControlRequest, DeviceStore, utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -998,6 +1006,8 @@ class DeviceControllerManager:
         self._fronius_web = FroniusGen24WebClient()
         self._fronius_soc_cache: dict[str, dict[str, Any]] = {}
         self._fronius_soc_last_poll: dict[str, float] = {}
+        self.soc_auto = SocAutomationStore(self.store.path.parent / "soc_automation.json")
+        self._last_ha_pv_data: dict[str, Any] | None = None
         self._gen2_conns: dict[str, _ShellyGen2Connection] = {}
         self._gen1_endpoints: dict[str, str] = {}
         self._gen1_last_status: dict[str, dict[str, Any]] = {}
@@ -1432,6 +1442,67 @@ class DeviceControllerManager:
                     await self.ws_bridge.broadcast(
                         {"type": "device_update", "device": updated.model_dump(mode="json")}
                     )
+
+            # Dynamic PV-Reserve Automation for GEN24 battery inverters (live preview + 06:00/17:00 schedule)
+            vitocal_avg = await self.ha_client.fetch_vitocal_3d_avg_kwh(timeout=4.0)
+            pv_data = extract_ha_pv_forecast_and_load(
+                states,
+                vitocal_3d_avg_kwh=vitocal_avg,
+                household_base_kwh=self.soc_auto.config.household_base_kwh,
+            )
+            self._last_ha_pv_data = pv_data
+            soc_auto_payload = build_soc_auto_payload(self.soc_auto.config, pv_data)
+
+            latest_devices = await self.store.list_devices()
+            battery_fronius = [
+                d
+                for d in latest_devices
+                if d.type == "fronius"
+                and (
+                    (d.extra or {}).get("battery_soc") is not None
+                    or (d.extra or {}).get("soc_limits") is not None
+                    or (d.extra or {}).get("byd") is not None
+                )
+            ]
+            for fdev in battery_fronius:
+                updated, changed = await self.store.update_runtime_state(
+                    fdev.id,
+                    extra={"soc_auto": soc_auto_payload},
+                    persist=True,
+                )
+                if updated and changed:
+                    await self.ws_bridge.broadcast(
+                        {"type": "device_update", "device": updated.model_dump(mode="json")}
+                    )
+                    fdev = updated
+
+                # Scheduled flash-safe auto-apply (06:00 morning / 17:00 evening, max 2x/day)
+                slot_info = active_schedule_slot(self.soc_auto.config)
+                if (
+                    self.soc_auto.config.enabled
+                    and self.fronius_web_password
+                    and slot_info is not None
+                    and slot_info[0] != self.soc_auto.config.last_slot
+                    and soc_auto_payload.get("available")
+                ):
+                    byd_cal_active = bool(
+                        (((fdev.extra or {}).get("byd") or {}).get("calibration") or {}).get("active")
+                    )
+                    if not byd_cal_active:
+                        try:
+                            await self._apply_soc_automation_to_device(
+                                fdev,
+                                pv_data,
+                                session=session,
+                                slot_key=slot_info[0],
+                                slot_kind=slot_info[1],
+                            )
+                        except Exception as auto_exc:  # noqa: BLE001
+                            logger.warning(
+                                "PV-Reserve-Automatik Lauf fehlgeschlagen (%s): %s",
+                                fdev.ip,
+                                auto_exc,
+                            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -1704,6 +1775,10 @@ class DeviceControllerManager:
         if device.type == "fronius":
             if action == "fronius_soc_limits":
                 return await self._control_fronius_soc_limits(device, req)
+            if action == "fronius_soc_auto_config":
+                return await self._control_fronius_soc_auto_config(device, req)
+            if action == "fronius_soc_auto_run":
+                return await self._control_fronius_soc_auto_run(device)
             return await self._control_fronius_byd(device, req)
         if device.type in ("ha_wallbox", "ha_climate", "ha_powerstation", "ha_pc") or action.startswith("router_"):
             return await self._control_ha_rich(device, req)
@@ -2629,5 +2704,167 @@ class DeviceControllerManager:
             {"type": "device_update", "device": updated.model_dump(mode="json")}
         )
         return updated
+
+    async def _apply_soc_automation_to_device(
+        self,
+        device: Device,
+        pv_data: dict[str, Any],
+        *,
+        session: aiohttp.ClientSession | None = None,
+        slot_key: str | None = None,
+        slot_kind: str | None = None,
+    ) -> Device:
+        """Evaluate PV forecast + base load and apply target Min SoC to GEN24 only if changed."""
+        cfg = self.soc_auto.config
+        eval_res = compute_target_min_soc(
+            forecast_today_kwh=pv_data.get("forecast_today_kwh"),
+            forecast_tomorrow_kwh=pv_data.get("forecast_tomorrow_kwh"),
+            base_load_kwh=pv_data.get("base_load_kwh") or 22.0,
+            winter_reserve_pct=cfg.winter_reserve_pct,
+            battery_capacity_kwh=cfg.battery_capacity_kwh,
+            daytime_factor=cfg.daytime_consumption_factor,
+            buffer_kwh=cfg.buffer_kwh,
+            slot_override=slot_kind,
+        )
+        if not eval_res.get("available"):
+            raise RuntimeError(
+                "Keine PV-Prognosedaten aus Home Assistant verfügbar – Automatik übersprungen."
+            )
+
+        target_min = int(eval_res["target_min_soc"])
+        target_max = int(eval_res["target_max_soc"])
+
+        cur_limits = (device.extra.get("soc_limits") or {}) if isinstance(device.extra, dict) else {}
+        cur_mode = cur_limits.get("mode")
+        cur_min = cur_limits.get("soc_min")
+        cur_max = cur_limits.get("soc_max")
+
+        extra_patch: dict[str, Any] = {}
+        already_matches = (
+            cur_mode == "manual"
+            and cur_min == target_min
+            and cur_max == target_max
+            and not cur_limits.get("auth_error")
+        )
+
+        if already_matches:
+            cfg.last_action = f"Unverändert ({target_min} % – Flash geschont)"
+        else:
+            sess = session or self._http_session
+            owns = False
+            if sess is None or sess.closed:
+                sess = aiohttp.ClientSession()
+                owns = True
+            try:
+                new_limits = await self._fronius_web.set_battery_soc_config(
+                    sess,
+                    device.ip,
+                    username=self.fronius_web_user,
+                    password=self.fronius_web_password,
+                    mode="manual",
+                    soc_min=target_min,
+                    soc_max=target_max,
+                    timeout=6.0,
+                )
+            finally:
+                if owns:
+                    await sess.close()
+            self._fronius_soc_cache[device.id] = copy.deepcopy(new_limits)
+            self._fronius_soc_last_poll[device.id] = time.monotonic()
+            extra_patch["soc_limits"] = new_limits
+            cfg.last_action = f"Gesetzt auf {target_min}–{target_max} %"
+
+        if slot_key:
+            cfg.last_slot = slot_key
+        cfg.last_run_at = utc_now_iso_short()
+        cfg.last_applied_min_soc = target_min
+        self.soc_auto.save_sync()
+
+        extra_patch["soc_auto"] = build_soc_auto_payload(cfg, pv_data)
+        updated, _ = await self.store.update_runtime_state(
+            device.id,
+            online=True,
+            extra=extra_patch,
+            persist=True,
+        )
+        assert updated is not None
+        await self.ws_bridge.broadcast(
+            {"type": "device_update", "device": updated.model_dump(mode="json")}
+        )
+        return updated
+
+    async def _control_fronius_soc_auto_config(
+        self, device: Device, req: DeviceControlRequest
+    ) -> Device:
+        """Toggle PV-Reserve automation or update max winter reserve %."""
+        cfg = self.soc_auto.config
+        if req.on is not None:
+            cfg.enabled = bool(req.on)
+        if req.value is not None:
+            try:
+                pct = int(round(float(req.value)))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Ungültige Winter-Reserve (%).") from exc
+            if not (20 <= pct <= 85):
+                raise ValueError("Winter-Reserve muss zwischen 20 % und 85 % liegen.")
+            cfg.winter_reserve_pct = int(round(pct / 5.0) * 5)
+        self.soc_auto.save_sync()
+
+        soc_auto_payload = build_soc_auto_payload(cfg, self._last_ha_pv_data)
+        updated, _ = await self.store.update_runtime_state(
+            device.id,
+            extra={"soc_auto": soc_auto_payload},
+            persist=True,
+        )
+        assert updated is not None
+        await self.ws_bridge.broadcast(
+            {"type": "device_update", "device": updated.model_dump(mode="json")}
+        )
+        return updated
+
+    async def _control_fronius_soc_auto_run(self, device: Device) -> Device:
+        """Immediately evaluate HA PV forecast + Vitocal base load and apply to GEN24."""
+        if not device.ip:
+            raise RuntimeError(f"Fronius-Gerät '{device.name}' hat keine IP-Adresse.")
+        if not self.fronius_web_password:
+            raise ValueError(
+                "GEN24 Passwort ist nicht konfiguriert – bitte in den Add-on-Einstellungen eintragen."
+            )
+        byd_cal_active = bool(
+            (((device.extra or {}).get("byd") or {}).get("calibration") or {}).get("active")
+        )
+        if byd_cal_active:
+            raise PermissionError(
+                "PV-Reserve-Automatik pausiert während aktiver BYD-Kalibrierung."
+            )
+
+        pv_data = self._last_ha_pv_data
+        sess = self._http_session
+        owns = False
+        if sess is None or sess.closed:
+            sess = aiohttp.ClientSession()
+            owns = True
+        try:
+            if self.ha_client.enabled:
+                states = await self.ha_client.fetch_all_states(sess, timeout=6.0)
+                if states:
+                    vitocal_avg = await self.ha_client.fetch_vitocal_3d_avg_kwh(timeout=4.0)
+                    pv_data = extract_ha_pv_forecast_and_load(
+                        states,
+                        vitocal_3d_avg_kwh=vitocal_avg,
+                        household_base_kwh=self.soc_auto.config.household_base_kwh,
+                    )
+                    self._last_ha_pv_data = pv_data
+            if pv_data is None:
+                raise RuntimeError(
+                    "Keine PV-Prognosedaten aus Home Assistant verfügbar (HA offline?)."
+                )
+            return await self._apply_soc_automation_to_device(
+                device, pv_data, session=sess
+            )
+        finally:
+            if owns:
+                await sess.close()
+
 
 

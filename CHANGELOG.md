@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.10.0
+
+- **🤖 Dynamische PV-Reserve-Automatik für Fronius GEN24 & BYD HVS (20,48 kWh):**
+  - Berechnet automatisch den optimalen BYD-Mindest-SoC zwischen **5 %** und deiner frei wählbaren **Winter-Notstromreserve (`40 / 50 / 60 / 70 / 80 %`, Standard `70 %` ≈ 14,3 kWh)** aus allen aktiven Forecast.Solar-Dachflächen (*Heute* / *Morgen*) und deinem bereinigten 3-Tage-Basisverbrauch (Vitocal Wärmepumpe + Haushalt, **ohne** Wattpilot-Autoladung).
+  - **GEN24-Flash-Schutz:** Läuft automatisch maximal 2× pro Tag (**06:00 Uhr** nach Prognose *Heute*, **17:00 Uhr** nach Prognose *Morgen*) und schreibt nur dann an den GEN24, wenn sich der Ziel-Min-SoC tatsächlich ändert; pausiert automatisch während aktiver BYD-Kalibrierung.
+  - **Direkt in der GEN24-Kachel:** Ein/Aus-Schalter, Winter-Reserve-Presets, Live-KPIs (*PV Heute*, *PV Morgen*, *Ø Basislast*), transparente Ziel-Berechnung, `▶ Jetzt prüfen & anwenden`-Button sowie `🤖`-Status-Badge auf der Hauptkachel.
+- **UI-Feinschliff:** Die `−5 %` / `+5 %`-Stepper-Buttons für Min-/Max-SoC sind jetzt sauber horizontal im App-Design (Dark & Light) gestylt.
+
 ## 1.9.9
 
 - **Fronius GEN24 BYD Min-/Max-SoC lokal anzeigen & ändern (100 % offline):**

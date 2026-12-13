@@ -1563,10 +1563,11 @@
           } else if (bydCal) {
             froniusTileBadge = `<span class="fronius-tile-badge is-calibrating" title="${escapeHtml(extra.byd.calibration.status || "BYD-Kalibrierung aktiv")}">⚡ Kalibrierung</span>`;
           } else if (socLim && typeof socLim.soc_min === "number" && typeof socLim.soc_max === "number") {
+            const autoIcon = extra.soc_auto && extra.soc_auto.enabled ? "🤖" : "🔋";
             froniusTileBadge =
               socLim.mode === "manual"
-                ? `<span class="fronius-tile-badge is-info" title="BYD Ladebereich (GEN24 Manuell)">🔋 ${socLim.soc_min}–${socLim.soc_max} %</span>`
-                : `<span class="fronius-tile-badge is-neutral" title="BYD Ladebereich (GEN24 Automatisch)">🔋 Auto</span>`;
+                ? `<span class="fronius-tile-badge is-info" title="${autoIcon === "🤖" ? "PV-Reserve-Automatik aktiv" : "BYD Ladebereich (GEN24 Manuell)"}">${autoIcon} ${socLim.soc_min}–${socLim.soc_max} %</span>`
+                : `<span class="fronius-tile-badge is-neutral" title="BYD Ladebereich (GEN24 Automatisch)">${autoIcon} Auto</span>`;
           }
         } else if (device.type === "ha_climate" && hasCapability(device, "water_heater")) {
           if (extra.frost_protection) {
@@ -4729,6 +4730,132 @@
           `);
         }
       }
+
+      // 2.7 Dynamische PV-Reserve-Automatik (06:00 & 17:00 Uhr, Flash-schonend)
+      const socAuto =
+        extra.soc_auto && typeof extra.soc_auto === "object" ? extra.soc_auto : null;
+      if (socAuto) {
+        const autoOn = Boolean(socAuto.enabled);
+        const calActive = Boolean(byd && byd.calibration && byd.calibration.active);
+        const winRes = typeof socAuto.winter_reserve_pct === "number" ? socAuto.winter_reserve_pct : 70;
+        const fToday =
+          typeof socAuto.forecast_today_kwh === "number"
+            ? `${socAuto.forecast_today_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh`
+            : "–";
+        const fTom =
+          typeof socAuto.forecast_tomorrow_kwh === "number"
+            ? `${socAuto.forecast_tomorrow_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh`
+            : "–";
+        const baseL =
+          typeof socAuto.base_load_kwh === "number"
+            ? `~${socAuto.base_load_kwh.toLocaleString("de-DE", { maximumFractionDigits: 0 })} kWh`
+            : "–";
+        const tgtMin = typeof socAuto.target_min_soc === "number" ? socAuto.target_min_soc : winRes;
+        const resKwh =
+          typeof socAuto.reserve_kwh === "number"
+            ? socAuto.reserve_kwh.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+            : "–";
+        const stageLbl = socAuto.stage_label || "Bereit";
+        const basisLbl = socAuto.basis_label || "Heute";
+        const canRunNow = Boolean(
+          socLimits && socLimits.configured && !socLimits.auth_error && socAuto.available && !calActive
+        );
+        let lastRunHtml = "";
+        if (socAuto.last_run_at || socAuto.last_action) {
+          let tStr = "";
+          if (socAuto.last_run_at) {
+            const dt = new Date(socAuto.last_run_at);
+            if (!Number.isNaN(dt.getTime())) {
+              tStr = dt.toLocaleString("de-DE", {
+                day: "2-digit",
+                month: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+              });
+            }
+          }
+          const partsLast = [tStr ? `Zuletzt: ${tStr}` : "", socAuto.last_action || ""].filter(Boolean);
+          if (partsLast.length) {
+            lastRunHtml = `<div class="soc-auto-last">${escapeHtml(partsLast.join(" · "))}</div>`;
+          }
+        }
+        const mHr = String(socAuto.morning_hour ?? 6).padStart(2, "0");
+        const eHr = String(socAuto.evening_hour ?? 17).padStart(2, "0");
+
+        sections.push(`
+          <div class="detail-section">
+            <div class="detail-section-head">
+              <span class="detail-section-title">🤖 PV-Reserve-Automatik</span>
+              <span class="detail-section-val">${autoOn ? `AN · ${mHr}:00 &amp; ${eHr}:00` : "AUS"}</span>
+            </div>
+
+            <div class="detail-switch-row">
+              <div class="detail-switch-info">
+                <span class="detail-switch-title">Dynamische Notstromreserve</span>
+                <span class="detail-switch-sub">${
+                  calActive
+                    ? "🔒 Pausiert während BYD-Kalibrierung"
+                    : autoOn
+                      ? `Öffnet Fenster schrittweise bei PV-Überschuss (max. 2×/Tag)`
+                      : "Derzeit deaktiviert – manuelle Steuerung aktiv"
+                }</span>
+              </div>
+              <button type="button" class="detail-pill ${autoOn ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="fronius_soc_auto_config" data-ctrl-on="${!autoOn}" ${readonly ? "disabled" : ""}>
+                ${autoOn ? "AN" : "AUS"}
+              </button>
+            </div>
+
+            <div class="detail-section-head" style="margin-top:4px">
+              <span class="detail-section-title">Max. Winter-Notstromreserve</span>
+              <span class="detail-section-val">${winRes} % (~${(20.48 * winRes / 100).toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh)</span>
+            </div>
+            <div class="detail-pill-row">
+              ${[40, 50, 60, 70, 80]
+                .map(
+                  (pct) =>
+                    `<button type="button" class="detail-pill ${winRes === pct ? "active" : ""}" data-ctrl-action="fronius_soc_auto_config" data-ctrl-value="${pct}" ${readonly ? "disabled" : ""}>${pct} %</button>`
+                )
+                .join("")}
+            </div>
+
+            <div class="soc-auto-kpi-grid">
+              <div class="soc-auto-kpi">
+                <span class="soc-auto-kpi-lbl">PV Heute</span>
+                <span class="soc-auto-kpi-val">${escapeHtml(fToday)}</span>
+              </div>
+              <div class="soc-auto-kpi">
+                <span class="soc-auto-kpi-lbl">PV Morgen</span>
+                <span class="soc-auto-kpi-val">${escapeHtml(fTom)}</span>
+              </div>
+              <div class="soc-auto-kpi">
+                <span class="soc-auto-kpi-lbl">Ø Basislast</span>
+                <span class="soc-auto-kpi-val">${escapeHtml(baseL)}</span>
+              </div>
+            </div>
+
+            <div class="soc-auto-calc-box">
+              <div class="soc-auto-calc-head">
+                <strong>Ziel-Min-SoC: ${tgtMin} % (${resKwh} kWh Reserve)</strong>
+                <span class="soc-auto-stage-pill">${escapeHtml(stageLbl)}</span>
+              </div>
+              <div class="soc-auto-calc-sub">
+                Basis: Prognose ${escapeHtml(basisLbl)} · ${escapeHtml(socAuto.load_source || "Haus + WP")}${
+                  typeof socAuto.vitocal_avg_kwh === "number"
+                    ? ` (WP Ø ${socAuto.vitocal_avg_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh)`
+                    : ""
+                }
+              </div>
+              ${lastRunHtml}
+            </div>
+
+            <div class="detail-pill-row">
+              <button type="button" class="detail-pill ${canRunNow ? "active" : ""}" data-ctrl-action="fronius_soc_auto_run" ${readonly || !canRunNow ? "disabled" : ""}>
+                ▶ Jetzt prüfen &amp; anwenden (${tgtMin} %)
+              </button>
+            </div>
+          </div>
+        `);
+      }
     }
 
     // 3) Fronius Wattpilot Wallbox Sheet
@@ -6111,6 +6238,43 @@
           : "Entladesperre deaktiviert";
       } else if (action === "fronius_min_reserve") {
         toastMsg = `Notstrom-Mindestreserve auf ${payload.value} % gesetzt`;
+      } else if (action === "fronius_soc_auto_config") {
+        if (payload.on !== undefined) {
+          toastMsg = payload.on
+            ? "PV-Reserve-Automatik aktiviert (06:00 & 17:00 Uhr)"
+            : "PV-Reserve-Automatik deaktiviert";
+        } else if (payload.value !== undefined) {
+          toastMsg = `Max. Winter-Notstromreserve auf ${payload.value} % gesetzt`;
+        }
+      } else if (action === "fronius_soc_auto_run") {
+        toastMsg = "PV-Reserve-Automatik ausgeführt";
+      }
+
+      if (action === "fronius_soc_auto_run") {
+        const targetId = activeDetailDeviceId;
+        const dev = state.devices.find((d) => d.id === targetId);
+        if (dev) {
+          if ((dev.safety_mode || "normal") === "readonly") {
+            showToast(`${dev.name}: Schaltschutz aktiv (Nur Messen)`, "info");
+            return;
+          }
+          const sa = (dev.extra && dev.extra.soc_auto) || {};
+          const tgt = typeof sa.target_min_soc === "number" ? sa.target_min_soc : sa.winter_reserve_pct || 70;
+          const resKwh = typeof sa.reserve_kwh === "number" ? sa.reserve_kwh.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : "–";
+          openConfirmModal({
+            title: "PV-Reserve-Automatik jetzt anwenden?",
+            subtitle: dev.name,
+            message: `Berechnetes Ladefenster „Manuell (${tgt} % – 100 %, ca. ${resKwh} kWh Notstromreserve)“ jetzt am GEN24 prüfen & übernehmen? (Bei identischem Wert wird kein Flash-Schreibvorgang ausgelöst.)`,
+            okLabel: "Ja, anwenden",
+            onConfirm: async () => {
+              await sendDeviceControl(targetId, payload, {
+                toastMsg: `PV-Reserve-Automatik angewendet (${tgt}–100 %)`,
+              });
+              froniusSocDraft = null;
+            },
+          });
+          return;
+        }
       }
 
       // FRITZ!Box safety confirmations (Reboot, Reconnect, Main Wi-Fi OFF, Anonymous Call Block, HTTPS Port)

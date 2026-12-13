@@ -248,6 +248,8 @@ class HomeAssistantClient:
         self._fallback_base = "http://127.0.0.1:8123/api"
         self._cached_external_host: str | None = None
         self._external_host_checked: bool = False
+        self._cached_vitocal_avg_kwh: float | None = None
+        self._vitocal_avg_ts: float = 0.0
 
     @property
     def enabled(self) -> bool:
@@ -828,5 +830,81 @@ class HomeAssistantClient:
         except Exception:  # noqa: BLE001
             return None
         return None
+
+    async def fetch_vitocal_3d_avg_kwh(
+        self,
+        *,
+        statistic_id: str = "sensor.e3_vitocal_16_vitocal_energie_heute",
+        timeout: float = 5.0,
+    ) -> float | None:
+        """Fetch 3-day average daily Vitocal kWh from HA recorder long-term statistics (cached 3h)."""
+        if not self.enabled:
+            return None
+        import time
+        from datetime import datetime, timedelta, timezone
+
+        now_m = time.monotonic()
+        if self._vitocal_avg_ts > 0 and (now_m - self._vitocal_avg_ts) < 10800.0:
+            return self._cached_vitocal_avg_kwh
+        self._vitocal_avg_ts = now_m
+
+        import websockets
+
+        now_utc = datetime.now(timezone.utc)
+        start_utc = now_utc - timedelta(days=5)
+        for ws_url in supervisor_ws_urls(self.api_base):
+            try:
+                async with websockets.connect(
+                    ws_url, open_timeout=timeout, close_timeout=2.0
+                ) as ws:
+                    first = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                    if first.get("type") != "auth_required":
+                        continue
+                    await ws.send(json.dumps({"type": "auth", "access_token": self.token}))
+                    auth_res = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                    if auth_res.get("type") != "auth_ok":
+                        continue
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "id": 1,
+                                "type": "recorder/statistics_during_period",
+                                "start_time": start_utc.isoformat(),
+                                "end_time": now_utc.isoformat(),
+                                "statistic_ids": [statistic_id],
+                                "period": "day",
+                                "types": ["change"],
+                            }
+                        )
+                    )
+                    reply = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                    if reply.get("success") is False:
+                        continue
+                    rows = (reply.get("result") or {}).get(statistic_id) or []
+                    # Exclude incomplete current UTC day if present; average last 3 full days
+                    today_iso = now_utc.strftime("%Y-%m-%d")
+                    vals: list[float] = []
+                    for row in rows:
+                        start_ms = row.get("start")
+                        chg = row.get("change")
+                        if chg is None or not isinstance(chg, (int, float)) or chg < 0:
+                            continue
+                        if isinstance(start_ms, (int, float)):
+                            d_str = datetime.fromtimestamp(
+                                start_ms / 1000.0, tz=timezone.utc
+                            ).strftime("%Y-%m-%d")
+                            if d_str == today_iso:
+                                continue
+                        vals.append(float(chg))
+                    if vals:
+                        recent = vals[-3:]
+                        avg = round(sum(recent) / len(recent), 1)
+                        self._cached_vitocal_avg_kwh = avg
+                        return avg
+                    return self._cached_vitocal_avg_kwh
+            except Exception:  # noqa: BLE001
+                continue
+        return self._cached_vitocal_avg_kwh
+
 
 
