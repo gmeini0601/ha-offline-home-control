@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.2
+
+- **PV-Reserve-Automatik Statussymbol (`app.js`, `styles.css`, `byd-speicher-steuerung-card.js`):**
+  - Zeigt im Kopf der **PV-Reserve-Automatik** jetzt ein deutliches Status-Badge mit leuchtendem Statuspunkt an: **🟢 `Automatik aktiv · 06:00 & 17:00`** (grün, pulsierend), **🟡 `Pausiert · Kalibrierung`** (bei aktiver BYD-Kalibrierung) oder **⚪ `Automatik aus`** (deaktiviert) – inkl. farblich passendem `● AN`-Schalter und grünem Kartenrahmen bei aktiver Automatik (Dark & Light Mode).
+
 ## 1.13.1
 
 - **Vitocal Tages-Strom & dynamischer Wintervergleich (`ha_rich.py`, `vitocal_history.py`, `app.js`):**

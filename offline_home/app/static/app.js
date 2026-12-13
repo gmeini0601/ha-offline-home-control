@@ -5292,11 +5292,18 @@
         const mHr = String(socAuto.morning_hour ?? 6).padStart(2, "0");
         const eHr = String(socAuto.evening_hour ?? 17).padStart(2, "0");
 
+        const autoStatusCls = !autoOn ? "is-off" : calActive ? "is-paused" : "is-active";
+        const autoStatusTxt = !autoOn
+          ? "Automatik aus"
+          : calActive
+            ? "Pausiert · Kalibrierung"
+            : `Automatik aktiv · ${mHr}:00 &amp; ${eHr}:00`;
+
         sections.push(`
-          <div class="detail-section">
+          <div class="detail-section ${autoOn && !calActive ? "soc-auto-active" : ""}">
             <div class="detail-section-head">
               <span class="detail-section-title">🤖 PV-Reserve-Automatik</span>
-              <span class="detail-section-val">${autoOn ? `AN · ${mHr}:00 &amp; ${eHr}:00` : "AUS"}</span>
+              <span class="soc-auto-status-badge ${autoStatusCls}"><span class="soc-auto-status-dot" aria-hidden="true"></span>${autoStatusTxt}</span>
             </div>
 
             <div class="detail-switch-row">
@@ -5310,8 +5317,8 @@
                       : "Derzeit deaktiviert – manuelle Steuerung aktiv"
                 }</span>
               </div>
-              <button type="button" class="detail-pill ${autoOn ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="fronius_soc_auto_config" data-ctrl-on="${!autoOn}" ${readonly ? "disabled" : ""}>
-                ${autoOn ? "AN" : "AUS"}
+              <button type="button" class="detail-pill soc-auto-toggle-btn ${autoStatusCls} ${autoOn ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="fronius_soc_auto_config" data-ctrl-on="${!autoOn}" ${readonly ? "disabled" : ""}>
+                ${!autoOn ? "AUS" : calActive ? "PAUSIERT" : "● AN"}
               </button>
             </div>
 

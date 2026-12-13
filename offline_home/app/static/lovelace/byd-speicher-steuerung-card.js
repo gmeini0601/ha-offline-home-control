@@ -517,16 +517,30 @@ class BydSpeicherSteuerungCard extends HTMLElement {
           font-variant-numeric: tabular-nums;
         }
         .status-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
           font-size: 0.72rem;
           font-weight: 800;
-          padding: 3px 9px;
+          padding: 3px 10px;
           border-radius: 999px;
-          letter-spacing: 0.04em;
+          letter-spacing: 0.03em;
+        }
+        .status-chip .dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: currentColor;
         }
         .status-chip.on {
           background: rgba(34, 197, 94, 0.18);
           color: #4ade80;
           border: 1px solid rgba(34, 197, 94, 0.38);
+        }
+        .status-chip.paused {
+          background: rgba(245, 158, 11, 0.18);
+          color: #fcd34d;
+          border: 1px solid rgba(245, 158, 11, 0.4);
         }
         .status-chip.off {
           background: rgba(148, 163, 184, 0.14);
@@ -1003,7 +1017,7 @@ class BydSpeicherSteuerungCard extends HTMLElement {
         <ha-card>
           <div class="head">
             <span class="title">🤖 PV-Reserve-Automatik</span>
-            <span class="status-chip ${autoOn ? "on" : "off"}">${autoOn ? "AKTIV" : "AUS"}</span>
+            <span class="status-chip ${!autoOn ? "off" : calActive ? "paused" : "on"}"><span class="dot"></span>${!autoOn ? "AUS" : calActive ? "PAUSIERT" : "AUTOMATIK AKTIV"}</span>
           </div>
 
           <div class="row-box">
