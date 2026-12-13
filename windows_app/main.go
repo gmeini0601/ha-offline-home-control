@@ -638,8 +638,12 @@ func buildInitScript(initialServerURL string) string {
         location.reload();
       }
     } else if (ev.key === "F9" || ((ev.ctrlKey || ev.metaKey) && ev.key === ",")) {
-      ev.preventDefault();
-      window.__ohShowServerModal();
+      var isOfflinePage = document.body && document.body.getAttribute("data-oh-offline") === "1";
+      var isFamilyLocked = document.body && document.body.classList.contains("family-mode");
+      if (isOfflinePage || !isFamilyLocked) {
+        ev.preventDefault();
+        window.__ohShowServerModal();
+      }
     } else if (ev.key === "F11") {
       ev.preventDefault();
       if (typeof window.__ohDesktopToggleFullscreen === "function") {

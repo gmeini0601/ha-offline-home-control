@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.4
+
+- **Server-Adresse ändern nur im Bearbeitungsmodus:** Der Menüpunkt **„⚙️ Server-Adresse ändern“** in der Android- und Windows-App (sowie `F9` / `Strg+,` in `OfflineHome.exe` bei verbundener App) ist ab sofort geschützt und nur noch im entsperrten **Bearbeitungsmodus** sichtbar bzw. nutzbar. Auf der Offline-Fehlerseite bleibt die Einstellung weiterhin direkt zugänglich.
+
 ## 1.11.3
 
 - **Shelly BLU Door/Window Lichtstärke-Erkennung (`shelly_blu.py`):** Erkennt neben `Beleuchtungsstärke` jetzt auch die deutsche BTHome-Variante `Lichtstärke` (`*_lichtstarke`) neuerer Shelly-BLU-Sensoren – dadurch wird beim *Fenster WC EG* sowohl der saubere Name (ohne Suffix `Lichtstärke`) als auch der Live-Lux-Wert (`0 lx` usw.) angezeigt.

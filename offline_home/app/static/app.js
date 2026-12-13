@@ -8394,6 +8394,7 @@
       if (elNativeServerBtn) {
         elNativeServerBtn.classList.remove("hidden");
         elNativeServerBtn.addEventListener("click", () => {
+          if (state.familyMode) return;
           closeNavDrawer();
           if (typeof bridge.openServerSettings === "function") {
             bridge.openServerSettings();
@@ -8415,6 +8416,7 @@
       if (elNativeServerBtn) {
         elNativeServerBtn.classList.remove("hidden");
         elNativeServerBtn.addEventListener("click", () => {
+          if (state.familyMode) return;
           closeNavDrawer();
           if (typeof desktopBridge.openServerSettings === "function") {
             desktopBridge.openServerSettings();
