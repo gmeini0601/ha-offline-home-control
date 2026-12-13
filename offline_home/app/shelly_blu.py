@@ -276,9 +276,22 @@ async def reboot_shelly_gen2_local(
     return res is not None
 
 
-def extract_ha_blu_sensors(states: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+def extract_ha_blu_sensors(
+    states: list[dict[str, Any]] | dict[str, dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
     """Group Home Assistant BTHome / Shelly BLU battery sensors for the BLU Gateway overview tile."""
     if not states:
+        return []
+
+    if isinstance(states, list):
+        state_items = [
+            (str(st.get("entity_id") or ""), st)
+            for st in states
+            if isinstance(st, dict) and st.get("entity_id")
+        ]
+    elif isinstance(states, dict):
+        state_items = list(states.items())
+    else:
         return []
 
     groups: dict[str, dict[str, Any]] = {}
@@ -304,7 +317,7 @@ def extract_ha_blu_sensors(states: dict[str, dict[str, Any]]) -> list[dict[str, 
                 return raw.strip()[: len(raw.strip()) - len(suf)].strip()
         return raw.strip()
 
-    for eid, st in states.items():
+    for eid, st in state_items:
         if not isinstance(st, dict):
             continue
         m = _PREFIX_RE.match(eid)

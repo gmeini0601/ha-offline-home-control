@@ -49,7 +49,7 @@ def is_updatable_shelly(device: Device) -> bool:
 
 def _find_ha_update_entity(
     device: Device,
-    ha_states: dict[str, dict[str, Any]] | None,
+    ha_states: list[dict[str, Any]] | dict[str, dict[str, Any]] | None,
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Match a Shelly device to its Home Assistant update.*_firmware entity by compact MAC."""
     if not ha_states:
@@ -57,7 +57,17 @@ def _find_ha_update_entity(
     mac = extract_blutrv_mac(device)
     if not mac:
         return None, None
-    for eid, st in ha_states.items():
+    if isinstance(ha_states, list):
+        items = [
+            (str(st.get("entity_id") or ""), st)
+            for st in ha_states
+            if isinstance(st, dict) and st.get("entity_id")
+        ]
+    elif isinstance(ha_states, dict):
+        items = list(ha_states.items())
+    else:
+        return None, None
+    for eid, st in items:
         if not eid.startswith("update.") or not isinstance(st, dict):
             continue
         if mac in eid.lower() and "beta" not in eid.lower():
@@ -69,7 +79,7 @@ async def check_shelly_firmware(
     session: aiohttp.ClientSession,
     device: Device,
     *,
-    ha_states: dict[str, dict[str, Any]] | None = None,
+    ha_states: list[dict[str, Any]] | dict[str, dict[str, Any]] | None = None,
     gw_ip: str | None = None,
     timeout: float = 4.5,
 ) -> dict[str, Any]:

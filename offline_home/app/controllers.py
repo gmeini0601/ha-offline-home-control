@@ -1555,10 +1555,15 @@ class DeviceControllerManager:
                             )
 
             # Publish live GEN24 SoC limits & PV-Reserve automation state (only primary battery GEN24!)
+            state_eids = {
+                str(s.get("entity_id") or "")
+                for s in states
+                if isinstance(s, dict)
+            }
             refreshed_devices = await self.store.list_devices()
             primary_gen24 = self._select_primary_battery_fronius(refreshed_devices)
             if primary_gen24 is not None:
-                gen24_sensor_missing = "sensor.fronius_gen24_byd_steuerung" not in states
+                gen24_sensor_missing = "sensor.fronius_gen24_byd_steuerung" not in state_eids
                 await self.publish_fronius_ha_sensor(
                     primary_gen24,
                     session=session,
@@ -1566,7 +1571,7 @@ class DeviceControllerManager:
                 )
 
             # ViCare monthly & yearly archive sync (every 6h, plus automatic HA sensor restore after HA restart)
-            ha_sensor_present = "sensor.vitocal_vicare_archiv" in states
+            ha_sensor_present = "sensor.vitocal_vicare_archiv" in state_eids
             if not ha_sensor_present:
                 self._vitocal_ha_published = False
             await self.sync_vitocal_history(session=session, force=False)
@@ -3348,7 +3353,7 @@ class DeviceControllerManager:
             gw_payload = {
                 "fw_ver": snap.get("fw_ver"),
                 "available_version": snap.get("available_version"),
-                "rssi": snap.get("rssi"),
+                "rssi": snap.get("rssi") if snap.get("rssi") is not None else (gw.extra or {}).get("rssi"),
                 "ssid": snap.get("ssid"),
                 "uptime_s": snap.get("uptime_s"),
                 "trvs": enriched_trvs,

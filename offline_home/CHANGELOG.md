@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.1
+
+- **Bugfix HA-States-Format (`Shelly-Firmware-Center` & BLU-Sensoren):** Verarbeitet die Home-Assistant-`/states`-Liste jetzt korrekt sowohl als Liste als auch als Mapping – dadurch werden alle BTHome-Sensoren inkl. Batterie-Warnungen im BLU Gateway sowie der komplette Shelly-Firmware-Check sauber geladen. Außerdem wird die WLAN-Signalstärke (`RSSI`) des BLU Gateways direkt mit angezeigt.
+
 ## 1.11.0
 
 - **📡 Shelly BLU Gateway Gen3 Übersichtskachel & echte Offline-BLU-TRV-Steuerung:**
