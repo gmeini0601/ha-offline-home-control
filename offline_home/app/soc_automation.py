@@ -55,6 +55,8 @@ class SocAutoConfig:
     """Persisted settings & last run state for dynamic GEN24 BYD reserve automation."""
 
     enabled: bool = True
+    notify_enabled: bool = True
+    notify_service: str = "mobile_app_z_fold_8_ralf"
     winter_reserve_pct: int = 70
     battery_capacity_kwh: float = 20.48
     household_base_kwh: float = 10.0
@@ -85,6 +87,8 @@ class SocAutomationStore:
                 return
             self.config = SocAutoConfig(
                 enabled=bool(raw.get("enabled", True)),
+                notify_enabled=bool(raw.get("notify_enabled", True)),
+                notify_service=str(raw.get("notify_service") or "mobile_app_z_fold_8_ralf").strip(),
                 winter_reserve_pct=max(20, min(85, int(raw.get("winter_reserve_pct", 70)))),
                 battery_capacity_kwh=max(
                     2.0, min(100.0, float(raw.get("battery_capacity_kwh", 20.48)))
@@ -341,6 +345,8 @@ def build_soc_auto_payload(
 
     return {
         "enabled": cfg.enabled,
+        "notify_enabled": cfg.notify_enabled,
+        "notify_service": cfg.notify_service,
         "winter_reserve_pct": cfg.winter_reserve_pct,
         "battery_capacity_kwh": cfg.battery_capacity_kwh,
         "morning_hour": cfg.morning_hour,
@@ -351,6 +357,59 @@ def build_soc_auto_payload(
         **ha_fields,
         **eval_res,
     }
+
+
+def _fmt_de_num(val: float | int | None, decimals: int = 1) -> str:
+    if val is None:
+        return "–"
+    return f"{float(val):.{decimals}f}".replace(".", ",")
+
+
+def build_soc_auto_notification(
+    eval_res: dict[str, Any],
+    *,
+    base_load_kwh: float | None = None,
+    changed: bool = True,
+    prev_min_soc: int | None = None,
+    slot_kind: str | None = None,
+) -> tuple[str, str]:
+    """Build a human-readable German (title, message) push notification for PV-Reserve automation."""
+    target_min = int(eval_res.get("target_min_soc") or 70)
+    reserve_str = _fmt_de_num(eval_res.get("reserve_kwh"), 1)
+    pv_str = _fmt_de_num(eval_res.get("relevant_pv_kwh"), 1)
+    load_str = _fmt_de_num(base_load_kwh, 0) if base_load_kwh is not None else "–"
+    basis = str(eval_res.get("basis_label") or "Heute")
+    stage = str(eval_res.get("stage_label") or "Automatik")
+    slot_prefix = (
+        "Morgenlauf · "
+        if slot_kind == "morning"
+        else "Abendlauf · "
+        if slot_kind == "evening"
+        else ""
+    )
+
+    reason_tail = (
+        f"weil die PV-Prognose für {basis} {pv_str} kWh bei ~{load_str} kWh Bedarf erwartet ({stage})."
+    )
+    if changed:
+        title = f"🤖 BYD-Speicher auf {target_min} % gestellt"
+        if prev_min_soc is not None and prev_min_soc != target_min:
+            msg = (
+                f"{slot_prefix}Der Speicher wurde von {prev_min_soc} % auf {target_min} % "
+                f"({reserve_str} kWh Reserve) gestellt, {reason_tail}"
+            )
+        else:
+            msg = (
+                f"{slot_prefix}Der Speicher wurde auf {target_min} % "
+                f"({reserve_str} kWh Reserve) gestellt, {reason_tail}"
+            )
+    else:
+        title = f"🤖 BYD-Speicher bleibt bei {target_min} %"
+        msg = (
+            f"{slot_prefix}Keine Änderung nötig – der Speicher steht bereits auf {target_min} % "
+            f"({reserve_str} kWh Reserve), {reason_tail}"
+        )
+    return title, msg
 
 
 def utc_now_iso_short() -> str:

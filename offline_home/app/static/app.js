@@ -5248,6 +5248,7 @@
         extra.soc_auto && typeof extra.soc_auto === "object" ? extra.soc_auto : null;
       if (socAuto) {
         const autoOn = Boolean(socAuto.enabled);
+        const notifyOn = socAuto.notify_enabled !== false;
         const calActive = Boolean(byd && byd.calibration && byd.calibration.active);
         const winRes = typeof socAuto.winter_reserve_pct === "number" ? socAuto.winter_reserve_pct : 70;
         const fToday =
@@ -5321,6 +5322,20 @@
               </div>
               <button type="button" class="detail-pill soc-auto-toggle-btn ${autoStatusCls} ${autoOn ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="fronius_soc_auto_config" data-ctrl-on="${!autoOn}" ${readonly ? "disabled" : ""}>
                 ${!autoOn ? "AUS" : calActive ? "PAUSIERT" : "● AN"}
+              </button>
+            </div>
+
+            <div class="detail-switch-row">
+              <div class="detail-switch-info">
+                <span class="detail-switch-title">🔔 Push-Benachrichtigung</span>
+                <span class="detail-switch-sub">${
+                  notifyOn
+                    ? "Handy-Push bei Anpassung (mit Ziel-% &amp; Grund)"
+                    : "Aus – keine Handy-Benachrichtigung"
+                }</span>
+              </div>
+              <button type="button" class="detail-pill ${notifyOn ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="fronius_soc_auto_config" data-ctrl-notify="${!notifyOn}" ${readonly ? "disabled" : ""}>
+                ${notifyOn ? "AN" : "AUS"}
               </button>
             </div>
 
@@ -7300,6 +7315,9 @@
       if (btn.dataset.ctrlOn !== undefined) {
         payload.on = btn.dataset.ctrlOn === "true";
       }
+      if (btn.dataset.ctrlNotify !== undefined) {
+        payload.notify_enabled = btn.dataset.ctrlNotify === "true";
+      }
       if (btn.dataset.ctrlRgb) {
         payload.rgb = btn.dataset.ctrlRgb.split(",").map((v) => Number(v));
       }
@@ -7445,7 +7463,11 @@
       } else if (action === "fronius_min_reserve") {
         toastMsg = `Notstrom-Mindestreserve auf ${payload.value} % gesetzt`;
       } else if (action === "fronius_soc_auto_config") {
-        if (payload.on !== undefined) {
+        if (payload.notify_enabled !== undefined) {
+          toastMsg = payload.notify_enabled
+            ? "🔔 Push-Benachrichtigung aktiviert"
+            : "🔕 Push-Benachrichtigung deaktiviert";
+        } else if (payload.on !== undefined) {
           toastMsg = payload.on
             ? "PV-Reserve-Automatik aktiviert (06:00 & 17:00 Uhr)"
             : "PV-Reserve-Automatik deaktiviert";

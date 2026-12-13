@@ -5683,4 +5683,153 @@ def test_vitocal_winter_comparison_dynamic_rollover() -> None:
     assert p28["winter_comparison"]["curr_season"] == "28/29"
 
 
+def test_pv_reserve_push_notification_and_toggle(tmp_path: Path) -> None:
+    """Verify PV-Reserve push toggle persistence, message text, and HA notify dispatch."""
+    from app.controllers import ClientWSManager, DeviceControllerManager
+    from app.ha_client import HomeAssistantClient
+    from app.soc_automation import SocAutomationStore, build_soc_auto_notification
+
+    # 1. Message formatting (changed vs unchanged)
+    t_chg, m_chg = build_soc_auto_notification(
+        {
+            "target_min_soc": 50,
+            "reserve_kwh": 10.2,
+            "relevant_pv_kwh": 22.5,
+            "basis_label": "Morgen",
+            "stage_label": "Leicht geöffnet",
+        },
+        base_load_kwh=20.0,
+        changed=True,
+        prev_min_soc=70,
+        slot_kind="evening",
+    )
+    assert "50 %" in t_chg
+    assert "von 70 % auf 50 %" in m_chg
+    assert "22,5 kWh" in m_chg
+    assert "Abendlauf" in m_chg
+
+    t_same, m_same = build_soc_auto_notification(
+        {
+            "target_min_soc": 70,
+            "reserve_kwh": 14.3,
+            "relevant_pv_kwh": 3.8,
+            "basis_label": "Heute",
+            "stage_label": "Winter-Notstromreserve",
+        },
+        base_load_kwh=24.0,
+        changed=False,
+        prev_min_soc=70,
+    )
+    assert "bleibt bei 70 %" in t_same
+    assert "3,8 kWh" in m_same
+
+    # 2. Persistence & Controller dispatch
+    async def _run() -> None:
+        store = DeviceStore(tmp_path / "devices.json")
+        gen24 = Device(
+            id="fronius-gen24",
+            ip="192.168.178.10",
+            type="fronius",
+            name="Fronius GEN24",
+            room="Heizungskeller",
+            model="Symo GEN24 10.0 Plus",
+            extra={
+                "soc_limits": {
+                    "configured": True,
+                    "mode": "manual",
+                    "soc_min": 70,
+                    "soc_max": 100,
+                }
+            },
+        )
+        await store.merge_scan_results([gen24])
+
+        ha_client = HomeAssistantClient(api_base="http://supervisor/core/api", token="tok")
+        notify_calls: list[tuple[str, str, dict]] = []
+
+        async def _fake_call_service(session, domain, service, service_data, *, timeout=5.0):
+            notify_calls.append((domain, service, service_data))
+            return True
+
+        async def _fake_publish_state(*args, **kwargs):
+            return True
+
+        ha_client.call_service = _fake_call_service  # type: ignore[method-assign]
+        ha_client.publish_sensor_state = _fake_publish_state  # type: ignore[method-assign]
+
+        ctrl = DeviceControllerManager(
+            store,
+            ClientWSManager(),
+            ha_client=ha_client,
+            fronius_web_user="technician",
+            fronius_web_password="secret",
+        )
+
+        async def _fake_set_soc(session, ip, **kwargs):
+            return {
+                "configured": True,
+                "mode": kwargs["mode"],
+                "soc_min": kwargs["soc_min"],
+                "soc_max": kwargs["soc_max"],
+            }
+
+        ctrl._fronius_web.set_battery_soc_config = _fake_set_soc  # type: ignore[method-assign]
+
+        # Default notify_enabled is True
+        assert ctrl.soc_auto.config.notify_enabled is True
+
+        # High forecast -> changes Min SoC from 70% down -> scheduled run MUST notify
+        pv_sunny = {
+            "forecast_today_kwh": 26.0,
+            "forecast_tomorrow_kwh": 26.0,
+            "base_load_kwh": 20.0,
+            "load_source": "Haus + WP",
+        }
+        updated = await ctrl._apply_soc_automation_to_device(
+            gen24,
+            pv_sunny,
+            slot_key="2026-12-13-evening",
+            slot_kind="evening",
+        )
+        assert len(notify_calls) == 1
+        assert notify_calls[0][0] == "notify"
+        assert notify_calls[0][1] == "mobile_app_z_fold_8_ralf"
+        assert "gestellt" in notify_calls[0][2]["title"]
+        assert "weil die PV-Prognose" in notify_calls[0][2]["message"]
+
+        # Same forecast again on scheduled run -> unchanged -> must NOT spam
+        await ctrl._apply_soc_automation_to_device(
+            updated,
+            pv_sunny,
+            slot_key="2026-12-14-morning",
+            slot_kind="morning",
+        )
+        assert len(notify_calls) == 1
+
+        # Toggle notify_enabled OFF via HA Lovelace control event
+        ok_ev = await ctrl.handle_ha_control_event(
+            {"action": "fronius_soc_auto_config", "notify_enabled": False}
+        )
+        assert ok_ev is True
+        assert ctrl.soc_auto.config.notify_enabled is False
+        reloaded_auto = SocAutomationStore(tmp_path / "soc_automation.json")
+        assert reloaded_auto.config.notify_enabled is False
+
+        # Manual run while notify_enabled=False -> must NOT notify
+        await ctrl._apply_soc_automation_to_device(updated, pv_sunny, slot_key=None)
+        assert len(notify_calls) == 1
+
+        # Toggle back ON -> manual run DOES notify (even if unchanged)
+        await ctrl.handle_ha_control_event(
+            {"action": "fronius_soc_auto_config", "notify_enabled": True}
+        )
+        assert ctrl.soc_auto.config.notify_enabled is True
+        await ctrl._apply_soc_automation_to_device(updated, pv_sunny, slot_key=None)
+        assert len(notify_calls) == 2
+        assert "bleibt bei" in notify_calls[1][2]["title"]
+
+    asyncio.run(_run())
+
+
+
 

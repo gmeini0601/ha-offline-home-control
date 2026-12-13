@@ -341,6 +341,17 @@ class BydSpeicherSteuerungCard extends HTMLElement {
       return;
     }
 
+    if (action === "auto_notify") {
+      const targetNotify = btn.dataset.on === "true";
+      this._fireControlEvent(
+        { action: "fronius_soc_auto_config", notify_enabled: targetNotify },
+        targetNotify
+          ? "Aktiviere Push-Benachrichtigung…"
+          : "Deaktiviere Push-Benachrichtigung…"
+      );
+      return;
+    }
+
     if (action === "auto_reserve") {
       const pct = Number(btn.dataset.val);
       this._fireControlEvent(
@@ -408,6 +419,7 @@ class BydSpeicherSteuerungCard extends HTMLElement {
     // Box 3: PV-Reserve-Automatik
     const sa = attrs.soc_auto && typeof attrs.soc_auto === "object" ? attrs.soc_auto : null;
     const autoOn = Boolean(sa && sa.enabled);
+    const notifyOn = !sa || sa.notify_enabled !== false;
     const winRes = sa && typeof sa.winter_reserve_pct === "number" ? sa.winter_reserve_pct : 70;
     const pvToday = sa && typeof sa.forecast_today_kwh === "number" ? `${this._fmtDe(sa.forecast_today_kwh, 1)} kWh` : "–";
     const pvTomorrow = sa && typeof sa.forecast_tomorrow_kwh === "number" ? `${this._fmtDe(sa.forecast_tomorrow_kwh, 1)} kWh` : "–";
@@ -1027,6 +1039,16 @@ class BydSpeicherSteuerungCard extends HTMLElement {
             </div>
             <button type="button" class="pill compact ${autoOn ? "active" : ""}" data-action="auto_toggle" data-on="${!autoOn}" ${!ctrl || this._busy ? "disabled" : ""}>
               ${autoOn ? "An" : "Aus"}
+            </button>
+          </div>
+
+          <div class="row-box">
+            <div class="row-info">
+              <span class="row-title">🔔 Push-Benachrichtigung</span>
+              <span class="row-sub">${notifyOn ? "Handy-Push bei Anpassung (Ziel-% &amp; Grund)" : "Aus – keine Handy-Benachrichtigung"}</span>
+            </div>
+            <button type="button" class="pill compact ${notifyOn ? "active" : ""}" data-action="auto_notify" data-on="${!notifyOn}" ${!ctrl || this._busy ? "disabled" : ""}>
+              ${notifyOn ? "An" : "Aus"}
             </button>
           </div>
 

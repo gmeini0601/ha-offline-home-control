@@ -144,6 +144,7 @@ class DeviceControlRequest(BaseModel):
     entity_id: str | None = None
     soc_min: int | None = None
     soc_max: int | None = None
+    notify_enabled: bool | None = None
     value: Any = None
 
 

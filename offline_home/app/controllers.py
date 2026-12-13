@@ -27,6 +27,7 @@ from .ha_rich import build_rich_ha_devices_from_states, build_web_enrichments_fr
 from .soc_automation import (
     SocAutomationStore,
     active_schedule_slot,
+    build_soc_auto_notification,
     build_soc_auto_payload,
     compute_target_min_soc,
     extract_ha_pv_forecast_and_load,
@@ -2969,15 +2970,65 @@ class DeviceControllerManager:
             feedback_ok=True,
             force=True,
         )
+
+        # Send mobile push notification when enabled (on every actual GEN24 change,
+        # or on manual "Jetzt prüfen & anwenden" runs so the user can test immediately)
+        should_notify = (
+            cfg.notify_enabled
+            and self.ha_client.enabled
+            and ((not already_matches) or (slot_key is None))
+        )
+        if should_notify:
+            svc_raw = str(cfg.notify_service or "mobile_app_z_fold_8_ralf").strip()
+            svc_name = svc_raw.split(".", 1)[1] if svc_raw.startswith("notify.") else svc_raw
+            if svc_name:
+                title, msg = build_soc_auto_notification(
+                    eval_res,
+                    base_load_kwh=pv_data.get("base_load_kwh"),
+                    changed=not already_matches,
+                    prev_min_soc=int(cur_min) if isinstance(cur_min, (int, float)) else None,
+                    slot_kind=slot_kind,
+                )
+                n_sess = session or self._http_session
+                n_owns = False
+                if n_sess is None or n_sess.closed:
+                    n_sess = aiohttp.ClientSession()
+                    n_owns = True
+                try:
+                    sent = await self.ha_client.call_service(
+                        n_sess,
+                        "notify",
+                        svc_name,
+                        {
+                            "title": title,
+                            "message": msg,
+                            "data": {
+                                "tag": "byd_pv_reserve_auto",
+                                "group": "byd-speicher",
+                                "channel": "Energie & Speicher",
+                            },
+                        },
+                        timeout=6.0,
+                    )
+                    if sent:
+                        logger.info("PV-Reserve-Automatik Push gesendet an notify.%s: %s", svc_name, title)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("PV-Reserve-Automatik Push fehlgeschlagen: %s", exc)
+                finally:
+                    if n_owns:
+                        await n_sess.close()
+
         return updated
 
     async def _control_fronius_soc_auto_config(
         self, device: Device, req: DeviceControlRequest
     ) -> Device:
-        """Toggle PV-Reserve automation or update max winter reserve %."""
+        """Toggle PV-Reserve automation, toggle push notifications, or update max winter reserve %."""
         cfg = self.soc_auto.config
         if req.on is not None:
             cfg.enabled = bool(req.on)
+        if req.notify_enabled is not None:
+            cfg.notify_enabled = bool(req.notify_enabled)
         if req.value is not None:
             try:
                 pct = int(round(float(req.value)))
@@ -2998,7 +3049,13 @@ class DeviceControllerManager:
         await self.ws_bridge.broadcast(
             {"type": "device_update", "device": updated.model_dump(mode="json")}
         )
-        if req.on is not None:
+        if req.notify_enabled is not None and req.on is None and req.value is None:
+            fb = (
+                "Push-Benachrichtigung aktiviert"
+                if cfg.notify_enabled
+                else "Push-Benachrichtigung deaktiviert"
+            )
+        elif req.on is not None:
             fb = (
                 "PV-Reserve-Automatik aktiviert (06:00 & 17:00 Uhr)"
                 if cfg.enabled
@@ -3298,6 +3355,7 @@ class DeviceControllerManager:
                 soc_min=event_data.get("soc_min"),
                 soc_max=event_data.get("soc_max"),
                 on=event_data.get("on"),
+                notify_enabled=event_data.get("notify_enabled"),
                 value=event_data.get("value"),
             )
             await self.control_device(gen24, req)

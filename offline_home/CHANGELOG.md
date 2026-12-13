@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.15.0
+
+- **🔔 Push-Benachrichtigung für die PV-Reserve-Automatik (`soc_automation.py`, `controllers.py`, `app.js`, `byd-speicher-steuerung-card.js`):**
+  - Sendet automatisch eine verständliche Handy-Push-Meldung (`notify.mobile_app_z_fold_8_ralf`) mit Ziel-Prozent, Reserve in kWh und konkreter Begründung (*„Der Speicher wurde von 70 % auf 50 % (10,2 kWh Reserve) gestellt, weil die PV-Prognose für Morgen … kWh bei ~… kWh Bedarf erwartet“*), sobald die Automatik den BYD-Speicher umstellt (sowie bei manuellem *„Jetzt prüfen & anwenden“* zum sofortigen Testen).
+  - Neuer Ein-/Ausschalter **„🔔 Push-Benachrichtigung“** direkt in der **PV-Reserve-Automatik**-Kachel – sowohl in **Offline Home Control** (Fronius GEN24) als auch in der **Keller Zentrale** (`BYD HVS Analyse`).
+
 ## 1.14.0
 
 - **⚡ Turbo-Kamera-Aufnahmen & Google-Nest-Vorlauf-Clips (Pre-Roll):**
