@@ -4130,13 +4130,13 @@
         `);
       }
 
-      // Effects (Shelly RGBW2 supports 0..3; Shelly Bulb supports 0..4+)
+      // Effects (SHRGBW2 and SHCB-1 Color Bulb only support 0..3; only legacy SHBLB-1 supports 0..6)
       if (hasCapability(device, "effects")) {
         const curEff = typeof extra.effect === "number" ? extra.effect : 0;
-        const isRgbw2 = String(device.model || "").toLowerCase().includes("rgbw2");
-        const availableEffects = isRgbw2
-          ? SHELLY_EFFECT_LABELS.filter((ef) => ef.id <= 3)
-          : SHELLY_EFFECT_LABELS;
+        const supportsExtendedEffects = String(device.model || "").toLowerCase().includes("shblb");
+        const availableEffects = supportsExtendedEffects
+          ? SHELLY_EFFECT_LABELS
+          : SHELLY_EFFECT_LABELS.filter((ef) => ef.id <= 3);
         sections.push(`
           <div class="detail-section">
             <div class="detail-section-head">

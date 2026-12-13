@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.7
+
+- **Fix Shelly Color Bulb (`SHCB-1`) Lichteffekte:** `SHCB-1` unterstützt (genau wie der `SHRGBW2`) in der Shelly-Gen1-Firmware nur die Effekte `0–3` (*Aus, Meteor, Übergang, Blitz*). Der nicht unterstützte Effekt „Atem“ (`effect=4`, nur alte `SHBLB-1`), der HTTP 400 auslöste, wird jetzt sauber ausgeblendet und backendseitig abgefangen; zudem schaltet `set_effect` Farblampen bei aktivem Effekt automatisch in den Farbmodus.
+
 ## 1.9.6
 
 - **Kamera- & Aufnahmen-Vollbildansicht (Edge-to-Edge):**

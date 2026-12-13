@@ -3991,6 +3991,102 @@ async def test_fritzbox_extended_telemetry_controls_and_qr_proxy(
     ]
 
 
+@pytest.mark.asyncio
+async def test_shelly_gen1_effect_model_limits(tmp_path: Path) -> None:
+    received_queries: list[dict[str, str]] = []
+
+    async def handle_light_0(request: web.Request) -> web.Response:
+        received_queries.append(dict(request.query))
+        return web.json_response({"ison": True, "effect": int(request.query.get("effect", "0"))})
+
+    mock_app = web.Application()
+    mock_app.router.add_get("/light/0", handle_light_0)
+    runner = web.AppRunner(mock_app)
+    await runner.setup()
+    site1 = web.TCPSite(runner, "127.0.0.1", 0)
+    site2 = web.TCPSite(runner, "127.0.0.1", 0)
+    await site1.start()
+    await site2.start()
+    port1 = site1._server.sockets[0].getsockname()[1]
+    port2 = site2._server.sockets[0].getsockname()[1]
+
+    try:
+        settings = AppSettings(
+            data_dir=tmp_path,
+            devices_file=tmp_path / "devices.json",
+            subnet="192.168.178.0/24",
+            scan_timeout=0.5,
+            gen1_poll_interval=60,
+            fronius_poll_interval=60,
+            supervisor_token=None,
+            supervisor_api_base="http://supervisor/core/api",
+            arp_table_path=tmp_path / "arp",
+        )
+        app = create_app(settings)
+        app.state.runtime.store.load_sync()
+        await app.state.runtime.store.merge_scan_results(
+            [
+                Device(
+                    id="shelly-shcb1-test",
+                    ip=f"127.0.0.1:{port1}",
+                    type="shelly_gen1",
+                    name="Shelly Color Bulb",
+                    room="Partykeller",
+                    model="SHCB-1",
+                    capabilities=["brightness", "rgb", "color_temp", "effects", "timer"],
+                    visible=True,
+                ),
+                Device(
+                    id="shelly-shblb1-test",
+                    ip=f"127.0.0.1:{port2}",
+                    type="shelly_gen1",
+                    name="Shelly Bulb Legacy",
+                    room="Partykeller",
+                    model="SHBLB-1",
+                    capabilities=["brightness", "rgb", "color_temp", "effects", "timer"],
+                    visible=True,
+                ),
+            ]
+        )
+
+        import httpx
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            # SHCB-1 supports effects 0..3 and switches to color mode when activating
+            r_ok = await client.post(
+                "/api/devices/shelly-shcb1-test/control",
+                json={"action": "set_effect", "effect": 3},
+            )
+            assert r_ok.status_code == 200
+            assert r_ok.json()["device"]["extra"]["effect"] == 3
+            assert r_ok.json()["device"]["extra"]["mode"] == "color"
+            assert received_queries[-1]["effect"] == "3"
+            assert received_queries[-1]["mode"] == "color"
+
+            # SHCB-1 rejects effect 4 ("Atem") locally before contacting the bulb
+            before_count = len(received_queries)
+            r_bad = await client.post(
+                "/api/devices/shelly-shcb1-test/control",
+                json={"action": "set_effect", "effect": 4},
+            )
+            assert r_bad.status_code == 400
+            assert "SHCB-1" in r_bad.json()["detail"]
+            assert len(received_queries) == before_count
+
+            # Legacy SHBLB-1 still allows effect 4
+            r_legacy = await client.post(
+                "/api/devices/shelly-shblb1-test/control",
+                json={"action": "set_effect", "effect": 4},
+            )
+            assert r_legacy.status_code == 200
+            assert r_legacy.json()["device"]["extra"]["effect"] == 4
+            assert received_queries[-1]["effect"] == "4"
+    finally:
+        await runner.cleanup()
+
+
 
 
 

@@ -1761,14 +1761,18 @@ class DeviceControllerManager:
             extra_patch["color_temp"] = kelvin
             extra_patch["mode"] = "white"
         elif action == "set_effect" and req.effect is not None:
-            model_l = (device.model or "").lower()
-            max_eff = 3 if "rgbw2" in model_l else 6
+            # Only legacy Shelly Bulb (SHBLB-1) supports effects 0..6.
+            # Shelly Color Bulb RGBW (SHCB-1) and Shelly RGBW2 (SHRGBW2) only support 0..3.
+            max_eff = 6 if "shblb" in model_l else 3
             eff = int(req.effect)
             if eff < 0 or eff > max_eff:
                 raise ValueError(
                     f"Effekt {eff} wird von diesem Shelly-Modell ({device.model or 'Gen1'}) nicht unterstützt."
                 )
             params["turn"] = "on"
+            if eff > 0 and not is_rgbw2:
+                params["mode"] = "color"
+                extra_patch["mode"] = "color"
             params["effect"] = str(eff)
             extra_patch["effect"] = eff
         elif action == "set_timer" and req.timer_seconds is not None:
