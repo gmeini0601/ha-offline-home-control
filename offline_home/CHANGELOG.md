@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.14.0
+
+- **⚡ Turbo-Kamera-Aufnahmen & Google-Nest-Vorlauf-Clips (Pre-Roll):**
+  - **Option 1 – Automatische Nest-Vorlauf-Clips (Pre-Roll):** Sobald ein Nest-Ereignis (*Klingeln*, *Person*, *Bewegung*) eingeht, archiviert Offline Home Control zusätzlich den originalen Google-Nest-Event-MP4-Clip über `/api/nest/event_media` (inkl. Kameravorlauf ab dem ersten Schritt ins Bild, z. B. an der *Haustüre*), eindeutig gekennzeichnet mit dem Badge **`Vorlauf`** in der Aufnahmen-Liste und gegen Doppel-Events dedupliziert.
+  - **Option 2 – Deutlich schnellerer WebRTC-Aufnahmestart (beide Kameras):**
+    - Beim Start werden Kamera-`device_id`-Zuordnungen und `camera/webrtc/get_client_config` vorgewärmt und gecacht.
+    - `nest_event` löst nun über `device_id` sofort für **beide** Kameras (*Haustüre* & *Garage Camera*) aus, ohne auf das spätere `state_changed`-Event zu warten.
+    - WebSocket-Verbindung und WebRTC-Offer laufen parallel; das ICE-Gathering bricht kurz nach dem ersten `srflx`-Kandidaten (max. 0,9 s statt 3,0 s) ab – spart ~3–5 Sekunden beim Aufnahmestart.
+
 ## 1.13.2
 
 - **PV-Reserve-Automatik Statussymbol (`app.js`, `styles.css`, `byd-speicher-steuerung-card.js`):**

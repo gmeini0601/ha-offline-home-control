@@ -53,6 +53,7 @@ _HA_CAMERAS_TEMPLATE = """{%- set ns = namespace(items=[]) -%}
   {%- set area = (area_name(dev_area_id) if dev_area_id else '') or (area_name(did) if did else '') or area_name(st.entity_id) or '' -%}
   {%- set ns.items = ns.items + [{
     "entity_id": st.entity_id,
+    "device_id": did or "",
     "friendly_name": st.attributes.get("friendly_name", st.name),
     "state": st.state,
     "area": area or "",
@@ -564,6 +565,7 @@ class HomeAssistantClient:
             )
             state_str = str(item.get("state") or "").lower()
             online = state_str not in ("unavailable", "unknown")
+            ha_device_id = str(item.get("device_id") or "").strip()
 
             cameras.append(
                 Device(
@@ -581,6 +583,7 @@ class HomeAssistantClient:
                     model=model,
                     ha_entity_id=entity_id,
                     online=online,
+                    extra={"ha_device_id": ha_device_id} if ha_device_id else {},
                 )
             )
 

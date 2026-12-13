@@ -2236,6 +2236,11 @@ body.family-locked #family-mode-btn {
   color: #a8e6b8;
 }
 
+.recording-trigger-pill.preroll {
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+}
+
 .recording-size {
   font-size: 0.7rem;
   color: var(--text-muted);
@@ -3018,6 +3023,11 @@ html[data-theme="light"] .recording-trigger-pill.doorbell {
 html[data-theme="light"] .recording-trigger-pill.person {
   background: #dcfce7;
   color: #166534;
+}
+
+html[data-theme="light"] .recording-trigger-pill.preroll {
+  background: #e0f2fe;
+  color: #0369a1;
 }
 
 html[data-theme="light"] .empty-state {

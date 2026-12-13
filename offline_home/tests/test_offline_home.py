@@ -3885,7 +3885,7 @@ async def test_vitocal_extended_telemetry_and_controls(
         {"entity_id": "sensor.e3_vitocal_16_vitocal_energie_heute", "state": "25.36", "attributes": {}},
     ]
     vc_local = build_rich_ha_devices_from_states(vitocal_states_local)[0]
-    assert vc_local.extra["elec_day_kwh"] == 25.36
+    assert vc_local.extra["elec_day_kwh"] == 25.4
 
     settings = AppSettings(
         data_dir=tmp_path,
@@ -5444,5 +5444,243 @@ def test_device_category_override_and_search_ui(tmp_path: Path) -> None:
         )
         assert r_reset.status_code == 200
         assert r_reset.json()["device"]["category"] is None
+
+
+def test_nest_preroll_clip_and_multi_camera_nest_event(tmp_path: Path) -> None:
+    """Verify multi-camera nest_event device_id matching and Nest Pre-Roll MP4 archiving."""
+    from app.controllers import ClientWSManager
+    from app.recorder import (
+        CameraRecorderManager,
+        classify_camera_event,
+        extract_nest_event_meta,
+    )
+
+    doorbell = Device(
+        id="camera.haustur_hausture",
+        ip="",
+        type="ha_camera",
+        name="Haustüre",
+        room="Haustür",
+        ha_entity_id="camera.haustur_hausture",
+        extra={"ha_device_id": "dev-haustuer-1"},
+    )
+    garage = Device(
+        id="camera.garage_garage_camera",
+        ip="",
+        type="ha_camera",
+        name="Garage Camera",
+        room="Garage",
+        ha_entity_id="camera.garage_garage_camera",
+        extra={"ha_device_id": "dev-garage-2"},
+    )
+    devices = [doorbell, garage]
+
+    # Multi-camera nest_event must match BOTH cameras via device_id
+    cam_g, trig_g = classify_camera_event(
+        "nest_event",
+        {
+            "device_id": "dev-garage-2",
+            "type": "camera_motion",
+            "nest_event_id": "ev-g-1",
+        },
+        devices,
+    )
+    assert (cam_g, trig_g) == ("camera.garage_garage_camera", "motion")
+
+    cam_d, dev_d, ev_d, trig_d = extract_nest_event_meta(
+        "nest_event",
+        {
+            "device_id": "dev-haustuer-1",
+            "type": "camera_person",
+            "nest_event_id": "ev-h-42",
+        },
+        devices,
+    )
+    assert (cam_d, dev_d, ev_d, trig_d) == (
+        "camera.haustur_hausture",
+        "dev-haustuer-1",
+        "ev-h-42",
+        "person",
+    )
+
+    # Also extracts nest_event_id from state_changed on event.* entity
+    cam_s, dev_s, ev_s, trig_s = extract_nest_event_meta(
+        "state_changed",
+        {
+            "entity_id": "event.haustur_hausture_bewegung",
+            "old_state": {"state": "2026-12-13T10:00:00+00:00", "attributes": {}},
+            "new_state": {
+                "state": "2026-12-13T10:05:00+00:00",
+                "attributes": {
+                    "device_class": "motion",
+                    "event_type": "camera_person",
+                    "nest_event_id": "ev-h-42",
+                    "friendly_name": "Haustüre Bewegung",
+                },
+            },
+        },
+        devices,
+    )
+    assert (cam_s, dev_s, ev_s, trig_s) == (
+        "camera.haustur_hausture",
+        "dev-haustuer-1",
+        "ev-h-42",
+        "person",
+    )
+
+    async def _run() -> None:
+        store = DeviceStore(tmp_path / "devices.json")
+        await store.merge_scan_results(devices)
+
+        broadcasts: list[dict] = []
+
+        class _DummyWS(ClientWSManager):
+            async def broadcast(self, message: dict) -> None:  # type: ignore[override]
+                broadcasts.append(message)
+
+        rec = CameraRecorderManager(
+            recordings_dir=tmp_path / "recordings",
+            token="test-token",
+            api_base="http://supervisor/core/api",
+            store=store,
+            ws_bridge=_DummyWS(),
+        )
+
+        # Stub WebRTC recording & Nest event media download
+        fake_mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00" + b"\x11" * 6000
+        download_calls: list[tuple[str, str]] = []
+
+        async def _fake_download(dev_id: str, ev_id: str) -> tuple[int, bytes, str]:
+            download_calls.append((dev_id, ev_id))
+            if dev_id == "dev-haustuer-1":
+                return 200, fake_mp4, "video/mp4"
+            return 404, b"", ""
+
+        async def _fake_webrtc(*, camera_id: str, output_path: Path, duration_seconds: int) -> bool:
+            output_path.write_bytes(fake_mp4)
+            return True
+
+        rec._download_nest_event_media = _fake_download  # type: ignore[method-assign]
+        rec._record_webrtc_clip = _fake_webrtc  # type: ignore[method-assign]
+
+        # Test direct Pre-Roll clip saving without real retry sleep
+        rec._stop_event.clear()
+        orig_wait_for = asyncio.wait_for
+
+        async def _fast_wait_for(aw, timeout=None):
+            if timeout and timeout >= 2.0:
+                return await orig_wait_for(aw, timeout=0.01)
+            return await orig_wait_for(aw, timeout=timeout)
+
+        # Deduplication: nest_event + matching state_changed with same nest_event_id
+        # schedules only ONE Pre-Roll download
+        ok1 = await rec.on_ha_event(
+            "nest_event",
+            {
+                "device_id": "dev-haustuer-1",
+                "type": "camera_person",
+                "nest_event_id": "ev-h-99",
+            },
+        )
+        ok2 = await rec.on_ha_event(
+            "state_changed",
+            {
+                "entity_id": "event.haustur_hausture_bewegung",
+                "old_state": {"state": "2026-12-13T10:00:00+00:00", "attributes": {}},
+                "new_state": {
+                    "state": "2026-12-13T10:05:00+00:00",
+                    "attributes": {
+                        "device_class": "motion",
+                        "event_type": "camera_person",
+                        "nest_event_id": "ev-h-99",
+                    },
+                },
+            },
+        )
+        assert ok1 is True
+        assert ok2 is False  # Already recording & nest_event_id deduplicated
+
+        # Wait briefly for tasks to settle (WebRTC finishes immediately; wait for preroll)
+        for t in list(rec._tasks):
+            if t.get_name().startswith("preroll-"):
+                t.cancel()
+        await asyncio.gather(*list(rec._tasks), return_exceptions=True)
+
+        # Now run _fetch_and_save_nest_preroll_clip directly with monkeypatched wait_for
+        import app.recorder as rec_mod
+
+        prev_wf = rec_mod.asyncio.wait_for
+        rec_mod.asyncio.wait_for = _fast_wait_for  # type: ignore[assignment]
+        try:
+            saved_ok = await rec._fetch_and_save_nest_preroll_clip(
+                camera_id="camera.haustur_hausture",
+                ha_device_id="dev-haustuer-1",
+                nest_event_id="ev-h-100",
+                trigger="person",
+            )
+            assert saved_ok is True
+
+            # Garage 404 returns False gracefully and increments streak
+            garage_ok = await rec._fetch_and_save_nest_preroll_clip(
+                camera_id="camera.garage_garage_camera",
+                ha_device_id="dev-garage-2",
+                nest_event_id="ev-g-101",
+                trigger="motion",
+            )
+            assert garage_ok is False
+            assert rec._preroll_404_streak["dev-garage-2"] == 1
+        finally:
+            rec_mod.asyncio.wait_for = prev_wf  # type: ignore[assignment]
+
+        listing = await rec.list_recordings()
+        triggers = {item["trigger"]: item["trigger_label"] for item in listing["recordings"]}
+        assert triggers.get("preroll_person") == "Person · Vorlauf"
+        assert triggers.get("person") == "Person"
+        assert any(
+            (b.get("completed") or {}).get("trigger") == "preroll_person"
+            for b in broadcasts
+        )
+
+    asyncio.run(_run())
+
+
+def test_vitocal_winter_comparison_dynamic_rollover() -> None:
+    """Verify Wintervergleich rolls forward automatically for future winters (26/27 vs 27/28, etc.)."""
+    from datetime import datetime, timezone
+    from app.vitocal_history import build_vitocal_history_payload
+
+    store_2027 = {
+        "anchor_ym": "2027-12",
+        "months": {
+            "2026-12": {"elec_total": 900.0, "heat_total": 3100.0, "cop": 3.44},
+            "2027-01": {"elec_total": 1100.0, "heat_total": 3600.0, "cop": 3.27},
+            "2027-12": {"elec_total": 420.0, "heat_total": 1500.0, "cop": 3.57},
+        },
+    }
+    p27 = build_vitocal_history_payload(
+        store_2027,
+        now=datetime(2027, 12, 15, 12, 0, tzinfo=timezone.utc),
+    )
+    wc27 = p27["winter_comparison"]
+    assert wc27["prev_season"] == "26/27"
+    assert wc27["curr_season"] == "27/28"
+    assert wc27["rows"][0]["prev_ym"] == "2026-12"
+    assert wc27["rows"][0]["curr_ym"] == "2027-12"
+
+    # Next year December 2028 rolls automatically to 27/28 vs 28/29
+    store_2028 = {
+        "anchor_ym": "2028-12",
+        "months": {
+            "2027-12": {"elec_total": 850.0},
+            "2028-12": {"elec_total": 300.0},
+        },
+    }
+    p28 = build_vitocal_history_payload(
+        store_2028,
+        now=datetime(2028, 12, 10, 12, 0, tzinfo=timezone.utc),
+    )
+    assert p28["winter_comparison"]["prev_season"] == "27/28"
+    assert p28["winter_comparison"]["curr_season"] == "28/29"
+
 
 

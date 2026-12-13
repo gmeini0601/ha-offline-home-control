@@ -11,6 +11,9 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
+
+import aiohttp
 
 from .controllers import ClientWSManager
 from .ha_ws import _connect_and_auth_ha_ws
@@ -23,7 +26,14 @@ TRIGGER_LABELS: dict[str, str] = {
     "person": "Person",
     "motion": "Bewegung",
     "manual": "Manuell",
+    "preroll_doorbell": "Klingeln · Vorlauf",
+    "preroll_person": "Person · Vorlauf",
+    "preroll_motion": "Bewegung · Vorlauf",
 }
+
+_WEBRTC_CONFIG_TTL_SECONDS = 600.0
+_ICE_MAX_GATHER_SECONDS = 0.9
+_ICE_POST_SRFLX_GRACE_SECONDS = 0.12
 
 _EVENT_SUFFIX_RE = re.compile(
     r"_(bewegung|klingeln|motion|doorbell|person|chime|sound|geraeusch)$",
@@ -96,12 +106,35 @@ def _match_camera_for_event_entity(
     return None
 
 
+def _match_camera_by_ha_device_id(
+    ha_device_id: str,
+    devices: list[Device],
+    device_to_camera: dict[str, str] | None = None,
+) -> Device | None:
+    """Resolve an HA device_id (from nest_event) to its ha_camera Device."""
+    if not ha_device_id:
+        return None
+    cameras = [d for d in devices if d.type == "ha_camera"]
+    if not cameras:
+        return None
+
+    mapped_eid = (device_to_camera or {}).get(ha_device_id)
+    for cam in cameras:
+        cam_eid = cam.ha_entity_id or cam.id
+        if mapped_eid and cam_eid == mapped_eid:
+            return cam
+        if isinstance(cam.extra, dict) and str(cam.extra.get("ha_device_id") or "") == ha_device_id:
+            return cam
+    return None
+
+
 def classify_camera_event(
     event_type: str,
     event_data: dict[str, Any],
     devices: list[Device],
     *,
     trigger_mode: str = "all",
+    device_to_camera: dict[str, str] | None = None,
 ) -> tuple[str | None, str]:
     """Return (camera_entity_id, trigger_kind) if an HA event should trigger recording."""
     if not isinstance(event_data, dict):
@@ -162,9 +195,15 @@ def classify_camera_event(
             trigger_kind = "motion"
         else:
             return None, ""
-        # Match doorbell camera for doorbell_chime, or fallback if single camera
+
+        # 1. Exact match via HA device_id (works cleanly for multi-camera setups)
+        ev_dev_id = str(event_data.get("device_id") or "").strip()
+        if ev_dev_id:
+            camera = _match_camera_by_ha_device_id(ev_dev_id, devices, device_to_camera)
+
+        # 2. Doorbell hint or single-camera fallback
         cameras = [d for d in devices if d.type == "ha_camera"]
-        if trigger_kind == "doorbell":
+        if camera is None and trigger_kind == "doorbell":
             for cam in cameras:
                 h = f"{cam.id} {cam.name} {cam.model or ''}".lower()
                 if any(k in h for k in ("haustür", "haustur", "doorbell", "klingel")):
@@ -184,6 +223,55 @@ def classify_camera_event(
         return None, ""
 
     return camera.ha_entity_id or camera.id, trigger_kind
+
+
+def extract_nest_event_meta(
+    event_type: str,
+    event_data: dict[str, Any],
+    devices: list[Device],
+    *,
+    trigger_mode: str = "all",
+    device_to_camera: dict[str, str] | None = None,
+    camera_to_device: dict[str, str] | None = None,
+) -> tuple[str | None, str | None, str | None, str]:
+    """Extract (camera_entity_id, ha_device_id, nest_event_id, trigger_kind) for Nest Pre-Roll clips."""
+    camera_id, trigger_kind = classify_camera_event(
+        event_type,
+        event_data,
+        devices,
+        trigger_mode=trigger_mode,
+        device_to_camera=device_to_camera,
+    )
+    if not camera_id or not trigger_kind:
+        return None, None, None, ""
+
+    nest_event_id = ""
+    ha_device_id = ""
+
+    if event_type == "nest_event":
+        nest_event_id = str(event_data.get("nest_event_id") or "").strip()
+        ha_device_id = str(event_data.get("device_id") or "").strip()
+    elif event_type == "state_changed":
+        new_state = event_data.get("new_state") or {}
+        attrs = new_state.get("attributes") or {} if isinstance(new_state, dict) else {}
+        nest_event_id = str(attrs.get("nest_event_id") or "").strip()
+
+    if not nest_event_id:
+        return None, None, None, ""
+
+    if not ha_device_id:
+        ha_device_id = str((camera_to_device or {}).get(camera_id) or "").strip()
+    if not ha_device_id:
+        for dev in devices:
+            if dev.type == "ha_camera" and (dev.ha_entity_id or dev.id) == camera_id:
+                if isinstance(dev.extra, dict):
+                    ha_device_id = str(dev.extra.get("ha_device_id") or "").strip()
+                break
+
+    if not ha_device_id:
+        return None, None, None, ""
+
+    return camera_id, ha_device_id, nest_event_id, trigger_kind
 
 
 class CameraRecorderManager:
@@ -218,7 +306,15 @@ class CameraRecorderManager:
         self._last_started: dict[str, float] = {}
         self._tasks: set[asyncio.Task] = set()
         self._cleanup_task: asyncio.Task | None = None
+        self._warmup_task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
+
+        # Pre-warmed HA camera metadata & WebRTC client config cache
+        self._device_to_camera: dict[str, str] = {}
+        self._camera_to_device: dict[str, str] = {}
+        self._webrtc_config_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._seen_nest_events: dict[str, float] = {}
+        self._preroll_404_streak: dict[str, int] = {}
 
     @property
     def active_cameras(self) -> list[str]:
@@ -234,16 +330,22 @@ class CameraRecorderManager:
             self._cleanup_task = asyncio.create_task(
                 self._retention_loop(), name="recording-retention-cleanup"
             )
+        if self.token and (not self._warmup_task or self._warmup_task.done()):
+            self._warmup_task = asyncio.create_task(
+                self._warm_up_cameras(), name="recording-camera-warmup"
+            )
 
     async def stop(self) -> None:
         self._stop_event.set()
-        if self._cleanup_task:
-            self._cleanup_task.cancel()
-            try:
-                await self._cleanup_task
-            except asyncio.CancelledError:
-                pass
-            self._cleanup_task = None
+        for bg_task_attr in ("_cleanup_task", "_warmup_task"):
+            bg_task = getattr(self, bg_task_attr, None)
+            if bg_task is not None:
+                bg_task.cancel()
+                try:
+                    await bg_task
+                except asyncio.CancelledError:
+                    pass
+                setattr(self, bg_task_attr, None)
 
         for task in list(self._tasks):
             task.cancel()
@@ -251,6 +353,100 @@ class CameraRecorderManager:
             await asyncio.gather(*self._tasks, return_exceptions=True)
             self._tasks.clear()
         self._active_cameras.clear()
+
+    def _sync_device_map_from_store(self, devices: list[Device]) -> None:
+        for dev in devices:
+            if dev.type != "ha_camera":
+                continue
+            cam_eid = dev.ha_entity_id or dev.id
+            ha_dev_id = str(dev.extra.get("ha_device_id") or "").strip() if isinstance(dev.extra, dict) else ""
+            if ha_dev_id and cam_eid:
+                self._device_to_camera[ha_dev_id] = cam_eid
+                self._camera_to_device[cam_eid] = ha_dev_id
+
+    async def _warm_up_cameras(self) -> None:
+        """Pre-load HA camera device_id mappings and cache WebRTC client configs."""
+        if not self.token:
+            return
+        try:
+            await asyncio.wait_for(self._stop_event.wait(), timeout=1.5)
+            return
+        except asyncio.TimeoutError:
+            pass
+
+        ha_ws = None
+        try:
+            ha_ws = await _connect_and_auth_ha_ws(self.api_base, self.token)
+            await ha_ws.send(json.dumps({"id": 1, "type": "config/entity_registry/list"}))
+            raw = await asyncio.wait_for(ha_ws.recv(), timeout=8)
+            msg = json.loads(raw)
+            camera_eids: list[str] = []
+            if msg.get("success") and isinstance(msg.get("result"), list):
+                for entry in msg["result"]:
+                    if not isinstance(entry, dict):
+                        continue
+                    eid = str(entry.get("entity_id") or "")
+                    did = str(entry.get("device_id") or "")
+                    if eid.startswith("camera."):
+                        camera_eids.append(eid)
+                        if did:
+                            self._device_to_camera[did] = eid
+                            self._camera_to_device[eid] = did
+
+            req_id = 2
+            warmed = 0
+            for cam_eid in camera_eids:
+                if self._stop_event.is_set():
+                    break
+                await ha_ws.send(
+                    json.dumps(
+                        {
+                            "id": req_id,
+                            "type": "camera/webrtc/get_client_config",
+                            "entity_id": cam_eid,
+                        }
+                    )
+                )
+                cfg_raw = await asyncio.wait_for(ha_ws.recv(), timeout=6)
+                cfg_msg = json.loads(cfg_raw)
+                if cfg_msg.get("success") and isinstance(cfg_msg.get("result"), dict):
+                    self._webrtc_config_cache[cam_eid] = (time.monotonic(), cfg_msg["result"])
+                    warmed += 1
+                req_id += 1
+
+            if camera_eids:
+                logger.info(
+                    "Kamera-Recorder vorgewärmt: %d Kamera(s) zugeordnet, %d WebRTC-Configs gecacht.",
+                    len(self._device_to_camera),
+                    warmed,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Kamera-Vorwärmung übersprungen: %s", exc)
+        finally:
+            if ha_ws is not None:
+                try:
+                    await ha_ws.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _get_cached_webrtc_config(self, camera_id: str) -> dict[str, Any] | None:
+        cached = self._webrtc_config_cache.get(camera_id)
+        if not cached:
+            return None
+        ts, cfg = cached
+        if time.monotonic() - ts > _WEBRTC_CONFIG_TTL_SECONDS:
+            self._webrtc_config_cache.pop(camera_id, None)
+            return None
+        return cfg
+
+    def _ha_api_bases(self) -> list[str]:
+        base = self.api_base.rstrip("/")
+        bases = [base]
+        if base == "http://supervisor/core/api":
+            bases.append("http://127.0.0.1:8123/api")
+        return bases
 
     async def _retention_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -299,26 +495,180 @@ class CameraRecorderManager:
         return removed
 
     async def on_ha_event(self, event_type: str, event_data: dict[str, Any]) -> bool:
-        """Inspect an HA event and spawn a background recording if matched."""
+        """Inspect an HA event and spawn Nest Pre-Roll clip archiving + Turbo WebRTC recording."""
         if not self.enabled or not self.token:
             return False
 
         devices = await self.store.list_devices()
+        self._sync_device_map_from_store(devices)
+
         camera_id, trigger_kind = classify_camera_event(
             event_type,
             event_data,
             devices,
             trigger_mode=self.trigger_mode,
+            device_to_camera=self._device_to_camera,
         )
         if not camera_id or not trigger_kind:
             return False
 
-        return self._schedule_recording(
+        preroll_scheduled = False
+        pr_cam, ha_dev_id, nest_event_id, pr_trigger = extract_nest_event_meta(
+            event_type,
+            event_data,
+            devices,
+            trigger_mode=self.trigger_mode,
+            device_to_camera=self._device_to_camera,
+            camera_to_device=self._camera_to_device,
+        )
+        if pr_cam and ha_dev_id and nest_event_id and pr_trigger:
+            preroll_scheduled = self._schedule_nest_preroll_clip(
+                pr_cam,
+                ha_device_id=ha_dev_id,
+                nest_event_id=nest_event_id,
+                trigger=pr_trigger,
+            )
+
+        webrtc_scheduled = self._schedule_recording(
             camera_id,
             trigger=trigger_kind,
             duration_seconds=self.duration_seconds,
             respect_cooldown=True,
         )
+        return webrtc_scheduled or preroll_scheduled
+
+    def _schedule_nest_preroll_clip(
+        self,
+        camera_id: str,
+        *,
+        ha_device_id: str,
+        nest_event_id: str,
+        trigger: str,
+    ) -> bool:
+        """Archive Google Nest's Pre-Roll event MP4 clip (deduplicated by nest_event_id)."""
+        now = time.monotonic()
+        # Prune stale event IDs (> 30 min)
+        stale_keys = [k for k, ts in self._seen_nest_events.items() if now - ts > 1800.0]
+        for k in stale_keys:
+            self._seen_nest_events.pop(k, None)
+
+        dedup_key = f"{ha_device_id}:{nest_event_id}"
+        if dedup_key in self._seen_nest_events:
+            return False
+        self._seen_nest_events[dedup_key] = now
+
+        task = asyncio.create_task(
+            self._fetch_and_save_nest_preroll_clip(
+                camera_id=camera_id,
+                ha_device_id=ha_device_id,
+                nest_event_id=nest_event_id,
+                trigger=trigger,
+            ),
+            name=f"preroll-{camera_id}",
+        )
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return True
+
+    async def _download_nest_event_media(
+        self,
+        ha_device_id: str,
+        nest_event_id: str,
+    ) -> tuple[int, bytes, str]:
+        """Fetch /api/nest/event_media/{device_id}/{event_id} from Home Assistant."""
+        assert self.token is not None
+        headers = {"Authorization": f"Bearer {self.token}"}
+        path_suffix = f"/nest/event_media/{quote(ha_device_id, safe='')}/{quote(nest_event_id, safe='')}"
+        timeout = aiohttp.ClientTimeout(total=10.0)
+        last_status = 0
+
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            for base in self._ha_api_bases():
+                url = f"{base}{path_suffix}"
+                try:
+                    async with session.get(url, headers=headers) as resp:
+                        last_status = resp.status
+                        if resp.status == 200:
+                            data = await resp.read()
+                            ct = str(resp.headers.get("Content-Type") or "").lower()
+                            return 200, data, ct
+                        if resp.status == 404:
+                            return 404, b"", ""
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Nest Event-Media Abruf %s fehlgeschlagen: %s", url, exc)
+        return last_status, b"", ""
+
+    async def _fetch_and_save_nest_preroll_clip(
+        self,
+        *,
+        camera_id: str,
+        ha_device_id: str,
+        nest_event_id: str,
+        trigger: str,
+    ) -> bool:
+        """Retry fetching a Google Nest Pre-Roll MP4 clip from HA and persist it locally."""
+        delays = (2.5, 5.0) if self._preroll_404_streak.get(ha_device_id, 0) >= 3 else (2.0, 4.0, 6.0, 8.0)
+        mp4_bytes: bytes | None = None
+
+        for delay in delays:
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
+                return False
+            except asyncio.TimeoutError:
+                pass
+
+            status, data, content_type = await self._download_nest_event_media(
+                ha_device_id, nest_event_id
+            )
+            if status == 200 and len(data) > 4096 and (
+                "video/mp4" in content_type or b"ftyp" in data[:64]
+            ):
+                mp4_bytes = data
+                self._preroll_404_streak[ha_device_id] = 0
+                break
+            if status == 200:
+                # HA returned an image/snapshot rather than MP4 video; stop retrying
+                return False
+
+        if not mp4_bytes:
+            self._preroll_404_streak[ha_device_id] = self._preroll_404_streak.get(ha_device_id, 0) + 1
+            logger.debug(
+                "Kein Nest Vorlauf-MP4 für %s verfügbar (Event %s).",
+                camera_id,
+                nest_event_id[:16],
+            )
+            return False
+
+        self.recordings_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        slug = _camera_slug(camera_id)
+        preroll_trigger = f"preroll_{trigger}" if f"preroll_{trigger}" in TRIGGER_LABELS else "preroll_motion"
+        final_name = f"{stamp}__{slug}__{preroll_trigger}.mp4"
+        final_path = self.recordings_dir / final_name
+        part_path = self.recordings_dir / f".{stamp}__{slug}__{preroll_trigger}.part.mp4"
+
+        try:
+            part_path.write_bytes(mp4_bytes)
+            os.replace(part_path, final_path)
+            devices = await self.store.list_devices()
+            saved_meta = self._build_entry(final_path, devices)
+            logger.info(
+                "Nest Vorlauf-Clip gespeichert: %s (%.1f KB)",
+                final_name,
+                len(mp4_bytes) / 1024.0,
+            )
+            await self.ws_bridge.broadcast(
+                {
+                    "type": "recording_status",
+                    "active_cameras": self.active_cameras,
+                    "completed": saved_meta,
+                }
+            )
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Nest Vorlauf-Clip speichern für %s fehlgeschlagen: %s", camera_id, exc)
+            part_path.unlink(missing_ok=True)
+            return False
 
     def start_manual_recording(
         self,
@@ -451,7 +801,7 @@ class CameraRecorderManager:
         output_path: Path,
         duration_seconds: int,
     ) -> bool:
-        """Connect to Home Assistant WebRTC API using aiortc and write MP4 (video + audio)."""
+        """Connect to Home Assistant WebRTC API using aiortc (Turbo startup) and write MP4."""
         from aiortc import (
             RTCConfiguration,
             RTCIceServer,
@@ -461,26 +811,38 @@ class CameraRecorderManager:
         from aiortc.contrib.media import MediaRecorder
 
         assert self.token is not None
+        t_start = time.monotonic()
         ha_ws = None
+        ws_task: asyncio.Task | None = None
         pc = None
         recorder = None
         tracks_received = 0
+        used_cached_cfg = False
 
         try:
-            ha_ws = await _connect_and_auth_ha_ws(self.api_base, self.token)
-            await ha_ws.send(
-                json.dumps(
-                    {
-                        "id": 1,
-                        "type": "camera/webrtc/get_client_config",
-                        "entity_id": camera_id,
-                    }
+            # Start HA WebSocket connect in parallel while preparing WebRTC offer & ICE
+            ws_task = asyncio.create_task(_connect_and_auth_ha_ws(self.api_base, self.token))
+            cfg = self._get_cached_webrtc_config(camera_id)
+
+            if cfg is not None:
+                used_cached_cfg = True
+            else:
+                ha_ws = await ws_task
+                await ha_ws.send(
+                    json.dumps(
+                        {
+                            "id": 1,
+                            "type": "camera/webrtc/get_client_config",
+                            "entity_id": camera_id,
+                        }
+                    )
                 )
-            )
-            cfg_msg = json.loads(await asyncio.wait_for(ha_ws.recv(), timeout=8))
-            cfg = cfg_msg.get("result") if cfg_msg.get("success") else {}
-            if not isinstance(cfg, dict):
-                cfg = {}
+                cfg_msg = json.loads(await asyncio.wait_for(ha_ws.recv(), timeout=8))
+                cfg = cfg_msg.get("result") if cfg_msg.get("success") else {}
+                if not isinstance(cfg, dict):
+                    cfg = {}
+                else:
+                    self._webrtc_config_cache[camera_id] = (time.monotonic(), cfg)
 
             ice_servers: list[RTCIceServer] = []
             for srv in (cfg.get("configuration") or {}).get("iceServers", []):
@@ -519,9 +881,23 @@ class CameraRecorderManager:
             offer = await pc.createOffer()
             await pc.setLocalDescription(offer)
 
-            t0 = time.monotonic()
-            while pc.iceGatheringState != "complete" and time.monotonic() - t0 < 3.0:
-                await asyncio.sleep(0.05)
+            # Fast ICE gathering: proceed shortly after first srflx candidate (max 0.9s vs 3.0s)
+            t_ice = time.monotonic()
+            srflx_seen_at: float | None = None
+            while pc.iceGatheringState != "complete":
+                elapsed = time.monotonic() - t_ice
+                if elapsed >= _ICE_MAX_GATHER_SECONDS:
+                    break
+                sdp_now = pc.localDescription.sdp if pc.localDescription else ""
+                if " typ srflx " in sdp_now:
+                    if srflx_seen_at is None:
+                        srflx_seen_at = elapsed
+                    elif elapsed - srflx_seen_at >= _ICE_POST_SRFLX_GRACE_SECONDS:
+                        break
+                await asyncio.sleep(0.025)
+
+            if ha_ws is None:
+                ha_ws = await ws_task
 
             await ha_ws.send(
                 json.dumps(
@@ -547,12 +923,18 @@ class CameraRecorderManager:
                         answer_sdp = ev["answer"]
                         break
                     if ev_type == "error":
+                        if used_cached_cfg:
+                            self._webrtc_config_cache.pop(camera_id, None)
                         raise RuntimeError(ev.get("message") or "HA WebRTC-Fehler")
                 elif msg.get("type") == "result" and msg.get("id") == 2 and msg.get("success") is False:
+                    if used_cached_cfg:
+                        self._webrtc_config_cache.pop(camera_id, None)
                     err = msg.get("error") or {}
                     raise RuntimeError(err.get("message") or "HA WebRTC-Offer abgelehnt")
 
             if not answer_sdp:
+                if used_cached_cfg:
+                    self._webrtc_config_cache.pop(camera_id, None)
                 raise RuntimeError("Keine SDP-Antwort von Home Assistant erhalten.")
 
             await pc.setRemoteDescription(
@@ -564,6 +946,13 @@ class CameraRecorderManager:
                 await asyncio.wait_for(video_ready.wait(), timeout=8.0)
             except asyncio.TimeoutError:
                 pass
+
+            logger.info(
+                "WebRTC-Stream für %s bereit nach %.2fs (Cache=%s).",
+                camera_id,
+                time.monotonic() - t_start,
+                "ja" if used_cached_cfg else "nein",
+            )
 
             # Record for the configured duration (or until shutdown)
             try:
@@ -583,6 +972,18 @@ class CameraRecorderManager:
                     await pc.close()
                 except Exception:  # noqa: BLE001
                     pass
+            if ha_ws is None and ws_task is not None:
+                if not ws_task.done():
+                    ws_task.cancel()
+                    try:
+                        await ws_task
+                    except BaseException:  # noqa: BLE001
+                        pass
+                else:
+                    try:
+                        ha_ws = ws_task.result()
+                    except Exception:  # noqa: BLE001
+                        ha_ws = None
             if ha_ws is not None:
                 try:
                     await ha_ws.close()

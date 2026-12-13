@@ -4011,8 +4011,8 @@
   }
 
   function triggerIconFor(trigger) {
-    if (trigger === "doorbell") return "🔔";
-    if (trigger === "person") return "🚶";
+    if (trigger === "doorbell" || trigger === "preroll_doorbell") return "🔔";
+    if (trigger === "person" || trigger === "preroll_person") return "🚶";
     if (trigger === "manual") return "⏺";
     return "⚡";
   }
@@ -4066,8 +4066,10 @@
     elRecordingsList.innerHTML = state.recordings
       .map((item) => {
         const active = item.filename === state.selectedRecordingFile;
-        const trigClass =
-          item.trigger === "doorbell"
+        const isPreroll = String(item.trigger || "").startsWith("preroll_");
+        const trigClass = isPreroll
+          ? "preroll"
+          : item.trigger === "doorbell"
             ? "doorbell"
             : item.trigger === "person"
               ? "person"
