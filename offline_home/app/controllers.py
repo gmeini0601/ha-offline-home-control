@@ -1362,9 +1362,12 @@ class DeviceControllerManager:
                             {"type": "device_update", "device": updated.model_dump(mode="json")}
                         )
 
-            # Enrich existing web devices (Epson ink levels, FRITZ!Box Guest Wi-Fi)
+            # Enrich existing web devices (Epson ink levels, FRITZ!Box Guest Wi-Fi & Mesh)
             current_devices = await self.store.list_devices()
-            enrichments = build_web_enrichments_from_states(states, current_devices)
+            ext_host = await self.ha_client.fetch_external_host(session, timeout=3.0)
+            enrichments = build_web_enrichments_from_states(
+                states, current_devices, external_host=ext_host
+            )
             for dev_id, (caps, extra) in enrichments.items():
                 updated, changed = await self.store.update_runtime_state(
                     dev_id,

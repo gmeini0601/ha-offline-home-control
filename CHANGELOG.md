@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.9.8
+
+- **FRITZ!Box ausklappbare Mesh-Übersicht (mit eigenen Offline-Home-Gerätenamen):**
+  - Neue ausklappbare **🌐 Mesh-Übersicht** direkt in der FRITZ!Box-Kachel im FRITZ!Box-Baum-Design: Mesh Master, alle FRITZ!Repeater / FRITZ!Powerline (inkl. CPU-Temperatur, sofern vorhanden) sowie weitere Heimnetz-Geräte.
+  - Automatische Zuordnung zu deinen eigenen Gerätenamen & Räumen aus Offline Home Control (sofort live nach Umbenennungen), Filter-Buttons (*Alle*, *Meine Geräte*, *WLAN*, *LAN*), Verbindungs-Badges (`WLAN`, `LAN`, `PLC`, `Gast`) und direkter Sprung in die Gerätekachel beim Antippen.
+- **FRITZ!Box Telefonie & Freigaben verfeinert:**
+  - Einzelnummer-Rufsperre (`call_deflection_0`) aus der Ansicht entfernt.
+  - **Rufsperre: Anonyme Anrufer** klar benannt inkl. Statusbeschreibung & Bestätigungsdialog.
+  - **HTTPS-Portfreigabe** zeigt jetzt automatisch den externen Host (`gmeini-ha.duckdns.org` → internes Ziel) und eine deutliche Sicherheitsabfrage vor dem Sperren/Aktivieren.
+
 ## 1.9.7
 
 - **Fix Shelly Color Bulb (`SHCB-1`) Lichteffekte:** `SHCB-1` unterstützt (genau wie der `SHRGBW2`) in der Shelly-Gen1-Firmware nur die Effekte `0–3` (*Aus, Meteor, Übergang, Blitz*). Der nicht unterstützte Effekt „Atem“ (`effect=4`, nur alte `SHBLB-1`), der HTTP 400 auslöste, wird jetzt sauber ausgeblendet und backendseitig abgefangen; zudem schaltet `set_effect` Farblampen bei aktivem Effekt automatisch in den Farbmodus.

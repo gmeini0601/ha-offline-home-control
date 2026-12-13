@@ -4859,6 +4859,381 @@ html[data-theme="light"] .router-qr-frame {
   background: rgba(15, 23, 42, 0.92);
 }
 
+/* ============================================================================
+   FRITZ!Box Collapsible Mesh Topology Tree (v1.9.8)
+   ============================================================================ */
+
+.mesh-details .detail-collapsible-summary {
+  padding: 12px 14px;
+  font-size: 0.88rem;
+  color: var(--text-primary);
+}
+
+.mesh-summary-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mesh-summary-meta {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-left: auto;
+  margin-right: 8px;
+  white-space: nowrap;
+}
+
+.mesh-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 2px 6px;
+}
+
+.mesh-filter-pill {
+  appearance: none;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.mesh-filter-pill.active {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+}
+
+.mesh-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mesh-node {
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.025);
+  overflow: hidden;
+}
+
+.mesh-node.is-master {
+  border-color: rgba(56, 189, 248, 0.36);
+  background: rgba(56, 189, 248, 0.06);
+}
+
+.mesh-node.is-child {
+  margin-left: 14px;
+  position: relative;
+}
+
+.mesh-node.is-child::before {
+  content: "";
+  position: absolute;
+  left: -10px;
+  top: -10px;
+  width: 10px;
+  height: 28px;
+  border-left: 2px solid rgba(56, 189, 248, 0.42);
+  border-bottom: 2px solid rgba(56, 189, 248, 0.42);
+  border-bottom-left-radius: 8px;
+  pointer-events: none;
+}
+
+.mesh-node-head {
+  width: 100%;
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.mesh-node-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mesh-node-ico {
+  font-size: 1rem;
+  flex: 0 0 auto;
+}
+
+.mesh-node-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mesh-node-name {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mesh-node-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+}
+
+.mesh-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.34);
+}
+
+.mesh-badge.is-other {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-secondary);
+  border-color: rgba(148, 163, 184, 0.28);
+}
+
+.mesh-node-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.mesh-count-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-primary);
+}
+
+.mesh-chevron {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  transition: transform 0.16s ease;
+}
+
+.mesh-node.is-collapsed .mesh-chevron {
+  transform: rotate(-90deg);
+}
+
+.mesh-client-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 10px 10px 18px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mesh-client-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid transparent;
+  text-align: left;
+}
+
+.mesh-client-row::before {
+  content: "";
+  position: absolute;
+  left: -10px;
+  top: 50%;
+  width: 8px;
+  height: 1.5px;
+  background: rgba(148, 163, 184, 0.35);
+}
+
+.mesh-client-row.is-clickable {
+  cursor: pointer;
+  border-color: rgba(56, 189, 248, 0.18);
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.mesh-client-row.is-clickable:hover,
+.mesh-client-row.is-clickable:active {
+  background: rgba(56, 189, 248, 0.1);
+  border-color: rgba(56, 189, 248, 0.42);
+}
+
+.mesh-client-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mesh-client-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mesh-client-name {
+  font-size: 0.82rem;
+  font-weight: 650;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mesh-room-tag {
+  flex: 0 0 auto;
+  font-size: 0.66rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.3);
+}
+
+.mesh-client-meta {
+  font-size: 0.71rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mesh-client-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.mesh-conn-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.mesh-conn-badge.is-wlan {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+
+.mesh-conn-badge.is-lan {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+
+.mesh-conn-badge.is-plc {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fcd34d;
+}
+
+.mesh-conn-badge.is-guest {
+  background: rgba(192, 132, 252, 0.18);
+  color: #d8b4fe;
+}
+
+.mesh-conn-badge.is-active {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-secondary);
+}
+
+.mesh-open-arrow {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  opacity: 0.7;
+}
+
+.mesh-empty {
+  padding: 12px;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+/* Light theme overrides for FRITZ!Box Mesh */
+html[data-theme="light"] .mesh-filter-pill.active {
+  background: rgba(2, 132, 199, 0.12);
+  border-color: rgba(2, 132, 199, 0.45);
+  color: #0369a1;
+}
+
+html[data-theme="light"] .mesh-node {
+  background: #f8fafc;
+}
+
+html[data-theme="light"] .mesh-node.is-master {
+  background: rgba(2, 132, 199, 0.06);
+  border-color: rgba(2, 132, 199, 0.34);
+}
+
+html[data-theme="light"] .mesh-client-row {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.06);
+}
+
+html[data-theme="light"] .mesh-client-row.is-clickable {
+  border-color: rgba(2, 132, 199, 0.22);
+}
+
+html[data-theme="light"] .mesh-badge,
+html[data-theme="light"] .mesh-conn-badge.is-wlan {
+  background: rgba(2, 132, 199, 0.12);
+  color: #0369a1;
+  border-color: rgba(2, 132, 199, 0.3);
+}
+
+html[data-theme="light"] .mesh-room-tag,
+html[data-theme="light"] .mesh-conn-badge.is-lan {
+  background: rgba(5, 150, 105, 0.12);
+  color: #047857;
+  border-color: rgba(5, 150, 105, 0.28);
+}
+
+html[data-theme="light"] .mesh-conn-badge.is-plc {
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+}
+
+html[data-theme="light"] .mesh-conn-badge.is-guest {
+  background: rgba(147, 51, 234, 0.12);
+  color: #7e22ce;
+}
+
 
 
 

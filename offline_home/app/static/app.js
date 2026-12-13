@@ -4020,10 +4020,17 @@
     }
   }
 
+  let routerMeshOpen = false;
+  let routerMeshFilter = "all";
+  const routerMeshCollapsedNodes = new Set();
+
   function openDetailModal(device) {
     if (!elDetailBackdrop || !device) return;
     activeDetailDeviceId = device.id;
-    renderDetailModal(device);
+    routerMeshOpen = false;
+    routerMeshFilter = "all";
+    routerMeshCollapsedNodes.clear();
+    renderDetailModal(device, { resetScroll: true });
     elDetailBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
   }
@@ -4031,12 +4038,14 @@
   function closeDetailModal() {
     if (!elDetailBackdrop) return;
     activeDetailDeviceId = null;
+    routerMeshOpen = false;
     elDetailBackdrop.classList.add("hidden");
     document.body.style.overflow = "";
   }
 
-  function renderDetailModal(device) {
+  function renderDetailModal(device, { resetScroll = false } = {}) {
     if (!elDetailTitle || !elDetailSubtitle || !elDetailBody) return;
+    const prevScrollTop = resetScroll ? 0 : elDetailBody.scrollTop;
     const extra = device.extra || {};
     const readonly = device.safety_mode === "readonly";
     elDetailTitle.textContent = device.name;
@@ -5372,6 +5381,185 @@
         </div>
       `);
 
+      // 7.2b Ausklappbare FRITZ!Box Mesh-Ansicht (mit Offline-Home-Gerätenamen)
+      const meshData = extra.mesh && Array.isArray(extra.mesh.nodes) ? extra.mesh : null;
+      if (meshData && meshData.nodes.length > 0) {
+        const devById = new Map();
+        const devByIp = new Map();
+        const devByMac = new Map();
+        for (const d of state.devices) {
+          devById.set(d.id, d);
+          const dip = String(d.ip || "").trim().split(":")[0];
+          if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(dip)) {
+            const prev = devByIp.get(dip);
+            if (!prev || (!prev.visible && d.visible) || (prev.switch_id !== 0 && d.switch_id === 0)) {
+              devByIp.set(dip, d);
+            }
+          }
+          const dmac = String(d.mac || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+          if (dmac.length === 12) {
+            const prevM = devByMac.get(dmac);
+            if (!prevM || (!prevM.visible && d.visible) || (prevM.switch_id !== 0 && d.switch_id === 0)) {
+              devByMac.set(dmac, d);
+            }
+          }
+        }
+
+        const resolveClient = (c) => {
+          const cmac = String(c.mac || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+          const liveDev =
+            (c.device_id ? devById.get(c.device_id) : null) ||
+            (c.ip ? devByIp.get(c.ip) : null) ||
+            (cmac.length === 12 ? devByMac.get(cmac) : null) ||
+            null;
+          const displayName = (liveDev && liveDev.name) || c.name || c.host_name || c.ip;
+          const room = (liveDev && liveDev.room) || c.room || "";
+          const openId = liveDev ? liveDev.id : null;
+          const isMatched = Boolean(liveDev || c.matched);
+          return {
+            ...c,
+            displayName,
+            room,
+            openId,
+            isMatched,
+          };
+        };
+
+        let totalAll = 0;
+        let totalNamed = 0;
+        let totalWlan = 0;
+        let totalLan = 0;
+
+        const resolvedNodes = meshData.nodes.map((node) => {
+          const resolvedClients = (node.clients || []).map(resolveClient);
+          resolvedClients.sort((a, b) => a.displayName.localeCompare(b.displayName, "de", { sensitivity: "base" }));
+          for (const rc of resolvedClients) {
+            totalAll += 1;
+            if (rc.isMatched) totalNamed += 1;
+            const ct = String(rc.connection_type || "").toUpperCase();
+            if (ct === "WLAN") totalWlan += 1;
+            else if (ct === "LAN" || ct === "PLC") totalLan += 1;
+          }
+          const filtered = resolvedClients.filter((rc) => {
+            if (routerMeshFilter === "named") return rc.isMatched;
+            if (routerMeshFilter === "wlan") return String(rc.connection_type || "").toUpperCase() === "WLAN";
+            if (routerMeshFilter === "lan") {
+              const ct = String(rc.connection_type || "").toUpperCase();
+              return ct === "LAN" || ct === "PLC";
+            }
+            return true;
+          });
+          return { ...node, filteredClients: filtered, totalInNode: resolvedClients.length };
+        });
+
+        const visibleNodes = resolvedNodes.filter((n) => n.filteredClients.length > 0);
+        const meshNodeCount = Number(meshData.node_count) || resolvedNodes.filter((n) => n.role !== "other").length;
+
+        const renderMeshNode = (node) => {
+          const isMaster = node.role === "master";
+          const isOther = node.role === "other";
+          const isCollapsed = routerMeshCollapsedNodes.has(node.id);
+          const ico = isMaster ? "🌐" : node.role === "powerline" ? "🔌" : isOther ? "🔀" : "📡";
+          const badgeHtml = isMaster
+            ? `<span class="mesh-badge">Mesh Master</span>`
+            : isOther
+              ? `<span class="mesh-badge is-other">Switch / AP</span>`
+              : `<span class="mesh-badge">Mesh</span>`;
+          const tempHtml = typeof node.cpu_temp_c === "number" ? `<span>${node.cpu_temp_c} °C</span>` : "";
+
+          const clientsHtml = isCollapsed
+            ? ""
+            : `<div class="mesh-client-list">
+                ${node.filteredClients
+                  .map((c) => {
+                    const ct = String(c.connection_type || "").toUpperCase();
+                    let connCls = "is-active";
+                    let connTxt = "● Aktiv";
+                    if (c.is_guest) {
+                      connCls = "is-guest";
+                      connTxt = "📶 Gast";
+                    } else if (ct === "WLAN") {
+                      connCls = "is-wlan";
+                      connTxt = "📶 WLAN";
+                    } else if (ct === "LAN") {
+                      connCls = "is-lan";
+                      connTxt = "🔌 LAN";
+                    } else if (ct === "PLC") {
+                      connCls = "is-plc";
+                      connTxt = "⚡ PLC";
+                    }
+                    const hostDiff =
+                      c.host_name &&
+                      c.host_name.toLowerCase() !== c.displayName.toLowerCase()
+                        ? ` · ${c.host_name}`
+                        : "";
+                    const clickableAttr = c.openId
+                      ? `data-mesh-open-device="${escapeHtml(c.openId)}" role="button" tabindex="0"`
+                      : "";
+                    return `
+                      <div class="mesh-client-row ${c.openId ? "is-clickable" : ""}" ${clickableAttr}>
+                        <div class="mesh-client-main">
+                          <div class="mesh-client-top">
+                            <span class="mesh-client-name">${escapeHtml(c.displayName)}</span>
+                            ${c.room ? `<span class="mesh-room-tag">${escapeHtml(c.room)}</span>` : ""}
+                          </div>
+                          <span class="mesh-client-meta">${escapeHtml(c.ip)}${escapeHtml(hostDiff)}</span>
+                        </div>
+                        <div class="mesh-client-right">
+                          <span class="mesh-conn-badge ${connCls}">${connTxt}</span>
+                          ${c.openId ? `<span class="mesh-open-arrow" aria-hidden="true">›</span>` : ""}
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>`;
+
+          return `
+            <div class="mesh-node ${isMaster ? "is-master" : isOther ? "is-other" : "is-child"} ${isCollapsed ? "is-collapsed" : ""}">
+              <button type="button" class="mesh-node-head" data-mesh-toggle-node="${escapeHtml(node.id)}">
+                <div class="mesh-node-head-left">
+                  <span class="mesh-node-ico" aria-hidden="true">${ico}</span>
+                  <div class="mesh-node-titles">
+                    <span class="mesh-node-name">${escapeHtml(node.name)}</span>
+                    <div class="mesh-node-sub">${badgeHtml}${tempHtml}</div>
+                  </div>
+                </div>
+                <div class="mesh-node-head-right">
+                  <span class="mesh-count-pill">${node.filteredClients.length}</span>
+                  <span class="mesh-chevron" aria-hidden="true">▾</span>
+                </div>
+              </button>
+              ${clientsHtml}
+            </div>
+          `;
+        };
+
+        sections.push(`
+          <details class="detail-collapsible mesh-details" ${routerMeshOpen ? "open" : ""}>
+            <summary class="detail-collapsible-summary">
+              <span class="mesh-summary-left"><span>🌐</span><span>Mesh-Übersicht</span></span>
+              <span class="mesh-summary-meta">${totalAll} aktiv · ${meshNodeCount} Knoten</span>
+            </summary>
+            <div class="detail-collapsible-body">
+              <div class="mesh-filter-row" role="group" aria-label="Mesh-Filter">
+                <button type="button" class="mesh-filter-pill ${routerMeshFilter === "all" ? "active" : ""}" data-mesh-filter="all">Alle (${totalAll})</button>
+                <button type="button" class="mesh-filter-pill ${routerMeshFilter === "named" ? "active" : ""}" data-mesh-filter="named">Meine Geräte (${totalNamed})</button>
+                <button type="button" class="mesh-filter-pill ${routerMeshFilter === "wlan" ? "active" : ""}" data-mesh-filter="wlan">WLAN (${totalWlan})</button>
+                <button type="button" class="mesh-filter-pill ${routerMeshFilter === "lan" ? "active" : ""}" data-mesh-filter="lan">LAN (${totalLan})</button>
+              </div>
+              <div class="mesh-tree">
+                ${
+                  visibleNodes.length > 0
+                    ? visibleNodes.map(renderMeshNode).join("")
+                    : `<div class="mesh-empty">Keine aktiven Teilnehmer für diesen Filter.</div>`
+                }
+              </div>
+            </div>
+          </details>
+        `);
+      }
+
       // 7.3 Wartung & Leitung (Reconnect / Neustart + Externe IP & FRITZ!OS)
       const hasMaint = Boolean(routerEntities.reconnect || routerEntities.reboot);
       if (hasMaint || extra.external_ip || extra.update_available !== undefined) {
@@ -5417,29 +5605,15 @@
         `);
       }
 
-      // 7.4 Rufumleitung & Portfreigabe
+      // 7.4 Rufsperre (Anonyme Anrufer) & HTTPS-Portfreigabe
       const advRows = [];
-      if (routerEntities.call_deflection_0) {
-        const c0 = Boolean(extra.call_deflection_0_on);
-        advRows.push(`
-          <div class="detail-switch-row">
-            <div class="detail-switch-info">
-              <span class="detail-switch-title">Rufumleitung 1</span>
-              <span class="detail-switch-sub">${c0 ? "Aktiviert" : "Ausgeschaltet"}</span>
-            </div>
-            <button type="button" class="detail-pill ${c0 ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="router_call_deflection_0" data-ctrl-on="${!c0}">
-              ${c0 ? "An" : "Aus"}
-            </button>
-          </div>
-        `);
-      }
       if (routerEntities.call_deflection_1) {
         const c1 = Boolean(extra.call_deflection_1_on);
         advRows.push(`
           <div class="detail-switch-row">
             <div class="detail-switch-info">
-              <span class="detail-switch-title">Rufumleitung 2</span>
-              <span class="detail-switch-sub">${c1 ? "Aktiviert" : "Ausgeschaltet"}</span>
+              <span class="detail-switch-title">Rufsperre: Anonyme Anrufer</span>
+              <span class="detail-switch-sub">${c1 ? "Aktiviert · unterdrückte Nummern abweisen" : "Aus · anonyme Anrufe erlaubt"}</span>
             </div>
             <button type="button" class="detail-pill ${c1 ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="router_call_deflection_1" data-ctrl-on="${!c1}">
               ${c1 ? "An" : "Aus"}
@@ -5449,11 +5623,17 @@
       }
       if (routerEntities.port_forward_https) {
         const pf = Boolean(extra.port_forward_https_on);
+        const httpsHost = extra.port_forward_https_host || "gmeini-ha.duckdns.org";
+        const pfTarget = extra.port_forward_https_target ? ` → ${extra.port_forward_https_target}` : "";
         advRows.push(`
           <div class="detail-switch-row">
             <div class="detail-switch-info">
               <span class="detail-switch-title">HTTPS-Portfreigabe</span>
-              <span class="detail-switch-sub">${pf ? "Freigegeben (Fernzugriff)" : "Gesperrt"}</span>
+              <span class="detail-switch-sub">${
+                pf
+                  ? `Freigegeben · ${escapeHtml(httpsHost)}${escapeHtml(pfTarget)}`
+                  : `Gesperrt · ${escapeHtml(httpsHost)} nicht erreichbar`
+              }</span>
             </div>
             <button type="button" class="detail-pill ${pf ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="router_port_forward_https" data-ctrl-on="${!pf}">
               ${pf ? "An" : "Aus"}
@@ -5483,6 +5663,9 @@
     }
 
     elDetailBody.innerHTML = sections.join("");
+    if (prevScrollTop > 0) {
+      elDetailBody.scrollTop = prevScrollTop;
+    }
   }
 
   if (elDetailCloseBtn) {
@@ -5496,7 +5679,56 @@
   const tempControlDebounceTimers = new Map();
 
   if (elDetailBody) {
+    elDetailBody.addEventListener(
+      "toggle",
+      (event) => {
+        const det = event.target;
+        if (det && det.classList && det.classList.contains("mesh-details")) {
+          routerMeshOpen = Boolean(det.open);
+        }
+      },
+      true
+    );
+
     elDetailBody.addEventListener("click", (event) => {
+      const meshFilterBtn = event.target.closest("[data-mesh-filter]");
+      if (meshFilterBtn && activeDetailDeviceId) {
+        routerMeshFilter = meshFilterBtn.dataset.meshFilter || "all";
+        routerMeshOpen = true;
+        const curDev = state.devices.find((d) => d.id === activeDetailDeviceId);
+        if (curDev) renderDetailModal(curDev);
+        return;
+      }
+
+      const meshToggleNodeBtn = event.target.closest("[data-mesh-toggle-node]");
+      if (meshToggleNodeBtn && activeDetailDeviceId) {
+        const nodeId = meshToggleNodeBtn.dataset.meshToggleNode || "";
+        if (routerMeshCollapsedNodes.has(nodeId)) {
+          routerMeshCollapsedNodes.delete(nodeId);
+        } else {
+          routerMeshCollapsedNodes.add(nodeId);
+        }
+        routerMeshOpen = true;
+        const curDev = state.devices.find((d) => d.id === activeDetailDeviceId);
+        if (curDev) renderDetailModal(curDev);
+        return;
+      }
+
+      const meshOpenDevEl = event.target.closest("[data-mesh-open-device]");
+      if (meshOpenDevEl) {
+        const targetDevId = meshOpenDevEl.dataset.meshOpenDevice;
+        const targetDev = state.devices.find((d) => d.id === targetDevId);
+        if (targetDev) {
+          if (targetDev.type === "ha_camera") {
+            closeDetailModal();
+            openCameraModal(targetDev);
+          } else {
+            openDetailModal(targetDev);
+          }
+        }
+        return;
+      }
+
       const editSafetyBtn = event.target.closest("[data-open-edit-safety]");
       if (editSafetyBtn && activeDetailDeviceId) {
         const targetId = activeDetailDeviceId;
@@ -5587,10 +5819,10 @@
         toastMsg = "FRITZ!Box verbindet Internet neu…";
       } else if (action === "router_reboot") {
         toastMsg = "FRITZ!Box startet neu (ca. 2–3 Min.)…";
-      } else if (action === "router_call_deflection_0") {
-        toastMsg = payload.on ? "Rufumleitung 1 aktiviert" : "Rufumleitung 1 deaktiviert";
       } else if (action === "router_call_deflection_1") {
-        toastMsg = payload.on ? "Rufumleitung 2 aktiviert" : "Rufumleitung 2 deaktiviert";
+        toastMsg = payload.on
+          ? "Rufsperre: Anonyme Anrufer aktiviert"
+          : "Rufsperre: Anonyme Anrufer deaktiviert";
       } else if (action === "router_port_forward_https") {
         toastMsg = payload.on ? "HTTPS-Portfreigabe aktiviert" : "HTTPS-Portfreigabe gesperrt";
       } else if (action === "wallbox_start") {
@@ -5621,12 +5853,11 @@
         toastMsg = `Notstrom-Mindestreserve auf ${payload.value} % gesetzt`;
       }
 
-      // FRITZ!Box safety confirmations (Reboot, Reconnect, Main Wi-Fi OFF, Call Deflection, HTTPS Port)
+      // FRITZ!Box safety confirmations (Reboot, Reconnect, Main Wi-Fi OFF, Anonymous Call Block, HTTPS Port)
       if (
         action === "router_reboot" ||
         action === "router_reconnect" ||
         ((action === "router_wifi_24" || action === "router_wifi_5") && payload.on === false) ||
-        action === "router_call_deflection_0" ||
         action === "router_call_deflection_1" ||
         action === "router_port_forward_https"
       ) {
@@ -5637,6 +5868,10 @@
             showToast(`${dev.name}: Schaltschutz aktiv (Nur Messen)`, "info");
             return;
           }
+          const devExtra = dev.extra || {};
+          const httpsHost = devExtra.port_forward_https_host || "gmeini-ha.duckdns.org";
+          const pfTarget = devExtra.port_forward_https_target || "Home Assistant";
+          const pfExtPort = devExtra.port_forward_https_ext_port || 443;
           let title = "Sicherheitsabfrage";
           let msg = "";
           let okLabel = "Ja, ausführen";
@@ -5651,19 +5886,22 @@
           } else if (action === "router_wifi_24" || action === "router_wifi_5") {
             const band = action === "router_wifi_24" ? "2,4 GHz" : "5 GHz";
             title = `Haupt-WLAN (${band}) ausschalten?`;
-            msg = `Möchtest du das ${band}-WLAN wirklich ausschalten? Verbunde Geräte verlieren dabei die WLAN-Verbindung.`;
+            msg = `Möchtest du das ${band}-WLAN wirklich ausschalten? Verbundene Geräte verlieren dabei die WLAN-Verbindung.`;
             okLabel = "Ja, ausschalten";
           } else if (action === "router_port_forward_https") {
             title = payload.on ? "HTTPS-Portfreigabe aktivieren?" : "HTTPS-Portfreigabe sperren?";
             msg = payload.on
-              ? "Möchtest du die HTTPS-Portfreigabe für den Fernzugriff wirklich aktivieren?"
-              : "Möchtest du die HTTPS-Portfreigabe wirklich sperren? Der externe Zugriff über DuckDNS funktioniert dann nicht mehr.";
+              ? `Möchtest du die HTTPS-Portfreigabe (Port ${pfExtPort} → ${pfTarget}) für den Fernzugriff über ${httpsHost} wirklich aktivieren?`
+              : `Achtung: Wenn du die HTTPS-Portfreigabe sperrst, ist Home Assistant von außen über ${httpsHost} nicht mehr erreichbar (Zugriff dann nur noch im Heimnetz oder per WireGuard-VPN). Wirklich sperren?`;
             okLabel = payload.on ? "Ja, aktivieren" : "Ja, sperren";
           } else {
-            const nr = action === "router_call_deflection_0" ? "1" : "2";
-            title = `Rufumleitung ${nr} ${payload.on ? "aktivieren" : "deaktivieren"}?`;
-            msg = `Möchtest du Rufumleitung ${nr} wirklich ${payload.on ? "einschalten" : "ausschalten"}?`;
-            okLabel = payload.on ? "Ja, einschalten" : "Ja, ausschalten";
+            title = payload.on
+              ? "Rufsperre für anonyme Anrufer aktivieren?"
+              : "Rufsperre für anonyme Anrufer deaktivieren?";
+            msg = payload.on
+              ? "Eingehende Anrufe mit unterdrückter Rufnummer werden künftig direkt abgewiesen."
+              : "Eingehende Anrufe mit unterdrückter Rufnummer klingeln wieder normal durch.";
+            okLabel = payload.on ? "Ja, aktivieren" : "Ja, deaktivieren";
           }
           openConfirmModal({
             title,

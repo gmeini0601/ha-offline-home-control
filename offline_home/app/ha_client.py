@@ -246,6 +246,8 @@ class HomeAssistantClient:
         self.token = token
         self.api_base = api_base.rstrip("/")
         self._fallback_base = "http://127.0.0.1:8123/api"
+        self._cached_external_host: str | None = None
+        self._external_host_checked: bool = False
 
     @property
     def enabled(self) -> bool:
@@ -795,5 +797,36 @@ class HomeAssistantClient:
             )
             return False
         return True
+
+    async def fetch_external_host(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        timeout: float = 3.0,
+    ) -> str | None:
+        """Fetch and cache the Home Assistant external_url hostname via GET /config."""
+        if not self.enabled:
+            return None
+        if self._external_host_checked:
+            return self._cached_external_host
+        self._external_host_checked = True
+        res = await self._request(session, "GET", "/config", timeout=timeout)
+        if not res or res[0] != 200:
+            return None
+        try:
+            from urllib.parse import urlparse
+
+            cfg = json.loads(res[1])
+            if not isinstance(cfg, dict):
+                return None
+            ext_url = str(cfg.get("external_url") or "").strip()
+            if ext_url:
+                host = urlparse(ext_url).hostname
+                if host:
+                    self._cached_external_host = host
+                    return host
+        except Exception:  # noqa: BLE001
+            return None
+        return None
 
 

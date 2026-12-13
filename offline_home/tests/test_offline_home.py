@@ -4087,6 +4087,188 @@ async def test_shelly_gen1_effect_model_limits(tmp_path: Path) -> None:
         await runner.cleanup()
 
 
+def test_fritzbox_mesh_topology_and_https_host_metadata() -> None:
+    from app.ha_rich import build_web_enrichments_from_states
+
+    devices = [
+        Device(
+            id="fritz-6591",
+            ip="192.168.178.1",
+            type="http_web",
+            name="FRITZ!Box 6591 Cable",
+            room="Heizungskeller",
+            web_url="http://192.168.178.1",
+            visible=True,
+        ),
+        Device(
+            id="shelly-garage1",
+            ip="192.168.178.123",
+            mac="34:94:54:70:B3:3D",
+            type="shelly_gen1",
+            name="Garagentor Links",
+            room="Garage",
+            visible=True,
+        ),
+        Device(
+            id="fronius-gen24",
+            ip="192.168.178.67",
+            type="fronius",
+            name="PV GEN24",
+            room="Heizungskeller",
+            visible=True,
+        ),
+        Device(
+            id="vitocal-16",
+            ip="",
+            type="ha_climate",
+            name="Vitocal Wärmepumpe",
+            room="Heizungskeller",
+            capabilities=["climate", "water_heater"],
+            visible=True,
+        ),
+        Device(
+            id="cam-haustuer",
+            ip="",
+            type="ha_camera",
+            name="Haustüre Klingel",
+            room="Eingang",
+            visible=True,
+        ),
+    ]
+
+    states = [
+        {"entity_id": "switch.fritz_box_6591_cable_gastzugang", "state": "off", "attributes": {}},
+        {"entity_id": "sensor.fritz_box_6591_cable_cpu_temperatur", "state": "57", "attributes": {}},
+        {"entity_id": "sensor.fritz_repeater_2400_cpu_temperatur", "state": "29", "attributes": {}},
+        {
+            "entity_id": "switch.fritz_box_6591_cable_call_deflection_1",
+            "state": "on",
+            "attributes": {"type": "fromAnonymous", "mode": "NoSignal"},
+        },
+        {
+            "entity_id": "switch.fritz_box_6591_cable_port_forward_https_server",
+            "state": "on",
+            "attributes": {
+                "internal_ip": "192.168.178.195",
+                "internal_port": 8123,
+                "external_port": 443,
+            },
+        },
+        # Master LAN/WLAN client matching Fronius by IP
+        {
+            "entity_id": "device_tracker.gen24",
+            "state": "home",
+            "attributes": {
+                "source_type": "router",
+                "ip": "192.168.178.67",
+                "mac": "78:C4:0E:86:F2:B5",
+                "host_name": "Gen24Gemeinholzer",
+                "connected_to": "fritz.box",
+                "connection_type": "WLAN",
+                "ssid": "FRITZ!Box 6591 Cable OT",
+            },
+        },
+        # Repeater Garage client matching Shelly by IP + MAC
+        {
+            "entity_id": "device_tracker.garagentor1",
+            "state": "home",
+            "attributes": {
+                "source_type": "router",
+                "ip": "192.168.178.123",
+                "mac": "34:94:54:70:B3:3D",
+                "host_name": "Garagentor1",
+                "connected_to": "fritz-repeater2400garage",
+                "connection_type": "WLAN",
+                "ssid": "FRITZ!Box 6591 Cable OT",
+            },
+        },
+        # Duplicate MAC tracker without connected_to (must be deduplicated away)
+        {
+            "entity_id": "device_tracker.34_94_54_70_b3_3d",
+            "state": "home",
+            "attributes": {
+                "source_type": "router",
+                "ip": "192.168.178.123",
+                "mac": "34:94:54:70:B3:3D",
+                "host_name": "34:94:54:70:B3:3D",
+                "connected_to": None,
+                "connection_type": None,
+            },
+        },
+        # Nest Doorbell semantic match on Garage Repeater
+        {
+            "entity_id": "device_tracker.nest_doorbell",
+            "state": "home",
+            "attributes": {
+                "source_type": "router",
+                "ip": "192.168.178.164",
+                "mac": "1C:53:F9:CF:DF:C6",
+                "host_name": "Nest-Doorbell-Battery",
+                "connected_to": "fritz-repeater2400garage",
+                "connection_type": "WLAN",
+                "ssid": "FRITZ!Box 6591 Cable OT",
+            },
+        },
+        # Unassigned client matching Vitocal semantically
+        {
+            "entity_id": "device_tracker.viessmann",
+            "state": "home",
+            "attributes": {
+                "source_type": "router",
+                "ip": "192.168.178.31",
+                "mac": "E0:91:53:B2:9F:D3",
+                "host_name": "Viessmann-7736172052674229",
+                "connected_to": None,
+                "connection_type": None,
+            },
+        },
+        # Offline client (must be ignored)
+        {
+            "entity_id": "device_tracker.away_phone",
+            "state": "not_home",
+            "attributes": {
+                "source_type": "router",
+                "ip": "192.168.178.200",
+                "mac": "AA:BB:CC:DD:EE:FF",
+                "host_name": "Away-Phone",
+                "connected_to": "fritz.box",
+            },
+        },
+    ]
+
+    enrich = build_web_enrichments_from_states(
+        states, devices, external_host="gmeini-ha.duckdns.org"
+    )
+    _, extra = enrich["fritz-6591"]
+
+    assert extra["call_deflection_1_is_anonymous"] is True
+    assert extra["port_forward_https_host"] == "gmeini-ha.duckdns.org"
+    assert extra["port_forward_https_target"] == "192.168.178.195:8123"
+    assert extra["port_forward_https_ext_port"] == 443
+
+    mesh = extra["mesh"]
+    assert mesh["total_clients"] == 4
+    assert mesh["matched_clients"] == 4
+    assert mesh["node_count"] == 2  # Master + Repeater Garage (excluding __other__)
+
+    nodes_by_id = {n["id"]: n for n in mesh["nodes"]}
+    assert mesh["nodes"][0]["role"] == "master"
+    assert mesh["nodes"][0]["name"] == "FRITZ!Box 6591 Cable"
+    assert mesh["nodes"][0]["cpu_temp_c"] == 57
+    assert nodes_by_id["fritz.box"]["clients"][0]["name"] == "PV GEN24"
+
+    rep = nodes_by_id["fritz-repeater2400garage"]
+    assert rep["name"] == "FRITZ!Repeater 2400 Garage"
+    assert rep["cpu_temp_c"] == 29
+    rep_names = {c["name"] for c in rep["clients"]}
+    assert rep_names == {"Garagentor Links", "Haustüre Klingel"}
+
+    other = nodes_by_id["__other__"]
+    assert other["clients"][0]["name"] == "Vitocal Wärmepumpe"
+    assert other["clients"][0]["device_id"] == "vitocal-16"
+
+
+
 
 
 

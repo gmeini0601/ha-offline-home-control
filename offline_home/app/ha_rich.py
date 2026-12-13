@@ -781,8 +781,10 @@ def build_rich_ha_devices_from_states(
 def build_web_enrichments_from_states(
     states: list[dict[str, Any]],
     existing_devices: list[Device],
+    *,
+    external_host: str | None = None,
 ) -> dict[str, tuple[list[str], dict[str, Any]]]:
-    """Attach HA ink levels (Epson) & Guest Wi-Fi controls (FRITZ!Box) onto existing web tiles."""
+    """Attach HA ink levels (Epson), FRITZ!Box diagnostics/Mesh & BYD HVS data onto existing tiles."""
     enrichments: dict[str, tuple[list[str], dict[str, Any]]] = {}
 
     # 1. Epson Printer Ink Levels
@@ -910,11 +912,25 @@ def build_web_enrichments_from_states(
             router_extra["call_deflection_0_on"] = call_def_0_sw.get("state") == "on"
             router_entities["call_deflection_0"] = call_def_0_sw["entity_id"]
         if call_def_1_sw is not None:
+            c1_attrs = call_def_1_sw.get("attributes") or {}
             router_extra["call_deflection_1_on"] = call_def_1_sw.get("state") == "on"
+            router_extra["call_deflection_1_is_anonymous"] = (
+                str(c1_attrs.get("type") or "").lower() == "fromanonymous"
+            )
             router_entities["call_deflection_1"] = call_def_1_sw["entity_id"]
         if port_https_sw is not None:
+            pf_attrs = port_https_sw.get("attributes") or {}
             router_extra["port_forward_https_on"] = port_https_sw.get("state") == "on"
             router_entities["port_forward_https"] = port_https_sw["entity_id"]
+            int_ip = str(pf_attrs.get("internal_ip") or "").strip()
+            int_port = pf_attrs.get("internal_port")
+            ext_port = pf_attrs.get("external_port")
+            if int_ip and int_port:
+                router_extra["port_forward_https_target"] = f"{int_ip}:{int_port}"
+            if ext_port:
+                router_extra["port_forward_https_ext_port"] = _safe_int(ext_port)
+            if external_host:
+                router_extra["port_forward_https_host"] = external_host
 
         router_extra["entities"] = router_entities
         router_caps = ["router_guest_wifi"]
@@ -932,6 +948,14 @@ def build_web_enrichments_from_states(
             None,
         )
         if router_dev is not None:
+            mesh_data = extract_fritz_mesh_topology(
+                states,
+                existing_devices,
+                router_name=router_dev.name or "FRITZ!Box",
+                router_cpu_temp=router_extra.get("cpu_temp_c"),
+            )
+            if mesh_data is not None:
+                router_extra["mesh"] = mesh_data
             enrichments[router_dev.id] = (router_caps, router_extra)
 
     # 3. Fronius GEN24 BYD HVS Tower Diagnosis, Calibration & Quick Controls
@@ -942,6 +966,285 @@ def build_web_enrichments_from_states(
                 enrichments[dev.id] = (["solar_detail", "byd_diag"], {"byd": byd_data})
 
     return enrichments
+
+
+_IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+_URL_IP_RE = re.compile(r"https?://(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?")
+
+
+def _compact_mac_upper(mac: Any) -> str:
+    if not mac:
+        return ""
+    cleaned = re.sub(r"[^0-9a-fA-F]", "", str(mac)).upper()
+    return cleaned if len(cleaned) == 12 else ""
+
+
+def _format_mac_colon(compact: str) -> str:
+    if len(compact) != 12:
+        return compact
+    return ":".join(compact[i : i + 2] for i in range(0, 12, 2))
+
+
+def _format_mesh_node_label(
+    raw_node: str,
+    existing_devices: list[Device],
+    router_name: str,
+) -> tuple[str, str]:
+    """Return (display_name, role) for a FRITZ!Box Mesh node identifier."""
+    low = raw_node.strip().lower()
+    if low == "fritz.box":
+        return router_name or "FRITZ!Box", "master"
+
+    role = "powerline" if "powerline" in low else "repeater"
+
+    # Check if user has a custom-named device in Offline Home matching this repeater/powerline
+    compact_raw = re.sub(r"[^a-z0-9]", "", low)
+    for dev in existing_devices:
+        if dev.type != "http_web":
+            continue
+        dname = (dev.name or "").strip()
+        if not dname:
+            continue
+        d_compact = re.sub(r"[^a-z0-9]", "", dname.lower())
+        if d_compact and (d_compact == compact_raw or (len(compact_raw) >= 10 and compact_raw in d_compact)):
+            return dname, role
+
+    # Human-friendly formatting for standard AVM hostnames
+    if low == "fritz.repeater":
+        return "FRITZ!Repeater", role
+
+    # e.g. "fritz-repeater2400garage" -> "FRITZ!Repeater 2400 Garage"
+    m_rep = re.match(r"^fritz[-_.]?repeater\s*(\d+)?[-_.]?(.*)$", low)
+    if m_rep:
+        model_num = m_rep.group(1) or ""
+        suffix = (m_rep.group(2) or "").strip("-_. ")
+        parts = ["FRITZ!Repeater"]
+        if model_num:
+            parts.append(model_num)
+        if suffix:
+            pretty_suf = suffix.upper() if len(suffix) <= 2 else suffix.replace("-", " ").title()
+            parts.append(pretty_suf)
+        return " ".join(parts), "repeater"
+
+    # e.g. "geraeteschuppenwlanfritz-powerline" -> "FRITZ!Powerline Geräteschuppen"
+    if "powerline" in low:
+        loc = re.sub(r"(?:wlan)?fritz[-_.]?powerline.*$", "", low).strip("-_. ")
+        loc = loc.replace("geraeteschuppen", "Geräteschuppen").replace("ue", "ü").replace("ae", "ä").replace("oe", "ö")
+        if loc:
+            return f"FRITZ!Powerline {loc.title() if loc.islower() else loc}", "powerline"
+        return "FRITZ!Powerline", "powerline"
+
+    return raw_node, role
+
+
+def _find_repeater_cpu_temp(
+    raw_node: str,
+    states: list[dict[str, Any]],
+) -> int | None:
+    """Match optional FRITZ!Repeater / Powerline CPU temperature sensor in HA states."""
+    low = raw_node.strip().lower()
+    if low == "fritz.box":
+        return None
+    norm = re.sub(r"[^a-z0-9]", "", low)
+    best_temp: int | None = None
+    best_score = 0
+    for st in states:
+        eid = str(st.get("entity_id") or "").lower()
+        if not eid.startswith("sensor.") or "cpu_temperatur" not in eid:
+            continue
+        if "fritz_box" in eid:
+            continue
+        val = _safe_int(st.get("state"))
+        if val is None:
+            continue
+        eid_norm = re.sub(r"[^a-z0-9]", "", eid.replace("sensor.", "").replace("cpu_temperatur", ""))
+        score = 0
+        if "powerline" in norm and "powerline" in eid_norm:
+            score = 3
+        elif "2400eg" in norm and "2400eg" in eid_norm:
+            score = 4
+        elif "2400garage" in norm and "2400" in eid_norm and "eg" not in eid_norm:
+            score = 3
+        elif norm == "fritzrepeater" and "repeater" in eid_norm and "eg" not in eid_norm and "garage" not in eid_norm:
+            score = 2
+        if score > best_score:
+            best_score = score
+            best_temp = val
+    return best_temp
+
+
+def extract_fritz_mesh_topology(
+    states: list[dict[str, Any]],
+    existing_devices: list[Device],
+    *,
+    router_name: str = "FRITZ!Box",
+    router_cpu_temp: int | None = None,
+) -> dict[str, Any] | None:
+    """Build FRITZ!Box Mesh tree from HA router device_trackers, enriched with Offline Home device names."""
+
+    def _dev_rank(dev: Device) -> tuple[int, int, int]:
+        return (
+            1 if dev.visible else 0,
+            1 if dev.switch_id == 0 else 0,
+            0 if dev.type == "ha_entity" else 1,
+        )
+
+    by_ip: dict[str, Device] = {}
+    by_mac: dict[str, Device] = {}
+    vitocal_dev: Device | None = None
+    camera_devs: list[Device] = []
+
+    for dev in existing_devices:
+        raw_ip = (dev.ip or "").strip().split(":")[0]
+        if _IPV4_RE.match(raw_ip):
+            prev = by_ip.get(raw_ip)
+            if prev is None or _dev_rank(dev) > _dev_rank(prev):
+                by_ip[raw_ip] = dev
+        elif dev.web_url:
+            m_ip = _URL_IP_RE.search(dev.web_url)
+            if m_ip:
+                url_ip = m_ip.group(1)
+                prev = by_ip.get(url_ip)
+                if prev is None or _dev_rank(dev) > _dev_rank(prev):
+                    by_ip[url_ip] = dev
+
+        c_mac = _compact_mac_upper(dev.mac)
+        if c_mac:
+            prev_m = by_mac.get(c_mac)
+            if prev_m is None or _dev_rank(dev) > _dev_rank(prev_m):
+                by_mac[c_mac] = dev
+
+        if dev.type == "ha_climate" and (
+            "water_heater" in (dev.capabilities or []) or "vitocal" in (dev.name or "").lower()
+        ):
+            vitocal_dev = dev
+        elif dev.type == "ha_camera":
+            camera_devs.append(dev)
+
+    # Collect & deduplicate active router clients (state == "home" with valid IP)
+    clients_by_key: dict[str, dict[str, Any]] = {}
+    for st in states:
+        eid = str(st.get("entity_id") or "")
+        if not eid.startswith("device_tracker."):
+            continue
+        if st.get("state") != "home":
+            continue
+        attrs = st.get("attributes") or {}
+        if attrs.get("source_type") != "router":
+            continue
+        ip_str = str(attrs.get("ip") or "").strip()
+        if not _IPV4_RE.match(ip_str):
+            continue
+
+        c_mac = _compact_mac_upper(attrs.get("mac"))
+        dedup_key = c_mac or ip_str
+        connected_to = str(attrs.get("connected_to") or "").strip() or None
+        conn_type = str(attrs.get("connection_type") or "").strip() or None
+        ssid = str(attrs.get("ssid") or "").strip() or None
+        host_name = str(attrs.get("host_name") or attrs.get("friendly_name") or ip_str).strip()
+        cand_score = (
+            1 if connected_to else 0,
+            1 if conn_type else 0,
+            0 if _compact_mac_upper(host_name) else 1,
+        )
+
+        prev_entry = clients_by_key.get(dedup_key)
+        if prev_entry is not None and prev_entry["_score"] >= cand_score:
+            continue
+
+        # Resolve against Offline Home Control devices (exact IP -> exact MAC -> safe semantic match)
+        matched_dev = by_ip.get(ip_str) or (by_mac.get(c_mac) if c_mac else None)
+        if matched_dev is None:
+            host_l = host_name.lower()
+            if "viessmann" in host_l and vitocal_dev is not None:
+                matched_dev = vitocal_dev
+            elif "nest-doorbell" in host_l or "doorbell" in host_l:
+                matched_dev = next(
+                    (c for c in camera_devs if any(k in (c.name or "").lower() for k in ("haustür", "haustuer", "klingel", "doorbell"))),
+                    None,
+                )
+            elif "nest-cam" in host_l and "garage" in host_l:
+                matched_dev = next(
+                    (c for c in camera_devs if "garage" in (c.name or "").lower() or "garage" in (c.room or "").lower()),
+                    None,
+                )
+
+        display_name = (matched_dev.name if matched_dev and matched_dev.name else host_name)
+        is_guest = bool(ssid and any(k in ssid.lower() for k in ("gast", "guest")))
+
+        clients_by_key[dedup_key] = {
+            "_score": cand_score,
+            "_connected_to": connected_to,
+            "name": display_name,
+            "host_name": host_name,
+            "ip": ip_str,
+            "mac": _format_mac_colon(c_mac) if c_mac else None,
+            "connection_type": conn_type,
+            "ssid": ssid,
+            "is_guest": is_guest,
+            "device_id": matched_dev.id if matched_dev else None,
+            "room": (matched_dev.room or None) if matched_dev else None,
+            "matched": matched_dev is not None,
+        }
+
+    if not clients_by_key:
+        return None
+
+    # Group clients by Mesh node
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for entry in clients_by_key.values():
+        node_key = entry.pop("_connected_to") or "__other__"
+        entry.pop("_score", None)
+        grouped.setdefault(node_key, []).append(entry)
+
+    nodes: list[dict[str, Any]] = []
+    for node_key, node_clients in grouped.items():
+        node_clients.sort(key=lambda c: (c["name"].lower(), c["ip"]))
+        if node_key == "__other__":
+            nodes.append(
+                {
+                    "id": "__other__",
+                    "name": "Weitere Heimnetz-Geräte",
+                    "raw_name": "",
+                    "role": "other",
+                    "cpu_temp_c": None,
+                    "client_count": len(node_clients),
+                    "clients": node_clients,
+                }
+            )
+        else:
+            label, role = _format_mesh_node_label(node_key, existing_devices, router_name)
+            temp_c = (
+                router_cpu_temp
+                if role == "master"
+                else _find_repeater_cpu_temp(node_key, states)
+            )
+            nodes.append(
+                {
+                    "id": node_key,
+                    "name": label,
+                    "raw_name": node_key,
+                    "role": role,
+                    "cpu_temp_c": temp_c,
+                    "client_count": len(node_clients),
+                    "clients": node_clients,
+                }
+            )
+
+    role_order = {"master": 0, "repeater": 1, "powerline": 2, "other": 3}
+    nodes.sort(key=lambda n: (role_order.get(n["role"], 9), n["name"].lower()))
+
+    total_clients = sum(n["client_count"] for n in nodes)
+    matched_clients = sum(1 for n in nodes for c in n["clients"] if c["matched"])
+    mesh_node_count = sum(1 for n in nodes if n["role"] != "other")
+
+    return {
+        "total_clients": total_clients,
+        "matched_clients": matched_clients,
+        "node_count": mesh_node_count,
+        "nodes": nodes,
+    }
+
 
 
 _BYD_DEFAULT_ENTITIES: dict[str, str] = {

@@ -589,7 +589,14 @@ async def scan_network(
         discovered.extend(rich_ha_devices)
 
     if ha_states_list:
-        web_enrich = build_web_enrichments_from_states(ha_states_list, discovered)
+        ext_host = (
+            await ha_client.fetch_external_host(session, timeout=3.0)
+            if ha_client and ha_client.enabled
+            else None
+        )
+        web_enrich = build_web_enrichments_from_states(
+            ha_states_list, discovered, external_host=ext_host
+        )
         if web_enrich:
             for dev in discovered:
                 if dev.id in web_enrich:
