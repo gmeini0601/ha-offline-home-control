@@ -433,12 +433,15 @@ def build_vitocal_history_payload(
     current_cal_ym = f"{ref_now.year:04d}-{ref_now.month:02d}"
     anchor_ym = store_data.get("anchor_ym") or (sorted_yms[0] if sorted_yms else current_cal_ym)
 
-    # Determine which two winter seasons (Dez, Jan, Feb, Mär) to compare
+    # Determine which two winter seasons (Dez, Jan, Feb, Mär) to compare dynamically:
+    # always compare the current winter (Dez..Mär) against the immediately preceding winter.
+    cal_winter_start = ref_now.year if ref_now.month >= 12 else (ref_now.year - 1)
     if sorted_yms:
         latest_y, latest_m = map(int, sorted_yms[0].split("-", 1))
-        curr_winter_start = latest_y if latest_m >= 12 else (latest_y - 1)
+        data_winter_start = latest_y if latest_m >= 12 else (latest_y - 1)
+        curr_winter_start = max(cal_winter_start, data_winter_start)
     else:
-        curr_winter_start = ref_now.year if ref_now.month >= 12 else (ref_now.year - 1)
+        curr_winter_start = cal_winter_start
     prev_winter_start = curr_winter_start - 1
 
     prev_label = f"{str(prev_winter_start)[-2:]}/{str(prev_winter_start + 1)[-2:]}"

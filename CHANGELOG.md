@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.13.1
+
+- **Vitocal Tages-Strom & dynamischer Wintervergleich (`ha_rich.py`, `vitocal_history.py`, `app.js`):**
+  - **Stromverbrauch heute:** Bevorzugt ab sofort den zuverlässigen lokalen Smart-Meter-Tageszähler (`sensor.e3_vitocal_16_vitocal_energie_heute` bzw. `*_strom_tag_lokal`, ohne Verwechslung mit `*_warmeenergie_heute`) statt des oft bei `0 kWh` hängenden ViCare-Tagesstrom-Sensors (Fallback bleibt aktiv).
+  - **Dynamischer Wintervergleich:** Schaltet ab jedem **1. Dezember** automatisch auf den aktuellen Winter vs. Vorwinter weiter (`25/26 vs. 26/27` → `26/27 vs. 27/28` usw.) und entfernt alle statischen Saison-Fallback-Texte in UI und Backend.
+  - **Tages-COP nach Mitternacht:** Verhindert eine `COP 0`-Anzeige direkt nach dem Tageswechsel, solange der neue Tag noch keine auswertbare Wärmeerzeugung hat.
+
 ## 1.13.0
 
 - **🔍 Blitzschnelle Live-Suche im Header (`Strg+F` / `/`):**

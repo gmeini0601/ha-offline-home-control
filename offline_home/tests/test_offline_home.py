@@ -3873,6 +3873,19 @@ async def test_vitocal_extended_telemetry_and_controls(
     assert vc.extra["curve_slope"] == 0.9
     assert vc.extra["curve_shift"] == 0
     assert vc.extra["rod_hours"] == 18
+    assert vc.extra["elec_day_kwh"] == 17.6
+
+    # Local Smart Meter daily counter takes precedence over stale ViCare 0 kWh
+    # and must never accidentally match thermal warmeerzeugung/warmeenergie_heute
+    vitocal_states_local = [
+        (dict(s, state="0") if s["entity_id"] == "sensor.e3_vitocal_stromverbrauch_heute" else s)
+        for s in vitocal_states
+    ] + [
+        {"entity_id": "sensor.e3_vitocal_16_vitocal_warmeenergie_heute", "state": "65.10", "attributes": {}},
+        {"entity_id": "sensor.e3_vitocal_16_vitocal_energie_heute", "state": "25.36", "attributes": {}},
+    ]
+    vc_local = build_rich_ha_devices_from_states(vitocal_states_local)[0]
+    assert vc_local.extra["elec_day_kwh"] == 25.36
 
     settings = AppSettings(
         data_dir=tmp_path,
@@ -4800,6 +4813,17 @@ async def test_vitocal_vicare_history_archive_and_api(
     assert wc_jan["rows"][1]["is_partial"] is True  # Jan 2027 ongoing
     assert wc_jan["comparable_months"] == 1
     assert wc_jan["comparable_delta_pct"] == -15.2
+
+    # Verify dynamic rollover to Winter 27/28 vs. 26/27 as soon as Dec 2027 begins
+    payload_dec_2027 = build_vitocal_history_payload(
+        reloaded.data, now=datetime(2027, 12, 5, 10, 0, tzinfo=berlin)
+    )
+    wc_27 = payload_dec_2027["winter_comparison"]
+    assert wc_27["prev_season"] == "26/27"
+    assert wc_27["curr_season"] == "27/28"
+    assert wc_27["rows"][0]["prev_ym"] == "2026-12"
+    assert wc_27["rows"][0]["curr_ym"] == "2027-12"
+    assert wc_27["rows"][0]["prev_elec"] == 820.0
 
     # 3) End-to-end API, Vitocal device attachment & HA sensor publishing
     settings = AppSettings(

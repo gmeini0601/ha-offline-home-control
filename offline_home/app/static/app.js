@@ -1659,7 +1659,7 @@
             stateLabel = parts.length ? parts.join(" · ") : (tgtT !== null ? `Ziel ${tgtT} °C` : "Bereit");
             if (typeof extra.elec_power_w === "number" && extra.elec_power_w > 25) {
               rightBadgeHtml = `<span class="tile-power" title="Elektrische Leistung">${escapeHtml(formatPower(extra.elec_power_w))}</span>`;
-            } else if (typeof extra.cop_day === "number") {
+            } else if (typeof extra.cop_day === "number" && extra.cop_day > 0) {
               rightBadgeHtml = `<span class="tile-power" title="Tages-COP">COP ${extra.cop_day.toLocaleString("de-DE", { maximumFractionDigits: 1 })}</span>`;
             } else if (typeof extra.outdoor_temp === "number") {
               rightBadgeHtml = `<span class="tile-power">${extra.outdoor_temp.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C</span>`;
@@ -5695,7 +5695,7 @@
             : "Standby";
 
         const copVal =
-          typeof extra.cop_day === "number"
+          typeof extra.cop_day === "number" && extra.cop_day > 0
             ? `COP ${extra.cop_day.toLocaleString("de-DE", { maximumFractionDigits: 1 })}`
             : typeof extra.jaz_total === "number"
               ? `JAZ ${extra.jaz_total.toLocaleString("de-DE", { maximumFractionDigits: 1 })}`
@@ -6202,8 +6202,11 @@
             ? v.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
             : "–";
         const wc = vh.winter_comparison || {};
-        const prevSeason = wc.prev_season || "25/26";
-        const currSeason = wc.curr_season || "26/27";
+        const nowDate = new Date();
+        const winStartYear = nowDate.getMonth() >= 11 ? nowDate.getFullYear() : nowDate.getFullYear() - 1;
+        const fmtSeason = (y) => `${String(y % 100).padStart(2, "0")}/${String((y + 1) % 100).padStart(2, "0")}`;
+        const prevSeason = wc.prev_season || fmtSeason(winStartYear - 1);
+        const currSeason = wc.curr_season || fmtSeason(winStartYear);
         const wRows = Array.isArray(wc.rows) ? wc.rows : [];
         const maxWinterKwh = Math.max(
           1,

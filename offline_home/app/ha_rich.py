@@ -439,11 +439,20 @@ def build_rich_ha_devices_from_states(
             jaz_heat_st = _find_matching_state(states, "sensor", ("vitocal", "saisonale_arbeitszahl_heizung"))
             jaz_ww_st = _find_matching_state(states, "sensor", ("vitocal", "saisonale_arbeitszahl_warmwasser"))
 
-            elec_day_st = _find_matching_state(
-                states,
-                "sensor",
-                ("vitocal", "stromverbrauch_heute"),
-                exclude_substrings=("heizung", "ww"),
+            elec_day_st = (
+                _find_matching_state(
+                    states,
+                    "sensor",
+                    ("vitocal", "energie_heute"),
+                    exclude_substrings=("warme", "waerme", "wärme", "thermisch"),
+                )
+                or _find_matching_state(states, "sensor", ("vitocal", "strom_tag_lokal"))
+                or _find_matching_state(
+                    states,
+                    "sensor",
+                    ("vitocal", "stromverbrauch_heute"),
+                    exclude_substrings=("heizung", "ww"),
+                )
             )
             elec_heat_day_st = _find_matching_state(states, "sensor", ("vitocal", "heizung_stromverbrauch_heute"))
             elec_ww_day_st = _find_matching_state(states, "sensor", ("vitocal", "ww_stromverbrauch_heute"))
