@@ -6266,3 +6266,308 @@ html[data-theme="light"] .trv-diag-warn {
   color: #b45309;
   border-color: rgba(217, 119, 6, 0.32);
 }
+
+/* ============================================================================
+   Live Search Bar, Category Chips & Grouped Sections (v1.13.0)
+   ============================================================================ */
+.header-search-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-pill);
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.header-search-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.header-search-btn:hover,
+.header-search-btn.active {
+  background: rgba(168, 199, 250, 0.16);
+  border-color: rgba(168, 199, 250, 0.42);
+  color: var(--accent-blue);
+}
+
+.header-search-bar {
+  padding: 2px 0 4px;
+}
+
+.header-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 12px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid rgba(168, 199, 250, 0.32);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+}
+
+.header-search-wrap:focus-within {
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 2px rgba(168, 199, 250, 0.2);
+}
+
+.header-search-ico {
+  width: 17px;
+  height: 17px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.header-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.9rem;
+  outline: none;
+}
+
+.header-search-input::placeholder {
+  color: var(--text-muted, var(--text-secondary));
+  opacity: 0.78;
+}
+
+.header-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.header-search-count {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(168, 199, 250, 0.16);
+  color: var(--accent-blue);
+}
+
+.header-search-clear {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: none;
+  background: var(--bg-pill);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.header-search-clear:hover {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+.drawer-cat-emoji {
+  font-size: 1rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Horizontal scrollable category chip bar */
+.category-chip-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding: 2px 2px 12px;
+  margin-top: -2px;
+}
+
+.category-chip-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.cat-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.cat-chip:active {
+  transform: scale(0.97);
+}
+
+.cat-chip.has-active {
+  border-color: rgba(251, 191, 36, 0.35);
+}
+
+.cat-chip.active {
+  background: rgba(168, 199, 250, 0.18);
+  border-color: rgba(168, 199, 250, 0.5);
+  color: var(--accent-blue);
+}
+
+.cat-chip-cnt {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+}
+
+/* Grouped device grid layout */
+.device-grid.is-grouped {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.device-group-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.device-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 4px;
+}
+
+.device-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: 0.01em;
+}
+
+.device-group-count {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-pill);
+  color: var(--text-secondary);
+}
+
+.group-off-btn {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(251, 191, 36, 0.36);
+  background: rgba(251, 191, 36, 0.12);
+  color: #fde68a;
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+
+.group-off-btn:hover {
+  background: rgba(251, 191, 36, 0.22);
+}
+
+.group-off-btn:active {
+  transform: scale(0.97);
+}
+
+.device-group-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (min-width: 700px) {
+  .device-group-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+  }
+}
+
+@media (min-width: 1020px) {
+  .device-group-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+  }
+}
+
+@media (max-width: 390px) {
+  .device-group-grid {
+    gap: 10px;
+  }
+  html[data-font-size="large"] .device-group-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+html[data-theme="light"] .header-search-wrap {
+  background: #ffffff;
+  border-color: rgba(37, 99, 235, 0.32);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+
+html[data-theme="light"] .header-search-btn:hover,
+html[data-theme="light"] .header-search-btn.active {
+  background: #eff6ff;
+  border-color: rgba(37, 99, 235, 0.42);
+  color: #1d4ed8;
+}
+
+html[data-theme="light"] .header-search-count {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+html[data-theme="light"] .cat-chip {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #334155;
+}
+
+html[data-theme="light"] .cat-chip.active {
+  background: #eff6ff;
+  border-color: rgba(37, 99, 235, 0.45);
+  color: #1d4ed8;
+}
+
+html[data-theme="light"] .cat-chip-cnt {
+  background: rgba(15, 23, 42, 0.07);
+}
+
+html[data-theme="light"] .group-off-btn {
+  background: #fffbeb;
+  border-color: rgba(217, 119, 6, 0.35);
+  color: #b45309;
+}
+

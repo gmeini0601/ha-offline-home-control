@@ -5361,3 +5361,64 @@ async def test_blu_trv_boost_flags_ui_and_linked_sensors(tmp_path: Path) -> None
     finally:
         await runner.cleanup()
 
+
+def test_device_category_override_and_search_ui(tmp_path: Path) -> None:
+    """Verify optional device category override persistence & reset plus search/grouping UI markup."""
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    store = DeviceStore(settings.devices_file)
+    store.load_sync()
+    asyncio.run(
+        store.merge_scan_results(
+            [
+                Device(
+                    id="aa:bb:cc:dd:ee:01",
+                    ip="192.168.178.55",
+                    mac="aa:bb:cc:dd:ee:01",
+                    type="shelly_gen2",
+                    name="Test Relais",
+                    room="Partykeller",
+                )
+            ]
+        )
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        index_resp = client.get("/")
+        assert index_resp.status_code == 200
+        for marker in (
+            'id="search-toggle-btn"',
+            'id="device-search-input"',
+            'id="drawer-categories"',
+            'id="category-chip-bar"',
+            'id="group-by-cat-btn"',
+            'id="edit-category"',
+        ):
+            assert marker in index_resp.text
+
+        # Set manual category override
+        r_set = client.put(
+            "/api/devices/aa:bb:cc:dd:ee:01",
+            json={"name": "Test Relais", "room": "Partykeller", "category": "light"},
+        )
+        assert r_set.status_code == 200
+        assert r_set.json()["device"]["category"] == "light"
+
+        # Reset back to automatic (empty string -> None)
+        r_reset = client.put(
+            "/api/devices/aa:bb:cc:dd:ee:01",
+            json={"category": ""},
+        )
+        assert r_reset.status_code == 200
+        assert r_reset.json()["device"]["category"] is None
+
+

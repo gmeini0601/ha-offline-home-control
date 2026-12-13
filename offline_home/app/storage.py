@@ -68,6 +68,7 @@ class Device(BaseModel):
     type: DeviceType = "http_web"
     name: str
     room: str = ""
+    category: str | None = None
     visible: bool = True
     favorite: bool = False
     safety_mode: SafetyMode = "normal"
@@ -100,6 +101,7 @@ class DeviceUpdate(BaseModel):
 
     name: str | None = None
     room: str | None = None
+    category: str | None = None
     visible: bool | None = None
     favorite: bool | None = None
     safety_mode: SafetyMode | None = None
@@ -291,6 +293,10 @@ class DeviceStore:
             if patch.room is not None:
                 dev.room = patch.room.strip()
                 customized["room"] = True
+
+            if patch.category is not None:
+                cleaned_cat = patch.category.strip().lower()
+                dev.category = cleaned_cat if cleaned_cat else None
 
             if patch.visible is not None:
                 dev.visible = patch.visible

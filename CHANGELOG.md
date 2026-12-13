@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.13.0
+
+- **🔍 Blitzschnelle Live-Suche im Header (`Strg+F` / `/`):**
+  - Kompaktes Lupen-Symbol oben im Header (im Ruhezustand ohne zusätzlichen Platzbedarf) öffnet eine Live-Suchleiste über **alle** Räume hinweg.
+  - Filtert sofort beim Tippen nach **Gerätename**, **Raum**, **IP-Adresse** (z. B. `.128`), **Hersteller/Modell**, **Kategorie** sowie **Status** (`offline`, `aktiv`, `favorit`) inkl. Treffer-Zähler und `Esc`-Schließen.
+- **🗂️ Automatische Kategorien & Gruppierung:**
+  - 7 smarte Kategorien: **💡 Licht**, **🔌 Schalter & Tore**, **🌡️ Heizung & Klima**, **☀️ Energie & Laden**, **📷 Kameras**, **🌐 Netzwerk & Gateways** und **🖥️ Medien, PC & Drucker**.
+  - Eigener Bereich **„Kategorien“** im Hamburger-Menü, horizontal wischbare **Kategorie-Filter-Chips** in *„Alle Geräte“* sowie neuer Umschalter **„🗂️ Gruppiert“** (inkl. **„Alle Lichter aus“**-Button pro aktiver Gruppe).
+  - Im Bearbeitungsmodus kann die Kategorie pro Gerät bei Bedarf jederzeit manuell überschrieben werden (`Gerät bearbeiten → Kategorie`).
+
 ## 1.12.0
 
 - **🔥 Aufgewertete Shelly-BLU-TRV-Heizkörper-Kacheln (*Partykeller* & *Toilette EG*):**

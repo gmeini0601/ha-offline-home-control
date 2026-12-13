@@ -76,6 +76,21 @@
         <div class="top-actions">
           <button
             type="button"
+            id="search-toggle-btn"
+            class="header-search-btn"
+            aria-label="Geräte suchen"
+            aria-expanded="false"
+            aria-controls="header-search-bar"
+            title="Geräte suchen (Strg+F)"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"/>
+              <line x1="20" y1="20" x2="16.2" y2="16.2"/>
+            </svg>
+          </button>
+
+          <button
+            type="button"
             id="recordings-btn"
             class="recordings-header-btn hidden"
             title="Gespeicherte Kamera-Aufnahmen ansehen"
@@ -121,6 +136,27 @@
         </div>
       </div>
 
+      <!-- Collapsible Live Search Bar -->
+      <div class="header-search-bar hidden" id="header-search-bar">
+        <div class="header-search-wrap">
+          <svg class="header-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <line x1="20" y1="20" x2="16.2" y2="16.2"/>
+          </svg>
+          <input
+            type="search"
+            id="device-search-input"
+            class="header-search-input"
+            placeholder="Suche nach Name, Raum, IP, Hersteller, „offline“ oder „aktiv“…"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Geräte durchsuchen"
+          >
+          <span class="header-search-count hidden" id="search-count-badge">0</span>
+          <button type="button" id="search-clear-btn" class="header-search-clear" aria-label="Suche schließen" title="Suche schließen (Esc)">✕</button>
+        </div>
+      </div>
+
       <!-- Compact Sticky Live PV-Energy & Outdoor Temp Strip -->
       <section class="energy-bar hidden" id="energy-bar" aria-label="Live PV-Energie"></section>
     </header>
@@ -152,6 +188,11 @@
           <div class="drawer-section">
             <div class="drawer-section-label">Ansichten</div>
             <div class="drawer-nav-list" id="drawer-views" role="tablist"></div>
+          </div>
+
+          <div class="drawer-section" id="drawer-categories-section">
+            <div class="drawer-section-label">Kategorien</div>
+            <div class="drawer-nav-list" id="drawer-categories" role="tablist"></div>
           </div>
 
           <div class="drawer-section" id="drawer-rooms-section">
@@ -266,6 +307,15 @@
           >
             ★ Favoriten oben
           </button>
+          <button
+            type="button"
+            id="group-by-cat-btn"
+            class="pin-fav-btn hidden"
+            aria-pressed="false"
+            title="Geräte nach Kategorien (Licht, Schalter, Netzwerk …) gruppieren"
+          >
+            🗂️ Gruppiert
+          </button>
           <span
             class="drag-hint-pill admin-only hidden"
             id="drag-hint-pill"
@@ -323,6 +373,9 @@
           </button>
         </div>
       </div>
+
+      <!-- Horizontal Category Filter Chips -->
+      <div class="category-chip-bar hidden" id="category-chip-bar" role="tablist" aria-label="Geräte-Kategorien"></div>
 
       <!-- 2-Column Mobile Tile Grid -->
       <section class="device-grid" id="device-grid" aria-label="Geräte"></section>
@@ -507,6 +560,20 @@
             autocomplete="off"
           >
           <div class="room-suggestions" id="room-suggestions" aria-label="Bestehende Räume"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="edit-category">Kategorie</label>
+          <select id="edit-category" class="text-input">
+            <option value="">✨ Automatisch erkennen</option>
+            <option value="light">💡 Licht</option>
+            <option value="switch">🔌 Schalter &amp; Tore</option>
+            <option value="climate">🌡️ Heizung &amp; Klima</option>
+            <option value="energy">☀️ Energie &amp; Laden</option>
+            <option value="camera">📷 Kameras</option>
+            <option value="network">🌐 Netzwerk &amp; Gateways</option>
+            <option value="media">🖥️ Medien, PC &amp; Drucker</option>
+          </select>
         </div>
 
         <div class="form-group toggle-row">

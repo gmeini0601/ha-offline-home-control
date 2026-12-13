@@ -6,6 +6,7 @@
   const ADMIN_UNLOCKED_SESSION_KEY = "ohc_admin_unlocked";
   const FAMILY_LOCK_STORAGE_KEY = "ohc_family_locked";
   const PIN_FAVORITES_STORAGE_KEY = "ohc_pin_favorites";
+  const GROUP_BY_CATEGORY_STORAGE_KEY = "ohc_group_by_category";
   const VOICE_TTS_STORAGE_KEY = "ohc_voice_tts";
   const THEME_STORAGE_KEY = "ohc_theme";
   const FONT_SIZE_STORAGE_KEY = "ohc_font_size";
@@ -15,8 +16,11 @@
     rooms: [],
     energy: null,
     geminiConfigured: false,
-    activeFilter: "all", // "favorites" | "all" | "new" | "hidden" | "room:<name>"
+    activeFilter: "all", // "favorites" | "all" | "new" | "hidden" | "room:<name>" | "cat:<id>"
     onlyActive: false,
+    searchOpen: false,
+    searchQuery: "",
+    groupByCategory: false,
     scanning: false,
     resyncing: false,
     cloudImporting: false,
@@ -71,10 +75,17 @@
   const elMenuNewDot = document.getElementById("menu-new-dot");
   const elHeaderViewBtn = document.getElementById("header-view-btn");
   const elHeaderViewTitle = document.getElementById("header-view-title");
+  const elSearchToggleBtn = document.getElementById("search-toggle-btn");
+  const elHeaderSearchBar = document.getElementById("header-search-bar");
+  const elDeviceSearchInput = document.getElementById("device-search-input");
+  const elSearchCountBadge = document.getElementById("search-count-badge");
+  const elSearchClearBtn = document.getElementById("search-clear-btn");
   const elNavDrawerBackdrop = document.getElementById("nav-drawer-backdrop");
   const elNavDrawer = document.getElementById("nav-drawer");
   const elDrawerCloseBtn = document.getElementById("drawer-close-btn");
   const elDrawerViews = document.getElementById("drawer-views");
+  const elDrawerCategoriesSection = document.getElementById("drawer-categories-section");
+  const elDrawerCategories = document.getElementById("drawer-categories");
   const elDrawerRoomsSection = document.getElementById("drawer-rooms-section");
   const elDrawerRooms = document.getElementById("drawer-rooms");
   const elThemeSegmented = document.getElementById("theme-segmented");
@@ -106,6 +117,8 @@
   const elOnlyActiveLabel = document.getElementById("only-active-label");
   const elRoomOffBtn = document.getElementById("room-off-btn");
   const elPinFavoritesBtn = document.getElementById("pin-favorites-btn");
+  const elGroupByCatBtn = document.getElementById("group-by-cat-btn");
+  const elCategoryChipBar = document.getElementById("category-chip-bar");
   const elDragHintPill = document.getElementById("drag-hint-pill");
   const elResyncNamesBtn = document.getElementById("resync-names-btn");
   const elResyncNamesLabel = document.getElementById("resync-names-label");
@@ -127,6 +140,7 @@
   const elEditDeviceId = document.getElementById("edit-device-id");
   const elEditName = document.getElementById("edit-name");
   const elEditRoom = document.getElementById("edit-room");
+  const elEditCategory = document.getElementById("edit-category");
   const elRoomSuggestions = document.getElementById("room-suggestions");
   const elEditFavorite = document.getElementById("edit-favorite");
   const elEditVisible = document.getElementById("edit-visible");
@@ -564,8 +578,91 @@
     return list.slice().sort(compareDevices);
   }
 
+  const DEVICE_CATEGORIES = [
+    { id: "light", label: "Licht", shortLabel: "Licht", icon: "💡" },
+    { id: "switch", label: "Schalter & Tore", shortLabel: "Schalter", icon: "🔌" },
+    { id: "climate", label: "Heizung & Klima", shortLabel: "Heizung", icon: "🌡️" },
+    { id: "energy", label: "Energie & Laden", shortLabel: "Energie", icon: "☀️" },
+    { id: "camera", label: "Kameras", shortLabel: "Kameras", icon: "📷" },
+    { id: "network", label: "Netzwerk & Gateways", shortLabel: "Netzwerk", icon: "🌐" },
+    { id: "media", label: "Medien, PC & Drucker", shortLabel: "Medien & PC", icon: "🖥️" },
+  ];
+  const DEVICE_CATEGORY_IDS = new Set(DEVICE_CATEGORIES.map((c) => c.id));
+
+  function getCategoryMeta(catId) {
+    return DEVICE_CATEGORIES.find((c) => c.id === catId) || DEVICE_CATEGORIES[5];
+  }
+
+  function getDeviceCategory(device) {
+    if (!device) return "network";
+    const manual = String(device.category || "").trim().toLowerCase();
+    if (manual && DEVICE_CATEGORY_IDS.has(manual)) {
+      return manual;
+    }
+    const type = String(device.type || "").toLowerCase();
+    if (type === "ha_camera") return "camera";
+    if (type === "ha_climate") return "climate";
+    if (type === "fronius" || type === "ha_wallbox" || type === "ha_powerstation") return "energy";
+    if (type === "ha_pc" || hasCapability(device, "printer_ink")) return "media";
+    if (hasCapability(device, "blu_gateway") || hasCapability(device, "router_diag")) return "network";
+    if (type === "govee_lan" || hasCapability(device, "rgb") || hasCapability(device, "brightness")) {
+      return "light";
+    }
+
+    const hay = `${device.name || ""} ${device.model || ""} ${device.vendor || ""}`.toLowerCase();
+    if (type === "shelly_gen1" || type === "shelly_gen2") {
+      if (/(licht|lampe|led|bulb|gu10|leucht|spüle|spule|dunstabzug|spot|decke|wandbeleucht)/.test(hay)) {
+        return "light";
+      }
+      return "switch";
+    }
+
+    if (/(fronius|wattpilot|bluetti|symo|gen\s?24|solar|wechselrichter)/.test(hay)) {
+      return "energy";
+    }
+    if (/(fritz|repeater|dlan|devolo|gateway|router|pi5|home\s?assistant|homeasisstant|unifi|wlan|wifi|mesh)/.test(hay)) {
+      return "network";
+    }
+    if (/(tv|gigatv|nest|hub|mini|echo|sonos|chromecast|drucker|epson|canon|brother|\bpc\b|laptop|kodi|plex)/.test(hay)) {
+      return "media";
+    }
+    return "network";
+  }
+
+  function matchesSearchQuery(device, rawQuery) {
+    const q = String(rawQuery || "").trim().toLowerCase();
+    if (!q) return true;
+    const cat = getCategoryMeta(getDeviceCategory(device));
+    const isOnline = device.online !== false;
+    const isActive = isOnline && device.is_on === true;
+    const statusTokens = [
+      isOnline ? "online" : "offline",
+      isActive ? "aktiv an ein eingeschaltet" : "aus ausgeschaltet",
+      device.favorite ? "favorit stern" : "",
+      device.is_new ? "neu" : "",
+    ].join(" ");
+    const haystack = [
+      device.name || "",
+      device.room || "",
+      device.ip || "",
+      device.mac || "",
+      device.vendor || "",
+      device.model || "",
+      device.type || "",
+      TYPE_LABELS[device.type] || "",
+      cat.label,
+      cat.shortLabel,
+      cat.id,
+      statusTokens,
+    ]
+      .join(" ")
+      .toLowerCase();
+    return q.split(/\s+/).every((term) => haystack.includes(term));
+  }
+
   function canReorderInCurrentView() {
-    if (state.familyMode || state.onlyActive) return false;
+    if (state.familyMode || state.onlyActive || state.groupByCategory) return false;
+    if ((state.searchQuery || "").trim()) return false;
     return (
       state.activeFilter === "favorites" ||
       state.activeFilter === "all" ||
@@ -574,6 +671,13 @@
   }
 
   function getTabBaseDevices() {
+    if ((state.searchQuery || "").trim()) {
+      const pool =
+        state.activeFilter === "hidden" && !state.familyMode
+          ? state.devices
+          : state.devices.filter((d) => d.visible);
+      return sortDevices(pool.filter((d) => matchesSearchQuery(d, state.searchQuery)));
+    }
     if (state.activeFilter === "favorites") {
       return sortDevices(
         state.devices.filter((d) => d.visible && Boolean(d.favorite))
@@ -595,6 +699,12 @@
     }
     if (state.activeFilter === "hidden") {
       return sortDevices(state.devices.filter((d) => !d.visible));
+    }
+    if (state.activeFilter.startsWith("cat:")) {
+      const catId = state.activeFilter.slice(4);
+      return sortDevices(
+        state.devices.filter((d) => d.visible && getDeviceCategory(d) === catId)
+      );
     }
     if (state.activeFilter.startsWith("room:")) {
       const roomName = state.activeFilter.slice(5);
@@ -624,9 +734,11 @@
   function initPreferences() {
     try {
       state.pinFavorites = window.localStorage.getItem(PIN_FAVORITES_STORAGE_KEY) !== "0";
+      state.groupByCategory = window.localStorage.getItem(GROUP_BY_CATEGORY_STORAGE_KEY) === "1";
       state.voiceTts = window.localStorage.getItem(VOICE_TTS_STORAGE_KEY) === "1";
     } catch (_err) {
       state.pinFavorites = true;
+      state.groupByCategory = false;
       state.voiceTts = false;
     }
     if (elVoiceTtsBtn) {
@@ -1039,10 +1151,17 @@
   }
 
   function getActiveViewTitle() {
+    if ((state.searchQuery || "").trim()) {
+      return `🔍 Suche`;
+    }
     if (state.activeFilter === "favorites") return "★ Favoriten";
     if (state.activeFilter === "all") return "Alle Geräte";
     if (state.activeFilter === "new") return "Neu gefunden";
     if (state.activeFilter === "hidden") return "Ausgeblendet";
+    if (state.activeFilter.startsWith("cat:")) {
+      const cat = getCategoryMeta(state.activeFilter.slice(4));
+      return `${cat.icon} ${cat.label}`;
+    }
     if (state.activeFilter.startsWith("room:")) {
       return state.activeFilter.slice(5) || "Offline Home";
     }
@@ -1066,8 +1185,9 @@
   }
 
   function renderFilterPills() {
-    const visibleCount = state.devices.filter((d) => d.visible).length;
-    const favCount = state.devices.filter((d) => d.visible && Boolean(d.favorite)).length;
+    const visibleDevices = state.devices.filter((d) => d.visible);
+    const visibleCount = visibleDevices.length;
+    const favCount = visibleDevices.filter((d) => Boolean(d.favorite)).length;
     const newCount = state.devices.filter((d) => d.is_new && d.visible).length;
     const hiddenCount = state.devices.filter((d) => !d.visible).length;
     const rooms = computeRooms();
@@ -1148,15 +1268,89 @@
         .join("");
     }
 
+    // Build live category counts & render both Drawer Categories and Horizontal Category Chip Bar
+    const catBuckets = DEVICE_CATEGORIES.map((cat) => {
+      const list = visibleDevices.filter((d) => getDeviceCategory(d) === cat.id);
+      const hasActive = list.some(
+        (d) => isSwitchable(d) && d.online !== false && d.is_on === true
+      );
+      return { ...cat, count: list.length, hasActive };
+    }).filter((c) => c.count > 0);
+
+    if (state.activeFilter.startsWith("cat:")) {
+      const activeCat = state.activeFilter.slice(4);
+      if (!catBuckets.some((c) => c.id === activeCat)) {
+        state.activeFilter = "all";
+      }
+    }
+
+    if (elDrawerCategoriesSection && elDrawerCategories) {
+      elDrawerCategoriesSection.classList.toggle("hidden", catBuckets.length === 0);
+      elDrawerCategories.innerHTML = catBuckets
+        .map((cat) => {
+          const filterId = `cat:${cat.id}`;
+          const isActive = state.activeFilter === filterId;
+          const activeDotHtml = cat.hasActive
+            ? `<span class="drawer-room-active-dot" title="Mindestens ein Gerät eingeschaltet"></span>`
+            : "";
+          return `<button
+            type="button"
+            role="tab"
+            aria-selected="${isActive}"
+            class="drawer-nav-item ${isActive ? "active" : ""}"
+            data-filter="${escapeHtml(filterId)}"
+          >
+            <span class="drawer-item-left">
+              <span class="drawer-item-icon drawer-cat-emoji" aria-hidden="true">${cat.icon}</span>
+              <span class="drawer-item-label">${escapeHtml(cat.label)}</span>
+            </span>
+            <span class="drawer-item-right">
+              ${activeDotHtml}
+              <span class="drawer-count">${cat.count}</span>
+            </span>
+          </button>`;
+        })
+        .join("");
+    }
+
+    if (elCategoryChipBar) {
+      const showChipBar =
+        !(state.searchQuery || "").trim() &&
+        catBuckets.length > 1 &&
+        (state.activeFilter === "all" || state.activeFilter.startsWith("cat:"));
+      elCategoryChipBar.classList.toggle("hidden", !showChipBar);
+      if (showChipBar) {
+        const allChip = `<button
+          type="button"
+          role="tab"
+          aria-selected="${state.activeFilter === "all"}"
+          class="cat-chip ${state.activeFilter === "all" ? "active" : ""}"
+          data-cat-filter="all"
+        ><span>Alle</span><span class="cat-chip-cnt">${visibleCount}</span></button>`;
+        const catChips = catBuckets
+          .map((cat) => {
+            const filterId = `cat:${cat.id}`;
+            const isActive = state.activeFilter === filterId;
+            return `<button
+              type="button"
+              role="tab"
+              aria-selected="${isActive}"
+              class="cat-chip ${isActive ? "active" : ""} ${cat.hasActive ? "has-active" : ""}"
+              data-cat-filter="${escapeHtml(filterId)}"
+            ><span aria-hidden="true">${cat.icon}</span><span>${escapeHtml(cat.shortLabel)}</span><span class="cat-chip-cnt">${cat.count}</span></button>`;
+          })
+          .join("");
+        elCategoryChipBar.innerHTML = allChip + catChips;
+      }
+    }
+
     if (elDrawerRoomsSection && elDrawerRooms) {
       elDrawerRoomsSection.classList.toggle("hidden", rooms.length === 0);
       elDrawerRooms.innerHTML = rooms
         .map((room) => {
           const filterId = `room:${room}`;
           const isActive = state.activeFilter === filterId;
-          const roomDevices = state.devices.filter(
-            (d) => d.visible && (d.room || "").trim() === room
-          );
+          const roomDevices = visibleDevices.filter((d) => (d.room || "").trim() === room);
           const hasActiveSwitch = roomDevices.some(
             (d) => isSwitchable(d) && d.online !== false && d.is_on === true
           );
@@ -1204,16 +1398,31 @@
   function renderContextBar(baseDevices, filteredDevices) {
     const newCount = state.devices.filter((d) => d.is_new && d.visible).length;
     const favCount = state.devices.filter((d) => d.visible && Boolean(d.favorite)).length;
-    const showMarkSeen = !state.familyMode && state.activeFilter === "new" && newCount > 0;
-    const showPinFavorites = state.activeFilter === "all" && favCount > 0 && !state.onlyActive;
+    const isSearching = Boolean((state.searchQuery || "").trim());
+    const showMarkSeen = !isSearching && !state.familyMode && state.activeFilter === "new" && newCount > 0;
+    const showPinFavorites =
+      !isSearching && state.activeFilter === "all" && favCount > 0 && !state.onlyActive && !state.groupByCategory;
+    const showGroupToggle =
+      filteredDevices.length > 1 &&
+      !state.activeFilter.startsWith("cat:") &&
+      state.activeFilter !== "new" &&
+      state.activeFilter !== "hidden";
     const hasAnyDevices = state.devices.length > 0;
+
+    if (elSearchCountBadge) {
+      elSearchCountBadge.classList.toggle("hidden", !isSearching);
+      if (isSearching) {
+        elSearchCountBadge.textContent = `${filteredDevices.length} ${filteredDevices.length === 1 ? "Treffer" : "Treffer"}`;
+      }
+    }
 
     const switchables = baseDevices.filter(isSwitchable);
     const activeCount = switchables.filter(
       (d) => d.online !== false && d.is_on === true
     ).length;
     const turnableOffInRoom =
-      state.activeFilter.startsWith("room:") &&
+      !isSearching &&
+      (state.activeFilter.startsWith("room:") || state.activeFilter.startsWith("cat:")) &&
       switchables.some(
         (d) => d.online !== false && d.is_on === true && d.safety_mode !== "readonly"
       );
@@ -1260,12 +1469,24 @@
 
     if (elRoomOffBtn) {
       elRoomOffBtn.classList.toggle("hidden", !turnableOffInRoom);
+      if (state.activeFilter.startsWith("cat:")) {
+        const cm = getCategoryMeta(state.activeFilter.slice(4));
+        elRoomOffBtn.textContent = `${cm.shortLabel} aus`;
+      } else {
+        elRoomOffBtn.textContent = "Raum ausschalten";
+      }
     }
 
     if (elPinFavoritesBtn) {
       elPinFavoritesBtn.classList.toggle("hidden", !showPinFavorites);
       elPinFavoritesBtn.classList.toggle("active", state.pinFavorites);
       elPinFavoritesBtn.setAttribute("aria-pressed", String(state.pinFavorites));
+    }
+
+    if (elGroupByCatBtn) {
+      elGroupByCatBtn.classList.toggle("hidden", !showGroupToggle);
+      elGroupByCatBtn.classList.toggle("active", state.groupByCategory);
+      elGroupByCatBtn.setAttribute("aria-pressed", String(state.groupByCategory));
     }
 
     if (elDragHintPill) {
@@ -1317,10 +1538,15 @@
     );
 
     if (filtered.length === 0) {
+      elDeviceGrid.classList.remove("is-grouped");
       elDeviceGrid.innerHTML = "";
       elEmptyState.classList.remove("hidden");
 
-      if (state.onlyActive) {
+      if ((state.searchQuery || "").trim()) {
+        elEmptyTitle.textContent = "Keine Treffer gefunden";
+        elEmptyDesc.textContent = `Kein Gerät passt zu „${state.searchQuery.trim()}“. Versuche einen anderen Namen, Raum, eine IP oder „offline“ / „aktiv“.`;
+        elEmptyScanBtn.classList.add("hidden");
+      } else if (state.onlyActive) {
         elEmptyTitle.textContent = "Keine aktiven Geräte";
         elEmptyDesc.textContent =
           "In dieser Ansicht ist aktuell kein schaltbares Gerät eingeschaltet. Tippe auf „Nur aktiv ×“, um wieder alle Geräte zu sehen.";
@@ -1359,8 +1585,7 @@
 
     elEmptyState.classList.add("hidden");
 
-    elDeviceGrid.innerHTML = filtered
-      .map((device) => {
+    const renderTileHtml = (device) => {
         const switchable = isSwitchable(device);
         const camera = isCamera(device);
         const isOnline = device.online !== false;
@@ -1738,8 +1963,53 @@
             ${rightBadgeHtml || (showPower ? `<span class="tile-power">${escapeHtml(powerText)}</span>` : "")}
           </div>
         </article>`;
+      };
+
+    const useGrouping =
+      state.groupByCategory &&
+      !state.activeFilter.startsWith("cat:") &&
+      state.activeFilter !== "new" &&
+      state.activeFilter !== "hidden";
+
+    elDeviceGrid.classList.toggle("is-grouped", useGrouping);
+
+    if (useGrouping) {
+      const groupedHtml = DEVICE_CATEGORIES.map((cat) => {
+        const items = filtered.filter((d) => getDeviceCategory(d) === cat.id);
+        if (items.length === 0) return "";
+        const activeTurnable = items.filter(
+          (d) =>
+            isSwitchable(d) &&
+            d.online !== false &&
+            d.is_on === true &&
+            (d.safety_mode || "normal") !== "readonly"
+        );
+        const groupOffBtnHtml =
+          (cat.id === "light" || cat.id === "switch") && activeTurnable.length > 0
+            ? `<button type="button" class="group-off-btn" data-group-off-cat="${escapeHtml(cat.id)}" title="Alle aktiven Geräte in „${escapeHtml(cat.label)}“ ausschalten">${cat.id === "light" ? "Alle Lichter aus" : "Alle aus"} (${activeTurnable.length})</button>`
+            : "";
+        return `
+          <section class="device-group-section" data-group-cat="${escapeHtml(cat.id)}">
+            <div class="device-group-head">
+              <div class="device-group-title">
+                <span aria-hidden="true">${cat.icon}</span>
+                <span>${escapeHtml(cat.label)}</span>
+                <span class="device-group-count">${items.length}</span>
+              </div>
+              ${groupOffBtnHtml}
+            </div>
+            <div class="device-group-grid">
+              ${items.map(renderTileHtml).join("")}
+            </div>
+          </section>
+        `;
       })
-      .join("");
+        .filter(Boolean)
+        .join("");
+      elDeviceGrid.innerHTML = groupedHtml;
+    } else {
+      elDeviceGrid.innerHTML = filtered.map(renderTileHtml).join("");
+    }
   }
 
   function upsertDevice(updatedDevice) {
@@ -2833,6 +3103,9 @@
     elEditDeviceId.value = device.id;
     elEditName.value = device.name || "";
     elEditRoom.value = device.room || "";
+    if (elEditCategory) {
+      elEditCategory.value = device.category || "";
+    }
     if (elEditFavorite) {
       elEditFavorite.checked = Boolean(device.favorite);
     }
@@ -2905,12 +3178,14 @@
     const editingDev = state.devices.find((d) => d.id === deviceId);
     const name = elEditName.value.trim();
     const room = elEditRoom.value.trim();
+    const category = elEditCategory ? elEditCategory.value.trim() : "";
     const favorite = elEditFavorite ? elEditFavorite.checked : false;
     const visible = elEditVisible.checked;
     let safety_mode = state.editingSafetyMode || "normal";
     const patchBody = {
       name,
       room,
+      category,
       visible,
       favorite,
       safety_mode,
@@ -3931,7 +4206,166 @@
     }
   }
 
+  function openSearchBar() {
+    state.searchOpen = true;
+    if (elHeaderSearchBar) elHeaderSearchBar.classList.remove("hidden");
+    if (elSearchToggleBtn) {
+      elSearchToggleBtn.classList.add("active");
+      elSearchToggleBtn.setAttribute("aria-expanded", "true");
+    }
+    if (elDeviceSearchInput) {
+      window.setTimeout(() => {
+        elDeviceSearchInput.focus();
+        elDeviceSearchInput.select();
+      }, 20);
+    }
+  }
+
+  function closeSearchBar({ clear = true } = {}) {
+    state.searchOpen = false;
+    if (clear) {
+      state.searchQuery = "";
+      if (elDeviceSearchInput) elDeviceSearchInput.value = "";
+    }
+    if (elHeaderSearchBar) elHeaderSearchBar.classList.add("hidden");
+    if (elSearchToggleBtn) {
+      elSearchToggleBtn.classList.remove("active");
+      elSearchToggleBtn.setAttribute("aria-expanded", "false");
+    }
+    renderDevices();
+  }
+
+  function toggleGroupByCategory() {
+    state.groupByCategory = !state.groupByCategory;
+    try {
+      window.localStorage.setItem(
+        GROUP_BY_CATEGORY_STORAGE_KEY,
+        state.groupByCategory ? "1" : "0"
+      );
+    } catch (_err) {
+      // Ignore
+    }
+    renderDevices();
+    hapticTap();
+  }
+
+  async function turnOffCategoryGroup(catId) {
+    const catMeta = getCategoryMeta(catId);
+    const filtered = getFilteredDevices();
+    const targets = filtered.filter(
+      (d) =>
+        getDeviceCategory(d) === catId &&
+        isSwitchable(d) &&
+        d.online !== false &&
+        d.is_on === true &&
+        (d.safety_mode || "normal") !== "readonly"
+    );
+    if (targets.length === 0) return;
+
+    const execute = async () => {
+      let okCount = 0;
+      for (const dev of targets) {
+        try {
+          const resp = await fetch(`./api/devices/${encodeURIComponent(dev.id)}/toggle`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ on: false }),
+          });
+          if (resp.ok) {
+            const data = await resp.json().catch(() => ({}));
+            if (data.device) upsertDevice(data.device);
+            okCount += 1;
+          }
+        } catch (_err) {
+          // Continue turning off remaining devices
+        }
+      }
+      renderDevices();
+      if (okCount > 0) {
+        showToast(`${catMeta.icon} ${okCount}× ${catMeta.shortLabel} ausgeschaltet`, "success");
+      }
+    };
+
+    const hasConfirm = targets.some((d) => (d.safety_mode || "normal") === "confirm");
+    if (hasConfirm || targets.length >= 2) {
+      const names = targets.slice(0, 5).map((d) => d.name).join(", ");
+      const suffix = targets.length > 5 ? ` (+${targets.length - 5} weitere)` : "";
+      openConfirmModal({
+        title: catId === "light" ? "Alle Lichter ausschalten?" : `Alle in „${catMeta.label}“ ausschalten?`,
+        subtitle: `${targets.length} aktive Geräte`,
+        message: `Folgende Geräte werden ausgeschaltet: ${names}${suffix}.`,
+        okLabel: "Ja, ausschalten",
+        onConfirm: execute,
+      });
+    } else {
+      await execute();
+    }
+  }
+
   // Event Listeners
+  if (elSearchToggleBtn) {
+    elSearchToggleBtn.addEventListener("click", () => {
+      if (state.searchOpen) {
+        closeSearchBar({ clear: true });
+      } else {
+        openSearchBar();
+      }
+      hapticTap();
+    });
+  }
+  if (elDeviceSearchInput) {
+    elDeviceSearchInput.addEventListener("input", () => {
+      state.searchQuery = elDeviceSearchInput.value || "";
+      renderDevices();
+    });
+    elDeviceSearchInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeSearchBar({ clear: true });
+      }
+    });
+  }
+  if (elSearchClearBtn) {
+    elSearchClearBtn.addEventListener("click", () => {
+      closeSearchBar({ clear: true });
+      hapticTap();
+    });
+  }
+  if (elCategoryChipBar) {
+    elCategoryChipBar.addEventListener("click", (event) => {
+      const chip = event.target.closest("[data-cat-filter]");
+      if (!chip) return;
+      state.userPickedFilter = true;
+      state.onlyActive = false;
+      state.activeFilter = chip.dataset.catFilter || "all";
+      renderDevices();
+      hapticTap();
+    });
+  }
+  if (elGroupByCatBtn) {
+    elGroupByCatBtn.addEventListener("click", toggleGroupByCategory);
+  }
+  if (elDeviceGrid) {
+    elDeviceGrid.addEventListener("click", (event) => {
+      const groupOff = event.target.closest("[data-group-off-cat]");
+      if (!groupOff) return;
+      event.stopPropagation();
+      turnOffCategoryGroup(groupOff.dataset.groupOffCat);
+    });
+  }
+  window.addEventListener("keydown", (ev) => {
+    const tag = (document.activeElement && document.activeElement.tagName || "").toLowerCase();
+    const isTyping = tag === "input" || tag === "textarea" || tag === "select";
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f") {
+      ev.preventDefault();
+      openSearchBar();
+    } else if (!isTyping && ev.key === "/" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
+      openSearchBar();
+    } else if (ev.key === "Escape" && state.searchOpen && !isTyping) {
+      closeSearchBar({ clear: true });
+    }
+  });
   if (elRecordingsBtn) {
     elRecordingsBtn.addEventListener("click", openRecordingsModal);
   }
@@ -3942,7 +4376,13 @@
     elOnlyActiveBtn.addEventListener("click", toggleOnlyActive);
   }
   if (elRoomOffBtn) {
-    elRoomOffBtn.addEventListener("click", () => turnOffCurrentRoom(false));
+    elRoomOffBtn.addEventListener("click", () => {
+      if (state.activeFilter.startsWith("cat:")) {
+        turnOffCategoryGroup(state.activeFilter.slice(4));
+      } else {
+        turnOffCurrentRoom(false);
+      }
+    });
   }
   if (elPinFavoritesBtn) {
     elPinFavoritesBtn.addEventListener("click", togglePinFavorites);
@@ -3981,7 +4421,11 @@
       state.userPickedFilter = true;
       state.onlyActive = false;
       state.activeFilter = item.dataset.filter || "all";
-      renderDevices();
+      if (state.searchOpen || (state.searchQuery || "").trim()) {
+        closeSearchBar({ clear: true });
+      } else {
+        renderDevices();
+      }
       closeNavDrawer();
       hapticTap();
     });
