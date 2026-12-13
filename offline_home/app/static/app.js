@@ -4034,6 +4034,7 @@
   let froniusSocDraft = null;
   let vitocalHistoryOpen = false;
   let vitocalHistoryTab = "winter";
+  let froniusHelpOpen = false;
 
   function openDetailModal(device) {
     if (!elDetailBackdrop || !device) return;
@@ -4044,6 +4045,7 @@
     froniusSocDraft = null;
     vitocalHistoryOpen = false;
     vitocalHistoryTab = "winter";
+    froniusHelpOpen = false;
     renderDetailModal(device, { resetScroll: true });
     elDetailBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
@@ -4055,6 +4057,7 @@
     routerMeshOpen = false;
     froniusSocDraft = null;
     vitocalHistoryOpen = false;
+    froniusHelpOpen = false;
     elDetailBackdrop.classList.add("hidden");
     document.body.style.overflow = "";
   }
@@ -4858,6 +4861,44 @@
                 ▶ Jetzt prüfen &amp; anwenden (${tgtMin} %)
               </button>
             </div>
+          </div>
+        `);
+      }
+
+      if (extra.byd || extra.soc_limits || extra.soc_auto || extra.battery_soc !== undefined) {
+        sections.push(`
+          <div class="detail-section">
+            <details class="detail-collapsible fronius-help-details" ${froniusHelpOpen ? "open" : ""}>
+              <summary class="detail-collapsible-summary">
+                📖 Kurzanleitung: Schnellaktionen, Ladebereich &amp; Automatik
+              </summary>
+              <div class="detail-collapsible-body fronius-help-body">
+                <div class="fronius-help-block">
+                  <strong>⚡ 1. Speicher-Schnellaktionen</strong>
+                  <ul>
+                    <li><strong>Entladesperre (Akku halten):</strong> Setzt die Akku-Entladung sofort auf 0 W und friert den aktuellen Ladestand ein (z. B. vor Unwetter). Während aktiver BYD-Kalibrierung automatisch gesperrt.</li>
+                    <li><strong>Notstrom-Mindestreserve (5 / 20 / 50 %):</strong> Schnelle Reserve-Grenze direkt über Home Assistant, ohne Flash-Schreibvorgang am GEN24.</li>
+                    <li><strong>Zusammenspiel:</strong> Im Betrieb gilt immer der <strong>höhere</strong> Wert aus Notstrom-Mindestreserve und GEN24 Min SoC.</li>
+                  </ul>
+                </div>
+                <div class="fronius-help-block">
+                  <strong>🔋 2. BYD Ladebereich (GEN24)</strong>
+                  <ul>
+                    <li><strong>Manuell:</strong> Feste Grenzen für Min SoC (5–95 %) und Max SoC (10–100 %) direkt im Wechselrichter – funktioniert auch 100 % offline.</li>
+                    <li><strong>Automatisch:</strong> Übergibt das Ladefenster wieder der Fronius-Standardsteuerung (typisch 5–100 %).</li>
+                    <li><strong>Flash-Schutz:</strong> Änderungen werden erst nach Tipp auf <strong>„💾 Am GEN24 speichern“</strong> geschrieben, um den Wechselrichter-Speicher zu schonen.</li>
+                  </ul>
+                </div>
+                <div class="fronius-help-block">
+                  <strong>🤖 3. PV-Reserve-Automatik</strong>
+                  <ul>
+                    <li><strong>Ablauf (06:00 &amp; 17:00 Uhr):</strong> Vergleicht die PV-Prognose (morgens <em>Heute</em>, abends <em>Morgen</em>) mit deiner 3-Tage-Basislast (Vitocal + Haushalt, ohne Wattpilot).</li>
+                    <li><strong>Winter / wenig Sonne:</strong> Hält die eingestellte <strong>Max. Winter-Notstromreserve</strong> (z. B. 70 % ≈ 14,3 kWh).</li>
+                    <li><strong>Sonnige Tage:</strong> Öffnet den Min SoC schrittweise bis 5 %, damit PV-Überschuss voll geladen werden kann. Schreibt nur bei Wertänderung und pausiert bei BYD-Kalibrierung.</li>
+                  </ul>
+                </div>
+              </div>
+            </details>
           </div>
         `);
       }
@@ -6148,6 +6189,9 @@
         }
         if (det && det.classList && det.classList.contains("vitocal-history-details")) {
           vitocalHistoryOpen = Boolean(det.open);
+        }
+        if (det && det.classList && det.classList.contains("fronius-help-details")) {
+          froniusHelpOpen = Boolean(det.open);
         }
       },
       true

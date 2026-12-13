@@ -23,6 +23,18 @@ class BydSpeicherSteuerungCard extends HTMLElement {
     this._toast = null; // { text, ok }
     this._toastTimer = null;
     this._lastSeenFeedbackTs = null;
+    this._helpOpen = false;
+    this.shadowRoot.addEventListener("click", (ev) => this._handleClick(ev));
+    this.shadowRoot.addEventListener(
+      "toggle",
+      (ev) => {
+        const det = ev.target;
+        if (det && det.classList && det.classList.contains("help-box")) {
+          this._helpOpen = Boolean(det.open);
+        }
+      },
+      true
+    );
   }
 
   setConfig(config) {
@@ -807,6 +819,68 @@ class BydSpeicherSteuerungCard extends HTMLElement {
           font-size: 0.76rem;
           font-weight: 600;
         }
+        details.help-box {
+          margin-top: 10px;
+          border-radius: var(--ha-card-border-radius, 14px);
+          background: var(--ha-card-background, var(--card-background-color, #1a1f29));
+          border: 1px solid var(--ha-card-border-color, var(--divider-color, rgba(148,163,184,0.18)));
+          color: var(--primary-text-color, #f1f5f9);
+          overflow: hidden;
+        }
+        details.help-box summary {
+          cursor: pointer;
+          list-style: none;
+          padding: 11px 15px;
+          font-size: 0.84rem;
+          font-weight: 700;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          user-select: none;
+        }
+        details.help-box summary::-webkit-details-marker { display: none; }
+        details.help-box summary::after {
+          content: "▾";
+          font-size: 0.9rem;
+          color: var(--secondary-text-color, #94a3b8);
+          transition: transform 0.18s ease;
+        }
+        details.help-box[open] summary::after {
+          transform: rotate(180deg);
+        }
+        .help-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+          gap: 10px;
+          padding: 2px 15px 14px;
+          border-top: 1px solid rgba(148, 163, 184, 0.14);
+        }
+        .help-col {
+          padding: 10px 12px;
+          border-radius: 11px;
+          background: rgba(128, 128, 128, 0.08);
+          border: 1px solid rgba(148, 163, 184, 0.14);
+          font-size: 0.78rem;
+          line-height: 1.45;
+          color: var(--secondary-text-color, #cbd5e1);
+        }
+        .help-col h4 {
+          margin: 0 0 6px;
+          font-size: 0.8rem;
+          font-weight: 750;
+          color: var(--primary-text-color, #f8fafc);
+        }
+        .help-col ul {
+          margin: 0;
+          padding-left: 16px;
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        .help-col strong {
+          color: var(--primary-text-color, #f8fafc);
+        }
       </style>
 
       <div class="grid">
@@ -988,10 +1062,38 @@ class BydSpeicherSteuerungCard extends HTMLElement {
           </button>
         </ha-card>
       </div>
+
+      <details class="help-box" ${this._helpOpen ? "open" : ""}>
+        <summary>📖 Kurzanleitung: Speicher-Schnellaktionen, Ladebereich &amp; PV-Reserve-Automatik</summary>
+        <div class="help-grid">
+          <div class="help-col">
+            <h4>⚡ 1. Speicher-Schnellaktionen</h4>
+            <ul>
+              <li><strong>Entladesperre (Akku halten):</strong> Setzt die Akku-Entladung sofort auf 0 W und friert den aktuellen Ladestand ein (z. B. vor Unwetter). Während aktiver BYD-Kalibrierung gesperrt.</li>
+              <li><strong>Notstrom-Mindestreserve (0–50 %):</strong> Schnelle Reserve-Grenze direkt über Home Assistant, ohne Flash-Schreibvorgang am GEN24.</li>
+              <li><strong>Zusammenspiel:</strong> Es gilt im Betrieb immer der <strong>höhere</strong> Wert aus Notstrom-Mindestreserve und GEN24 Min SoC.</li>
+            </ul>
+          </div>
+          <div class="help-col">
+            <h4>🔋 2. BYD Ladebereich (GEN24)</h4>
+            <ul>
+              <li><strong>Manuell:</strong> Feste Grenzen für Min SoC (5–95 %) und Max SoC (10–100 %) direkt im Wechselrichter – funktioniert auch 100 % offline.</li>
+              <li><strong>Automatisch:</strong> Übergibt das Ladefenster wieder der Fronius-Standardsteuerung (typisch 5–100 %).</li>
+              <li><strong>Flash-Schutz:</strong> Änderungen werden erst nach Klick auf <strong>„💾 Am GEN24 speichern“</strong> geschrieben, um den Wechselrichter-Speicher zu schonen.</li>
+            </ul>
+          </div>
+          <div class="help-col">
+            <h4>🤖 3. PV-Reserve-Automatik</h4>
+            <ul>
+              <li><strong>Ablauf (06:00 &amp; 17:00 Uhr):</strong> Vergleicht die PV-Prognose (morgens <em>Heute</em>, abends <em>Morgen</em>) mit deiner 3-Tage-Basislast (Vitocal + Haushalt, ohne Wattpilot).</li>
+              <li><strong>Winter / wenig Sonne:</strong> Hält die eingestellte <strong>Max. Winter-Notstromreserve</strong> (z. B. 70 % ≈ 14,3 kWh).</li>
+              <li><strong>Sonnige Tage:</strong> Öffnet den Min SoC schrittweise bis 5 %, damit PV-Überschuss voll geladen werden kann. Schreibt nur bei Wertänderung und pausiert bei BYD-Kalibrierung.</li>
+            </ul>
+          </div>
+        </div>
+      </details>
       ${toastHtml}
     `;
-
-    this.shadowRoot.onclick = (ev) => this._handleClick(ev);
   }
 }
 

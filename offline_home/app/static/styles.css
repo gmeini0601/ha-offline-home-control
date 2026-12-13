@@ -5818,6 +5818,47 @@ html[data-theme="light"] .vh-summary-strip {
   border-color: rgba(234, 88, 12, 0.24);
 }
 
+/* Fronius GEN24 / BYD Collapsible Guide */
+.fronius-help-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fronius-help-block {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.77rem;
+  line-height: 1.44;
+  color: var(--text-secondary);
+}
+
+.fronius-help-block > strong {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 0.8rem;
+  color: var(--text-primary);
+}
+
+.fronius-help-block ul {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fronius-help-block li strong {
+  color: var(--text-primary);
+}
+
+html[data-theme="light"] .fronius-help-block {
+  background: #f8fafc;
+}
+
+
 
 
 

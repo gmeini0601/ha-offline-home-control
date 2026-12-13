@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.10.4
+
+- **Bugfix BYD-Steuerungskarte (Keller Zentrale):** Klick-Handler sauber per `shadowRoot.addEventListener("click", ...)` gebunden, sodass alle Buttons (*Entladesperre*, *Notstrom-Mindestreserve*, *Min-/Max-SoC*, *An/Aus* & *Max. Winter-Notstromreserve*) sofort reagieren.
+- **📖 Ausklappbare Kurzanleitung:** Direkt in der **BYD HVS Analyse** (Keller Zentrale) sowie in der **Fronius GEN24**-Kachel in Offline Home Control eingebaut – erklärt kompakt *Speicher-Schnellaktionen*, *BYD Ladebereich (GEN24)* und *PV-Reserve-Automatik*.
+
 ## 1.10.3
 
 - **Multi-Wechselrichter-Fix (`sensor.fronius_gen24_byd_steuerung`):** Wählt bei mehreren Fronius-Wechselrichtern (z. B. GEN24 + Symo) gezielt den Hybrid-Wechselrichter mit BYD-Speicher aus, sodass Min-/Max-SoC und PV-Reserve-Automatik in der Keller Zentrale zuverlässig die Live-Werte des GEN24 anzeigen.
