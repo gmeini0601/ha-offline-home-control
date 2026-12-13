@@ -34,6 +34,8 @@ class AppSettings:
     recording_cooldown_seconds: int = 30
     recording_triggers: str = "all"
     recordings_dir: Path | None = None
+    fronius_web_user: str = "technician"
+    fronius_web_password: str = ""
 
 
 def _resolve_recordings_dir(data_dir: Path) -> Path:
@@ -183,6 +185,19 @@ def load_settings() -> AppSettings:
     if recording_triggers not in ("all", "person_doorbell", "doorbell_only"):
         recording_triggers = "all"
 
+    fronius_web_user = str(
+        os.environ.get("FRONIUS_WEB_USER")
+        or options.get("fronius_web_user")
+        or "technician"
+    ).strip().lower()
+    if fronius_web_user not in ("technician", "customer"):
+        fronius_web_user = "technician"
+    fronius_web_password = str(
+        os.environ.get("FRONIUS_WEB_PASSWORD")
+        or options.get("fronius_web_password")
+        or ""
+    ).strip()
+
     return AppSettings(
         data_dir=data_dir,
         devices_file=data_dir / "devices.json",
@@ -206,4 +221,6 @@ def load_settings() -> AppSettings:
         recording_cooldown_seconds=recording_cooldown_seconds,
         recording_triggers=recording_triggers,
         recordings_dir=_resolve_recordings_dir(data_dir),
+        fronius_web_user=fronius_web_user,
+        fronius_web_password=fronius_web_password,
     )

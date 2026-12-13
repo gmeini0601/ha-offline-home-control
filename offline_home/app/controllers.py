@@ -14,6 +14,7 @@ import aiohttp
 import websockets
 from fastapi import WebSocket
 
+from .fronius_web import FroniusGen24WebClient, FroniusWebAuthError
 from .govee_lan import (
     poll_govee_details,
     send_govee_brightness,
@@ -982,6 +983,8 @@ class DeviceControllerManager:
         gen1_poll_interval: int = 3,
         fronius_poll_interval: int = 5,
         ha_rich_poll_interval: int = 15,
+        fronius_web_user: str = "technician",
+        fronius_web_password: str = "",
     ) -> None:
         self.store = store
         self.ws_bridge = ws_bridge
@@ -989,7 +992,12 @@ class DeviceControllerManager:
         self.gen1_poll_interval = gen1_poll_interval
         self.fronius_poll_interval = fronius_poll_interval
         self.ha_rich_poll_interval = ha_rich_poll_interval
+        self.fronius_web_user = (fronius_web_user or "technician").strip().lower()
+        self.fronius_web_password = (fronius_web_password or "").strip()
 
+        self._fronius_web = FroniusGen24WebClient()
+        self._fronius_soc_cache: dict[str, dict[str, Any]] = {}
+        self._fronius_soc_last_poll: dict[str, float] = {}
         self._gen2_conns: dict[str, _ShellyGen2Connection] = {}
         self._gen1_endpoints: dict[str, str] = {}
         self._gen1_last_status: dict[str, dict[str, Any]] = {}
@@ -1245,6 +1253,51 @@ class DeviceControllerManager:
                         )
                         if sto_extra:
                             fronius_extra.update(sto_extra)
+
+                    # Local GEN24 Min/Max SoC limits (/api/config/batteries, only on battery inverters)
+                    has_battery = (
+                        energy.get("battery_soc") is not None
+                        or sto_payload is not None
+                        and bool(fronius_extra.get("battery_dc_v") is not None or fronius_extra.get("battery_state"))
+                    )
+                    if has_battery:
+                        if not self.fronius_web_password:
+                            fronius_extra["soc_limits"] = {"configured": False}
+                        else:
+                            now_mono = time.monotonic()
+                            last_ts = self._fronius_soc_last_poll.get(device.id, 0.0)
+                            if (now_mono - last_ts) >= 30.0 or device.id not in self._fronius_soc_cache:
+                                self._fronius_soc_last_poll[device.id] = now_mono
+                                try:
+                                    soc_cfg = await self._fronius_web.get_battery_soc_config(
+                                        self._http_session,
+                                        device.ip,
+                                        username=self.fronius_web_user,
+                                        password=self.fronius_web_password,
+                                        timeout=3.5,
+                                    )
+                                    if soc_cfg is not None:
+                                        self._fronius_soc_cache[device.id] = soc_cfg
+                                except FroniusWebAuthError as auth_exc:
+                                    logger.warning(
+                                        "Fronius GEN24 Auth-Fehler (%s): %s",
+                                        device.ip,
+                                        auth_exc,
+                                    )
+                                    self._fronius_soc_cache[device.id] = {
+                                        "configured": True,
+                                        "auth_error": True,
+                                    }
+                                except Exception as soc_exc:  # noqa: BLE001
+                                    logger.debug(
+                                        "GEN24 /api/config/batteries nicht abrufbar (%s): %s",
+                                        device.ip,
+                                        soc_exc,
+                                    )
+                            if device.id in self._fronius_soc_cache:
+                                fronius_extra["soc_limits"] = copy.deepcopy(
+                                    self._fronius_soc_cache[device.id]
+                                )
 
                     updated, changed = await self.store.update_runtime_state(
                         device.id,
@@ -1649,6 +1702,8 @@ class DeviceControllerManager:
         if device.type == "shelly_gen2":
             return await self._control_shelly_gen2(device, req)
         if device.type == "fronius":
+            if action == "fronius_soc_limits":
+                return await self._control_fronius_soc_limits(device, req)
             return await self._control_fronius_byd(device, req)
         if device.type in ("ha_wallbox", "ha_climate", "ha_powerstation", "ha_pc") or action.startswith("router_"):
             return await self._control_ha_rich(device, req)
@@ -2504,4 +2559,75 @@ class DeviceControllerManager:
             {"type": "device_update", "device": updated.model_dump(mode="json")}
         )
         return updated
+
+    async def _control_fronius_soc_limits(
+        self, device: Device, req: DeviceControlRequest
+    ) -> Device:
+        """Set BYD battery Min/Max SoC limits directly on local Fronius GEN24 (100% offline)."""
+        if not device.ip:
+            raise RuntimeError(f"Fronius-Gerät '{device.name}' hat keine IP-Adresse.")
+        if not self.fronius_web_password:
+            raise ValueError(
+                "GEN24 Passwort ist nicht konfiguriert – bitte in den Add-on-Einstellungen unter 'fronius_web_password' eintragen."
+            )
+
+        mode_l = (req.mode or "manual").strip().lower()
+        if mode_l not in ("manual", "auto"):
+            raise ValueError("Modus muss 'manual' oder 'auto' sein.")
+
+        cur_limits = (device.extra.get("soc_limits") or {}) if isinstance(device.extra, dict) else {}
+        soc_min = req.soc_min if req.soc_min is not None else cur_limits.get("soc_min")
+        soc_max = req.soc_max if req.soc_max is not None else cur_limits.get("soc_max")
+
+        byd_cal_active = bool(
+            ((device.extra.get("byd") or {}).get("calibration") or {}).get("active")
+        )
+        if byd_cal_active and mode_l == "manual" and soc_max is not None and int(soc_max) < 100:
+            raise PermissionError(
+                "Maximaler Ladezustand kann während aktiver BYD-Kalibrierung nicht unter 100 % gesenkt werden."
+            )
+
+        sess = self._http_session
+        owns = False
+        if sess is None or sess.closed:
+            sess = aiohttp.ClientSession()
+            owns = True
+        try:
+            new_limits = await self._fronius_web.set_battery_soc_config(
+                sess,
+                device.ip,
+                username=self.fronius_web_user,
+                password=self.fronius_web_password,
+                mode=mode_l,
+                soc_min=soc_min,
+                soc_max=soc_max,
+                timeout=6.0,
+            )
+        except FroniusWebAuthError as exc:
+            self._fronius_soc_cache[device.id] = {"configured": True, "auth_error": True}
+            await self.store.update_runtime_state(
+                device.id,
+                extra={"soc_limits": {"configured": True, "auth_error": True}},
+                persist=True,
+            )
+            raise RuntimeError(str(exc)) from exc
+        finally:
+            if owns:
+                await sess.close()
+
+        self._fronius_soc_cache[device.id] = copy.deepcopy(new_limits)
+        self._fronius_soc_last_poll[device.id] = time.monotonic()
+
+        updated, _ = await self.store.update_runtime_state(
+            device.id,
+            online=True,
+            extra={"soc_limits": new_limits},
+            persist=True,
+        )
+        assert updated is not None
+        await self.ws_bridge.broadcast(
+            {"type": "device_update", "device": updated.model_dump(mode="json")}
+        )
+        return updated
+
 

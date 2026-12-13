@@ -4268,6 +4268,174 @@ def test_fritzbox_mesh_topology_and_https_host_metadata() -> None:
     assert other["clients"][0]["device_id"] == "vitocal-16"
 
 
+@pytest.mark.asyncio
+async def test_fronius_gen24_local_soc_limits_digest_and_control(tmp_path: Path) -> None:
+    import hashlib
+    from app.fronius_web import parse_digest_challenge
+
+    realm = "Webinterface area"
+    nonce = "abc123def456"
+    expected_user = "technician"
+    expected_pass = "secret-tech-pw"
+    bat_state = {
+        "BAT_M0_SOC_MODE": "manual",
+        "BAT_M0_SOC_MIN": 40,
+        "BAT_M0_SOC_MAX": 100,
+        "HYB_BACKUP_RESERVED": 5,
+    }
+
+    def _verify_digest(request: web.Request) -> bool:
+        auth = request.headers.get("Authorization", "")
+        if not auth.lower().startswith("digest "):
+            return False
+        parsed = parse_digest_challenge(auth)
+        if parsed.get("username") != expected_user or parsed.get("realm") != realm:
+            return False
+        ha1 = hashlib.sha256(f"{expected_user}:{realm}:{expected_pass}".encode()).hexdigest()
+        ha2 = hashlib.sha256(f"{request.method.upper()}:{request.path_qs}".encode()).hexdigest()
+        expected_resp = hashlib.sha256(
+            f"{ha1}:{parsed['nonce']}:{parsed['nc']}:{parsed['cnonce']}:{parsed['qop']}:{ha2}".encode()
+        ).hexdigest()
+        return parsed.get("response") == expected_resp
+
+    async def handle_common(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {"authenticationOptions": {"digest": {"technicianHashingVersion": 2}}}
+        )
+
+    async def handle_batteries(request: web.Request) -> web.Response:
+        if not _verify_digest(request):
+            return web.Response(
+                status=401,
+                headers={
+                    "X-WWW-Authenticate": f'Digest realm="{realm}", nonce="{nonce}", qop="auth"'
+                },
+            )
+        if request.method == "POST":
+            body = await request.json()
+            bat_state.update(body)
+        return web.json_response(bat_state)
+
+    async def handle_powerflow(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "Body": {
+                    "Data": {
+                        "Inverters": {"1": {"SOC": 42.0, "E_Day": 5000, "E_Total": 100000}},
+                        "Site": {
+                            "P_PV": 2500.0,
+                            "P_Load": -800.0,
+                            "P_Grid": -200.0,
+                            "P_Akku": -1500.0,
+                            "rel_Autonomy": 100.0,
+                        },
+                    }
+                }
+            }
+        )
+
+    mock_app = web.Application()
+    mock_app.router.add_get("/api/status/common", handle_common)
+    mock_app.router.add_get("/api/config/batteries", handle_batteries)
+    mock_app.router.add_post("/api/config/batteries", handle_batteries)
+    mock_app.router.add_get("/solar_api/v1/GetPowerFlowRealtimeData.fcgi", handle_powerflow)
+    runner = web.AppRunner(mock_app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    try:
+        # Pure offline settings (supervisor_token=None!)
+        settings = AppSettings(
+            data_dir=tmp_path,
+            devices_file=tmp_path / "devices.json",
+            subnet="192.168.178.0/24",
+            scan_timeout=0.5,
+            gen1_poll_interval=60,
+            fronius_poll_interval=60,
+            supervisor_token=None,
+            supervisor_api_base="http://supervisor/core/api",
+            arp_table_path=tmp_path / "arp",
+            fronius_web_user=expected_user,
+            fronius_web_password=expected_pass,
+        )
+        app = create_app(settings)
+        app.state.runtime.store.load_sync()
+        gen24 = Device(
+            id="fronius-gen24-test",
+            ip=f"127.0.0.1:{port}",
+            type="fronius",
+            name="Symo GEN24 10.0",
+            room="Heizungskeller",
+            visible=True,
+        )
+        await app.state.runtime.store.merge_scan_results([gen24])
+
+        # Poll once -> must pull local PowerFlow + authenticated /api/config/batteries
+        async with aiohttp.ClientSession() as sess:
+            app.state.runtime.controllers._http_session = sess
+            await app.state.runtime.controllers._poll_single_fronius(gen24)
+            polled = await app.state.runtime.store.get_device("fronius-gen24-test")
+            assert polled is not None
+            assert polled.extra["soc_limits"]["configured"] is True
+            assert polled.extra["soc_limits"]["mode"] == "manual"
+            assert polled.extra["soc_limits"]["soc_min"] == 40
+            assert polled.extra["soc_limits"]["soc_max"] == 100
+            app.state.runtime.controllers._http_session = None
+
+        import httpx
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            # Update Min/Max SoC locally (100% offline!)
+            r_set = await client.post(
+                "/api/devices/fronius-gen24-test/control",
+                json={"action": "fronius_soc_limits", "mode": "manual", "soc_min": 20, "soc_max": 85},
+            )
+            assert r_set.status_code == 200
+            lim = r_set.json()["device"]["extra"]["soc_limits"]
+            assert lim["mode"] == "manual"
+            assert lim["soc_min"] == 20
+            assert lim["soc_max"] == 85
+            assert bat_state["BAT_M0_SOC_MIN"] == 20
+            assert bat_state["BAT_M0_SOC_MAX"] == 85
+
+            # Invalid: min > max -> HTTP 400
+            r_inv = await client.post(
+                "/api/devices/fronius-gen24-test/control",
+                json={"action": "fronius_soc_limits", "mode": "manual", "soc_min": 90, "soc_max": 80},
+            )
+            assert r_inv.status_code == 400
+
+            # Calibration safety lock: cannot lower max SoC below 100 % during active calibration
+            await app.state.runtime.store.update_runtime_state(
+                "fronius-gen24-test",
+                extra={"byd": {"calibration": {"active": True}}},
+                persist=True,
+            )
+            r_lock = await client.post(
+                "/api/devices/fronius-gen24-test/control",
+                json={"action": "fronius_soc_limits", "mode": "manual", "soc_min": 20, "soc_max": 80},
+            )
+            assert r_lock.status_code == 403
+
+            # Switch to Auto mode
+            r_auto = await client.post(
+                "/api/devices/fronius-gen24-test/control",
+                json={"action": "fronius_soc_limits", "mode": "auto"},
+            )
+            assert r_auto.status_code == 200
+            assert r_auto.json()["device"]["extra"]["soc_limits"]["mode"] == "auto"
+            assert bat_state["BAT_M0_SOC_MODE"] == "auto"
+            assert bat_state["BAT_M0_SOC_MIN"] == 5
+            assert bat_state["BAT_M0_SOC_MAX"] == 100
+    finally:
+        await runner.cleanup()
+
+
+
 
 
 

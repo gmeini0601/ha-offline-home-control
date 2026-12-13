@@ -106,6 +106,8 @@ class AppRuntime:
             ha_client=self.ha_client,
             gen1_poll_interval=settings.gen1_poll_interval,
             fronius_poll_interval=settings.fronius_poll_interval,
+            fronius_web_user=settings.fronius_web_user,
+            fronius_web_password=settings.fronius_web_password,
         )
         recordings_dir = settings.recordings_dir or (settings.data_dir / "recordings")
         self.recorder = CameraRecorderManager(

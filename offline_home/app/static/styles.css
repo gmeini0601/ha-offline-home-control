@@ -5234,6 +5234,106 @@ html[data-theme="light"] .mesh-conn-badge.is-guest {
   color: #7e22ce;
 }
 
+/* ============================================================================
+   Fronius GEN24 BYD SoC Range Bar & Controls (v1.9.9)
+   ============================================================================ */
+
+.soc-range-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 2px 4px;
+}
+
+.soc-range-track {
+  position: relative;
+  height: 12px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: visible;
+}
+
+.soc-range-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0ea5e9, #10b981);
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.35);
+  transition: left 0.16s ease, width 0.16s ease;
+}
+
+.soc-range-marker {
+  position: absolute;
+  top: -3px;
+  width: 4px;
+  height: 18px;
+  margin-left: -2px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.72);
+  pointer-events: none;
+}
+
+.soc-range-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.soc-range-now {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.soc-control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.soc-info-note {
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.soc-info-note.is-error {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(248, 113, 113, 0.1);
+  color: #fca5a5;
+}
+
+.soc-info-note code {
+  font-size: 0.74rem;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(148, 163, 184, 0.16);
+}
+
+html[data-theme="light"] .soc-range-marker {
+  background: #0f172a;
+  box-shadow: 0 0 0 2px #ffffff;
+}
+
+html[data-theme="light"] .soc-info-note {
+  background: #f8fafc;
+}
+
+html[data-theme="light"] .soc-info-note.is-error {
+  background: rgba(239, 68, 68, 0.08);
+  color: #b91c1c;
+}
+
 
 
 

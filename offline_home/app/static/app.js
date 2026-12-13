@@ -1554,13 +1554,20 @@
                 : "";
 
         let froniusTileBadge = "";
-        if (device.type === "fronius" && extra.byd) {
-          froniusTileBadge =
-            extra.byd.error_number > 0
-              ? `<span class="fronius-tile-badge is-error" title="${escapeHtml(extra.byd.error_string || "BYD-Fehler")}">⚠ BYD Fehler</span>`
-              : extra.byd.calibration && extra.byd.calibration.active
-                ? `<span class="fronius-tile-badge is-calibrating" title="${escapeHtml(extra.byd.calibration.status || "BYD-Kalibrierung aktiv")}">⚡ Kalibrierung</span>`
-                : "";
+        if (device.type === "fronius") {
+          const bydErr = extra.byd && extra.byd.error_number > 0;
+          const bydCal = extra.byd && extra.byd.calibration && extra.byd.calibration.active;
+          const socLim = extra.soc_limits && extra.soc_limits.configured && !extra.soc_limits.auth_error ? extra.soc_limits : null;
+          if (bydErr) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-error" title="${escapeHtml(extra.byd.error_string || "BYD-Fehler")}">⚠ BYD Fehler</span>`;
+          } else if (bydCal) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-calibrating" title="${escapeHtml(extra.byd.calibration.status || "BYD-Kalibrierung aktiv")}">⚡ Kalibrierung</span>`;
+          } else if (socLim && typeof socLim.soc_min === "number" && typeof socLim.soc_max === "number") {
+            froniusTileBadge =
+              socLim.mode === "manual"
+                ? `<span class="fronius-tile-badge is-info" title="BYD Ladebereich (GEN24 Manuell)">🔋 ${socLim.soc_min}–${socLim.soc_max} %</span>`
+                : `<span class="fronius-tile-badge is-neutral" title="BYD Ladebereich (GEN24 Automatisch)">🔋 Auto</span>`;
+          }
         } else if (device.type === "ha_climate" && hasCapability(device, "water_heater")) {
           if (extra.frost_protection) {
             froniusTileBadge = `<span class="fronius-tile-badge is-error">❄ Frostschutz</span>`;
@@ -4023,6 +4030,7 @@
   let routerMeshOpen = false;
   let routerMeshFilter = "all";
   const routerMeshCollapsedNodes = new Set();
+  let froniusSocDraft = null;
 
   function openDetailModal(device) {
     if (!elDetailBackdrop || !device) return;
@@ -4030,6 +4038,7 @@
     routerMeshOpen = false;
     routerMeshFilter = "all";
     routerMeshCollapsedNodes.clear();
+    froniusSocDraft = null;
     renderDetailModal(device, { resetScroll: true });
     elDetailBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
@@ -4039,6 +4048,7 @@
     if (!elDetailBackdrop) return;
     activeDetailDeviceId = null;
     routerMeshOpen = false;
+    froniusSocDraft = null;
     elDetailBackdrop.classList.add("hidden");
     document.body.style.overflow = "";
   }
@@ -4563,6 +4573,157 @@
                       `<button type="button" class="detail-pill ${minRes === pct ? "active" : ""}" data-ctrl-action="fronius_min_reserve" data-ctrl-value="${pct}">${pct} %</button>`
                   )
                   .join("")}
+              </div>
+            </div>
+          `);
+        }
+      }
+
+      // 2.6 Lokaler GEN24 BYD Min/Max SoC Ladebereich (100 % lokal über GEN24 Web-API)
+      const socLimits =
+        extra.soc_limits && typeof extra.soc_limits === "object" ? extra.soc_limits : null;
+      if (socLimits) {
+        const calActive = Boolean(byd && byd.calibration && byd.calibration.active);
+        if (!socLimits.configured) {
+          sections.push(`
+            <div class="detail-section">
+              <div class="detail-section-head">
+                <span class="detail-section-title">BYD Ladebereich (Min / Max SoC)</span>
+                <span class="detail-section-val">Nicht eingerichtet</span>
+              </div>
+              <div class="soc-info-note">
+                Trage dein GEN24 <strong>Technician-Passwort</strong> in Home Assistant unter
+                <em>Add-ons → Offline Home Control → Konfiguration</em> (<code>fronius_web_password</code>) ein,
+                um Min- und Max-SoC direkt lokal am GEN24 anzuzeigen und zu ändern.
+              </div>
+            </div>
+          `);
+        } else if (socLimits.auth_error) {
+          sections.push(`
+            <div class="detail-section">
+              <div class="detail-section-head">
+                <span class="detail-section-title">BYD Ladebereich (Min / Max SoC)</span>
+                <span class="detail-section-val" style="color:var(--danger,#f87171)">Login-Fehler</span>
+              </div>
+              <div class="soc-info-note is-error">
+                Anmeldung am GEN24 fehlgeschlagen. Bitte Benutzername (<code>technician</code> / <code>customer</code>)
+                und Passwort in den Add-on-Einstellungen prüfen und das Add-on neu starten.
+              </div>
+            </div>
+          `);
+        } else {
+          const liveMode = socLimits.mode === "manual" ? "manual" : "auto";
+          const liveMin = typeof socLimits.soc_min === "number" ? socLimits.soc_min : 5;
+          const liveMax = typeof socLimits.soc_max === "number" ? socLimits.soc_max : 100;
+          const draft =
+            froniusSocDraft && froniusSocDraft.deviceId === device.id
+              ? froniusSocDraft
+              : { deviceId: device.id, mode: liveMode, soc_min: liveMin, soc_max: liveMax };
+
+          const dMode = draft.mode === "manual" ? "manual" : "auto";
+          const dMin = dMode === "auto" ? 5 : Math.max(5, Math.min(95, Number(draft.soc_min) || 5));
+          const dMax = dMode === "auto" ? 100 : Math.max(dMin, Math.min(100, Number(draft.soc_max) || 100));
+          const isDirty =
+            dMode !== liveMode ||
+            (dMode === "manual" && (dMin !== liveMin || dMax !== liveMax));
+
+          const curSocPct =
+            typeof extra.battery_soc === "number"
+              ? Math.max(0, Math.min(100, Math.round(extra.battery_soc)))
+              : null;
+          const barLeft = dMin;
+          const barWidth = Math.max(2, dMax - dMin);
+
+          const manualControlsHtml =
+            dMode === "manual"
+              ? `
+                <div class="soc-control-group">
+                  <div class="detail-section-head">
+                    <span class="detail-section-title">Minimaler Ladezustand (Min SoC)</span>
+                    <span class="detail-section-val">${dMin} %</span>
+                  </div>
+                  <div class="detail-stepper">
+                    <button type="button" class="stepper-btn" data-soc-draft-step="min:-5" ${readonly || dMin <= 5 ? "disabled" : ""}>−5 %</button>
+                    <div class="stepper-center">
+                      <span class="stepper-target">${dMin} %</span>
+                      <span class="stepper-sub">Untere Grenze (5–95 %)</span>
+                    </div>
+                    <button type="button" class="stepper-btn" data-soc-draft-step="min:+5" ${readonly || dMin >= Math.min(95, dMax) ? "disabled" : ""}>+5 %</button>
+                  </div>
+                  <div class="detail-pill-row">
+                    ${[5, 20, 40, 60]
+                      .map(
+                        (p) =>
+                          `<button type="button" class="detail-pill ${dMin === p ? "active" : ""}" data-soc-draft-set="min:${p}" ${readonly || p > dMax ? "disabled" : ""}>${p} %</button>`
+                      )
+                      .join("")}
+                  </div>
+                </div>
+
+                <div class="soc-control-group">
+                  <div class="detail-section-head">
+                    <span class="detail-section-title">Maximaler Ladezustand (Max SoC)</span>
+                    <span class="detail-section-val">${dMax} %</span>
+                  </div>
+                  <div class="detail-stepper">
+                    <button type="button" class="stepper-btn" data-soc-draft-step="max:-5" ${readonly || calActive || dMax <= Math.max(10, dMin) ? "disabled" : ""}>−5 %</button>
+                    <div class="stepper-center">
+                      <span class="stepper-target">${dMax} %</span>
+                      <span class="stepper-sub">${calActive ? "🔒 Kalibrierung aktiv (100 %)" : "Obere Grenze (10–100 %)"}</span>
+                    </div>
+                    <button type="button" class="stepper-btn" data-soc-draft-step="max:+5" ${readonly || dMax >= 100 ? "disabled" : ""}>+5 %</button>
+                  </div>
+                  <div class="detail-pill-row">
+                    ${[70, 80, 90, 100]
+                      .map(
+                        (p) =>
+                          `<button type="button" class="detail-pill ${dMax === p ? "active" : ""}" data-soc-draft-set="max:${p}" ${readonly || p < dMin || (calActive && p < 100) ? "disabled" : ""}>${p} %</button>`
+                      )
+                      .join("")}
+                  </div>
+                </div>
+              `
+              : `<div class="soc-info-note">Im Modus <strong>Automatisch</strong> nutzt der GEN24 den vollen Standard-Bereich (5 % – 100 %).</div>`;
+
+          sections.push(`
+            <div class="detail-section">
+              <div class="detail-section-head">
+                <span class="detail-section-title">BYD Ladebereich (GEN24)</span>
+                <span class="detail-section-val">${liveMode === "manual" ? `${liveMin} – ${liveMax} %` : "Automatisch"}</span>
+              </div>
+
+              <div class="soc-range-wrap" aria-label="BYD SoC Ladebereich">
+                <div class="soc-range-track">
+                  <div class="soc-range-fill" style="left:${barLeft}%;width:${barWidth}%"></div>
+                  ${
+                    curSocPct !== null
+                      ? `<div class="soc-range-marker" style="left:${curSocPct}%" title="Aktueller BYD-Stand: ${curSocPct} %"></div>`
+                      : ""
+                  }
+                </div>
+                <div class="soc-range-labels">
+                  <span>Min ${dMin} %</span>
+                  ${curSocPct !== null ? `<span class="soc-range-now">Aktuell ${curSocPct} %</span>` : ""}
+                  <span>Max ${dMax} %</span>
+                </div>
+              </div>
+
+              <div class="detail-pill-row">
+                <button type="button" class="detail-pill ${dMode === "manual" ? "active" : ""}" data-soc-draft-mode="manual" ${readonly ? "disabled" : ""}>Manuell</button>
+                <button type="button" class="detail-pill ${dMode === "auto" ? "active" : ""}" data-soc-draft-mode="auto" ${readonly ? "disabled" : ""}>Automatisch</button>
+              </div>
+
+              ${manualControlsHtml}
+
+              <div class="detail-pill-row" style="margin-top:4px">
+                <button type="button" class="detail-pill ${isDirty ? "active" : ""}" data-soc-save="1" ${readonly || !isDirty ? "disabled" : ""}>
+                  ${isDirty ? "💾 Am GEN24 speichern" : "✓ Gespeichert"}
+                </button>
+                ${
+                  isDirty
+                    ? `<button type="button" class="detail-pill" style="flex:0 0 auto" data-soc-reset="1">Zurücksetzen</button>`
+                    : ""
+                }
               </div>
             </div>
           `);
@@ -5727,6 +5888,105 @@
           }
         }
         return;
+      }
+
+      // Fronius GEN24 local BYD Min/Max SoC draft & save controls
+      const socModeBtn = event.target.closest("[data-soc-draft-mode]");
+      const socStepBtn = event.target.closest("[data-soc-draft-step]");
+      const socSetBtn = event.target.closest("[data-soc-draft-set]");
+      const socResetBtn = event.target.closest("[data-soc-reset]");
+      const socSaveBtn = event.target.closest("[data-soc-save]");
+      if ((socModeBtn || socStepBtn || socSetBtn || socResetBtn || socSaveBtn) && activeDetailDeviceId) {
+        const curDev = state.devices.find((d) => d.id === activeDetailDeviceId);
+        if (!curDev) return;
+        const curLim = (curDev.extra && curDev.extra.soc_limits) || {};
+        const ensureDraft = () => {
+          if (!froniusSocDraft || froniusSocDraft.deviceId !== curDev.id) {
+            froniusSocDraft = {
+              deviceId: curDev.id,
+              mode: curLim.mode === "manual" ? "manual" : "auto",
+              soc_min: typeof curLim.soc_min === "number" ? curLim.soc_min : 5,
+              soc_max: typeof curLim.soc_max === "number" ? curLim.soc_max : 100,
+            };
+          }
+          return froniusSocDraft;
+        };
+
+        if (socResetBtn) {
+          froniusSocDraft = null;
+          renderDetailModal(curDev);
+          return;
+        }
+        if (socModeBtn) {
+          const d = ensureDraft();
+          d.mode = socModeBtn.dataset.socDraftMode === "manual" ? "manual" : "auto";
+          if (d.mode === "manual") {
+            d.soc_min = Math.max(5, Math.min(95, Number(d.soc_min) || 5));
+            d.soc_max = Math.max(d.soc_min, Math.min(100, Number(d.soc_max) || 100));
+          }
+          renderDetailModal(curDev);
+          return;
+        }
+        if (socStepBtn) {
+          const d = ensureDraft();
+          d.mode = "manual";
+          const [which, deltaStr] = String(socStepBtn.dataset.socDraftStep || "").split(":");
+          const delta = Number(deltaStr) || 0;
+          if (which === "min") {
+            d.soc_min = Math.max(5, Math.min(Math.min(95, d.soc_max), (Number(d.soc_min) || 5) + delta));
+          } else if (which === "max") {
+            d.soc_max = Math.max(Math.max(10, d.soc_min), Math.min(100, (Number(d.soc_max) || 100) + delta));
+          }
+          renderDetailModal(curDev);
+          return;
+        }
+        if (socSetBtn) {
+          const d = ensureDraft();
+          d.mode = "manual";
+          const [which, valStr] = String(socSetBtn.dataset.socDraftSet || "").split(":");
+          const val = Number(valStr);
+          if (which === "min" && !Number.isNaN(val)) {
+            d.soc_min = Math.max(5, Math.min(Math.min(95, d.soc_max), val));
+          } else if (which === "max" && !Number.isNaN(val)) {
+            d.soc_max = Math.max(Math.max(10, d.soc_min), Math.min(100, val));
+          }
+          renderDetailModal(curDev);
+          return;
+        }
+        if (socSaveBtn) {
+          const d = ensureDraft();
+          const targetId = curDev.id;
+          const payload =
+            d.mode === "auto"
+              ? { action: "fronius_soc_limits", mode: "auto", soc_min: 5, soc_max: 100 }
+              : {
+                  action: "fronius_soc_limits",
+                  mode: "manual",
+                  soc_min: Math.round(d.soc_min),
+                  soc_max: Math.round(d.soc_max),
+                };
+          const summary =
+            payload.mode === "auto"
+              ? "Automatisch (5 % – 100 %)"
+              : `Manuell (${payload.soc_min} % – ${payload.soc_max} %)`;
+          openConfirmModal({
+            title: "BYD Ladebereich am GEN24 speichern?",
+            subtitle: curDev.name,
+            message: `Begrenzung des Ladezustands wirklich auf „${summary}“ am GEN24 speichern?`,
+            okLabel: "Ja, speichern",
+            onConfirm: async () => {
+              await sendDeviceControl(targetId, payload, {
+                toastMsg: `GEN24 Ladebereich gespeichert: ${summary}`,
+              });
+              froniusSocDraft = null;
+              const refreshed = state.devices.find((x) => x.id === targetId);
+              if (refreshed && activeDetailDeviceId === targetId) {
+                renderDetailModal(refreshed);
+              }
+            },
+          });
+          return;
+        }
       }
 
       const editSafetyBtn = event.target.closest("[data-open-edit-safety]");

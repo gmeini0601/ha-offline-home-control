@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.9
+
+- **Fronius GEN24 BYD Min-/Max-SoC lokal anzeigen & ändern (100 % offline):**
+  - Neuer lokaler GEN24-Web-API-Client (`/api/config/batteries` mit automatischer MD5/SHA-256-Erkennung über `X-WWW-Authenticate` Digest Auth) – funktioniert vollständig lokal im LAN auch ohne Home Assistant.
+  - Neue sichere Add-on-Optionen `fronius_web_user` (`technician` / `customer`) und `fronius_web_password` (maskiert in der HA-Add-on-Konfiguration, niemals im Frontend sichtbar).
+  - **GEN24-Kachel & Detail-Sheet:** Kompakter Ladebereichs-Badge (`🔋 40–100 %` / `🔋 Auto`) auf der Kachel, visuelle SoC-Bereichsleiste mit aktuellem BYD-Ladestand, Umschaltung **Manuell / Automatisch**, 5-%-Stepper + Schnell-Presets für **Min SoC (5–95 %)** und **Max SoC (10–100 %)**, expliziter **„💾 Am GEN24 speichern“**-Button mit Sicherheitsabfrage (schont den Wechselrichter-Speicher) und automatische Schutzsperre während aktiver BYD-Kalibrierung.
+
 ## 1.9.8
 
 - **FRITZ!Box ausklappbare Mesh-Übersicht (mit eigenen Offline-Home-Gerätenamen):**

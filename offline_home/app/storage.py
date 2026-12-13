@@ -140,6 +140,8 @@ class DeviceControlRequest(BaseModel):
     trigger_time: str | None = None
     energy_kwh: float | None = None
     entity_id: str | None = None
+    soc_min: int | None = None
+    soc_max: int | None = None
     value: Any = None
 
 
