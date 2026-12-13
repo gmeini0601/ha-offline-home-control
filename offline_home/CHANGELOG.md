@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.15.1
+
+- **🟢 Grüner `● AN`-Schalter für Push-Benachrichtigung (`app.js`, `byd-speicher-steuerung-card.js`):** Der aktive Schalter **„🔔 Push-Benachrichtigung“** leuchtet jetzt im selben Smaragdgrün (`● AN`) wie die *Dynamische Notstromreserve* (in Offline Home Control & Keller Zentrale).
+- **⚡ `aiortc` Cold-Start-Vorwärmung (`recorder.py`):** Lädt `aiortc` beim Start im Hintergrund vor, sodass selbst die allererste Kamera-Aufnahme nach einem Neustart sofort in ~1,2 s startet.
+
 ## 1.15.0
 
 - **🔔 Push-Benachrichtigung für die PV-Reserve-Automatik (`soc_automation.py`, `controllers.py`, `app.js`, `byd-speicher-steuerung-card.js`):**

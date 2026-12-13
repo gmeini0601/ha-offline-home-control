@@ -629,6 +629,11 @@ class BydSpeicherSteuerungCard extends HTMLElement {
           border-color: rgba(96, 165, 250, 0.65);
           color: #93c5fd;
         }
+        .pill.green-on {
+          background: rgba(16, 185, 129, 0.22);
+          border-color: rgba(52, 211, 153, 0.65);
+          color: #6ee7b7;
+        }
         .pill.danger {
           background: rgba(239, 68, 68, 0.2);
           border-color: rgba(248, 113, 113, 0.55);
@@ -1037,8 +1042,8 @@ class BydSpeicherSteuerungCard extends HTMLElement {
               <span class="row-title">Dynamische Notstromreserve</span>
               <span class="row-sub">Prüft täglich um 06:00 &amp; 17:00 Uhr</span>
             </div>
-            <button type="button" class="pill compact ${autoOn ? "active" : ""}" data-action="auto_toggle" data-on="${!autoOn}" ${!ctrl || this._busy ? "disabled" : ""}>
-              ${autoOn ? "An" : "Aus"}
+            <button type="button" class="pill compact ${autoOn ? "active green-on" : ""}" data-action="auto_toggle" data-on="${!autoOn}" ${!ctrl || this._busy ? "disabled" : ""}>
+              ${autoOn ? "● An" : "Aus"}
             </button>
           </div>
 
@@ -1047,8 +1052,8 @@ class BydSpeicherSteuerungCard extends HTMLElement {
               <span class="row-title">🔔 Push-Benachrichtigung</span>
               <span class="row-sub">${notifyOn ? "Handy-Push bei Anpassung (Ziel-% &amp; Grund)" : "Aus – keine Handy-Benachrichtigung"}</span>
             </div>
-            <button type="button" class="pill compact ${notifyOn ? "active" : ""}" data-action="auto_notify" data-on="${!notifyOn}" ${!ctrl || this._busy ? "disabled" : ""}>
-              ${notifyOn ? "An" : "Aus"}
+            <button type="button" class="pill compact ${notifyOn ? "active green-on" : ""}" data-action="auto_notify" data-on="${!notifyOn}" ${!ctrl || this._busy ? "disabled" : ""}>
+              ${notifyOn ? "● An" : "Aus"}
             </button>
           </div>
 

@@ -415,6 +415,15 @@ class CameraRecorderManager:
                 req_id += 1
 
             if camera_eids:
+                # Pre-import aiortc/av in a worker thread so even the first recording after restart starts in ~1.2s
+                def _preload_aiortc() -> None:
+                    import aiortc  # noqa: F401
+                    from aiortc.contrib.media import MediaRecorder  # noqa: F401
+
+                try:
+                    await asyncio.to_thread(_preload_aiortc)
+                except Exception:  # noqa: BLE001
+                    pass
                 logger.info(
                     "Kamera-Recorder vorgewärmt: %d Kamera(s) zugeordnet, %d WebRTC-Configs gecacht.",
                     len(self._device_to_camera),

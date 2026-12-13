@@ -5334,8 +5334,8 @@
                     : "Aus – keine Handy-Benachrichtigung"
                 }</span>
               </div>
-              <button type="button" class="detail-pill ${notifyOn ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="fronius_soc_auto_config" data-ctrl-notify="${!notifyOn}" ${readonly ? "disabled" : ""}>
-                ${notifyOn ? "AN" : "AUS"}
+              <button type="button" class="detail-pill soc-auto-toggle-btn ${notifyOn ? "is-active active" : "is-off"}" style="flex:0 0 auto" data-ctrl-action="fronius_soc_auto_config" data-ctrl-notify="${!notifyOn}" ${readonly ? "disabled" : ""}>
+                ${notifyOn ? "● AN" : "AUS"}
               </button>
             </div>
 
