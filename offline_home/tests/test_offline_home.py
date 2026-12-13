@@ -2740,6 +2740,31 @@ def test_android_apk_download_endpoint(tmp_path: Path) -> None:
         assert len(apk_resp.content) > 50_000
 
 
+def test_windows_exe_download_endpoint(tmp_path: Path) -> None:
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        index_resp = client.get("/")
+        assert index_resp.status_code == 200
+        assert "./download/OfflineHome.exe" in index_resp.text
+
+        exe_resp = client.get("/download/OfflineHome.exe")
+        assert exe_resp.status_code == 200
+        assert "application/vnd.microsoft.portable-executable" in exe_resp.headers["content-type"]
+        assert exe_resp.content[:2] == b"MZ"
+        assert len(exe_resp.content) > 500_000
+
+
 @pytest.mark.asyncio
 async def test_voice_digit_matching_temp_queries_and_gemini_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.voice import parse_voice_command_gemini, parse_voice_command_offline

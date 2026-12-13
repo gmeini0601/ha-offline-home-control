@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.11.2
+
+- **💻 Eigenständige Windows-Desktop-App (`OfflineHome.exe`, 64-Bit portabel):**
+  - Native Windows-App auf Basis von Microsoft Edge WebView2 – ohne Browser-Leiste, mit eigenem Offline-Home-Icon für Desktop & Taskleiste, dunkler Windows-Titelleiste und automatischer Speicherung von Fenstergröße & Server-Adresse (`%APPDATA%\OfflineHome\config.json`).
+  - Direkter 1-Klick-Download im Hamburger-Menü (**„💻 Windows-App (.exe) herunterladen“** bzw. `/download/OfflineHome.exe`).
+  - Integrierte Desktop-Bridge (`window.OfflineHomeDesktop`), deutsche Offline-Fehlerseite bei fehlender Verbindung, lokale Mikrofon-Freigabe sowie praktische Tastenkürzel (`F5` Neu laden, `F9` / `Strg+,` Server-Adresse ändern, `F11` Vollbild).
+
 ## 1.11.1
 
 - **Bugfix HA-States-Format (`Shelly-Firmware-Center` & BLU-Sensoren):** Verarbeitet die Home-Assistant-`/states`-Liste jetzt korrekt sowohl als Liste als auch als Mapping – dadurch werden alle BTHome-Sensoren inkl. Batterie-Warnungen im BLU Gateway sowie der komplette Shelly-Firmware-Check sauber geladen. Außerdem wird die WLAN-Signalstärke (`RSSI`) des BLU Gateways direkt mit angezeigt.

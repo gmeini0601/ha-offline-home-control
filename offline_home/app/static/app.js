@@ -80,6 +80,7 @@
   const elThemeSegmented = document.getElementById("theme-segmented");
   const elFontSizeSegmented = document.getElementById("font-size-segmented");
   const elAndroidApkDownloadBtn = document.getElementById("android-apk-download-btn");
+  const elWindowsExeDownloadBtn = document.getElementById("windows-exe-download-btn");
   const elNativeServerBtn = document.getElementById("native-server-btn");
   const elShellyFwOpenBtn = document.getElementById("shelly-fw-open-btn");
   const elShellyFwBadge = document.getElementById("shelly-fw-badge");
@@ -942,6 +943,12 @@
   function getNativeAndroidBridge() {
     return window.OfflineHomeAndroid && typeof window.OfflineHomeAndroid.isNativeApp === "function"
       ? window.OfflineHomeAndroid
+      : null;
+  }
+
+  function getNativeDesktopBridge() {
+    return window.OfflineHomeDesktop && typeof window.OfflineHomeDesktop.isNativeApp === "function"
+      ? window.OfflineHomeDesktop
       : null;
   }
 
@@ -8381,12 +8388,36 @@
           elAndroidApkDownloadBtn.classList.add("hidden");
         }
       }
+      if (elWindowsExeDownloadBtn) {
+        elWindowsExeDownloadBtn.classList.add("hidden");
+      }
       if (elNativeServerBtn) {
         elNativeServerBtn.classList.remove("hidden");
         elNativeServerBtn.addEventListener("click", () => {
           closeNavDrawer();
           if (typeof bridge.openServerSettings === "function") {
             bridge.openServerSettings();
+          }
+        });
+      }
+      return;
+    }
+
+    const desktopBridge = getNativeDesktopBridge();
+    if (desktopBridge) {
+      document.body.classList.add("native-desktop-app");
+      if (elAndroidApkDownloadBtn) {
+        elAndroidApkDownloadBtn.classList.add("hidden");
+      }
+      if (elWindowsExeDownloadBtn) {
+        elWindowsExeDownloadBtn.classList.add("hidden");
+      }
+      if (elNativeServerBtn) {
+        elNativeServerBtn.classList.remove("hidden");
+        elNativeServerBtn.addEventListener("click", () => {
+          closeNavDrawer();
+          if (typeof desktopBridge.openServerSettings === "function") {
+            desktopBridge.openServerSettings();
           }
         });
       }

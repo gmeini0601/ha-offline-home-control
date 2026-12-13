@@ -299,6 +299,18 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             headers={"Cache-Control": "no-cache, must-revalidate"},
         )
 
+    @application.get("/download/OfflineHome.exe", include_in_schema=False)
+    async def download_windows_exe() -> FileResponse:
+        exe_path = STATIC_DIR / "OfflineHome.exe"
+        if not exe_path.is_file():
+            raise HTTPException(status_code=404, detail="Windows-App (.exe) ist nicht verfügbar.")
+        return FileResponse(
+            exe_path,
+            media_type="application/vnd.microsoft.portable-executable",
+            filename="OfflineHome.exe",
+            headers={"Cache-Control": "no-cache, must-revalidate"},
+        )
+
     @application.get("/api/health")
     async def health() -> dict[str, Any]:
         devices = await runtime.store.list_devices()
