@@ -32,6 +32,22 @@ from .soc_automation import (
     extract_ha_pv_forecast_and_load,
     utc_now_iso_short,
 )
+from .shelly_blu import (
+    calibrate_blu_trv_local,
+    extract_blutrv_mac,
+    extract_ha_blu_sensors,
+    fetch_blu_gateway_snapshot,
+    is_blu_gateway_device,
+    is_blu_trv_device,
+    reboot_shelly_gen2_local,
+    set_blu_trv_target_local,
+)
+from .shelly_ota import (
+    check_all_shelly_firmware,
+    check_shelly_firmware,
+    is_updatable_shelly,
+    trigger_shelly_update,
+)
 from .storage import Device, DeviceControlRequest, DeviceStore, utc_now_iso
 from .vitocal_history import (
     VitocalHistoryStore,
@@ -1020,6 +1036,14 @@ class DeviceControllerManager:
         self._vitocal_ha_published: bool = False
         self._fronius_ha_last_sig: str = ""
         self._fronius_ha_feedback: dict[str, Any] = {}
+        self._last_ha_states: dict[str, dict[str, Any]] = {}
+        self._last_ha_blu_sensors: list[dict[str, Any]] = []
+        self._shelly_fw_last_check: float = 0.0
+        self.latest_shelly_firmware: dict[str, Any] = {
+            "checked_at": None,
+            "items": [],
+            "updates_available": 0,
+        }
         self._gen2_conns: dict[str, _ShellyGen2Connection] = {}
         self._gen1_endpoints: dict[str, str] = {}
         self._gen1_last_status: dict[str, dict[str, Any]] = {}
@@ -1029,9 +1053,14 @@ class DeviceControllerManager:
         self._gen1_task: asyncio.Task[None] | None = None
         self._fronius_task: asyncio.Task[None] | None = None
         self._govee_task: asyncio.Task[None] | None = None
+        self._blu_task: asyncio.Task[None] | None = None
         self._ha_rich_task: asyncio.Task[None] | None = None
         self._running = False
         self.latest_energy: dict[str, Any] | None = None
+
+    @property
+    def shelly_updates_available_count(self) -> int:
+        return int(self.latest_shelly_firmware.get("updates_available") or 0)
 
     async def start(self) -> None:
         self._running = True
@@ -1052,6 +1081,9 @@ class DeviceControllerManager:
         self._govee_task = asyncio.create_task(
             self._govee_poll_loop(), name="govee-lan-poller"
         )
+        self._blu_task = asyncio.create_task(
+            self._blu_poll_loop(), name="shelly-blu-gw-poller"
+        )
         if self.ha_client.enabled:
             self._ha_rich_task = asyncio.create_task(
                 self._ha_rich_poll_loop(), name="ha-rich-poller"
@@ -1063,6 +1095,7 @@ class DeviceControllerManager:
             self._gen1_task,
             self._fronius_task,
             self._govee_task,
+            self._blu_task,
             self._ha_rich_task,
             *list(self._pending_ha_tasks.values()),
         ):
@@ -1078,6 +1111,7 @@ class DeviceControllerManager:
         self._gen1_task = None
         self._fronius_task = None
         self._govee_task = None
+        self._blu_task = None
         self._ha_rich_task = None
 
         await asyncio.gather(
@@ -1536,6 +1570,16 @@ class DeviceControllerManager:
             if not ha_sensor_present:
                 self._vitocal_ha_published = False
             await self.sync_vitocal_history(session=session, force=False)
+
+            # Extract HA BTHome / Shelly BLU sensors for the BLU Gateway overview tile
+            self._last_ha_states = states
+            self._last_ha_blu_sensors = extract_ha_blu_sensors(states)
+            await self.poll_blu_gateway_once(session=session)
+
+            # Periodic Shelly firmware check (every 6h automatically)
+            await self.refresh_shelly_firmware(
+                session=session, ha_states=states, force=False
+            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -1798,6 +1842,25 @@ class DeviceControllerManager:
 
         if action in ("turn", "toggle"):
             return await self.toggle_device(device, on=req.on)
+
+        if action == "shelly_update" and is_updatable_shelly(device):
+            return await self._control_shelly_single_update(device)
+        if action == "shelly_reboot" and device.type == "shelly_gen2":
+            return await self._control_shelly_reboot(device)
+
+        if device.type == "ha_climate" and is_blu_trv_device(device):
+            if action == "climate_temperature" and req.temperature is not None:
+                local_res = await self._try_control_blu_trv_local(
+                    device, temperature=float(req.temperature)
+                )
+                if local_res is not None:
+                    return local_res
+            elif action == "climate_calibrate":
+                local_res = await self._try_control_blu_trv_local(
+                    device, calibrate=True
+                )
+                if local_res is not None:
+                    return local_res
 
         if device.type == "govee_lan":
             return await self._control_govee_lan(device, req)
@@ -3188,6 +3251,395 @@ class DeviceControllerManager:
                 force=True,
             )
             return False
+
+    # ------------------------------------------------------------------
+    # Shelly BLU Gateway Gen3 (Offline TRV RPC) & Universal Shelly OTA
+    # ------------------------------------------------------------------
+
+    async def _blu_poll_loop(self) -> None:
+        """Periodically poll Shelly BLU Gateway Gen3 locally over LAN (works 100% offline!)."""
+        await asyncio.sleep(4.0)
+        while self._running:
+            try:
+                await self.poll_blu_gateway_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Shelly BLU Gateway Polling Fehler: %s", exc)
+            await asyncio.sleep(20.0)
+
+    async def poll_blu_gateway_once(
+        self,
+        *,
+        session: aiohttp.ClientSession | None = None,
+    ) -> dict[str, Any] | None:
+        """Poll local Shelly BLU Gateway Gen3 for TRV states & update Gateway + BLU TRV tiles."""
+        devices = await self.store.list_devices()
+        gw = next((d for d in devices if is_blu_gateway_device(d) and d.ip), None)
+        if gw is None or not gw.ip:
+            return None
+
+        sess = session or self._http_session
+        owns = False
+        if sess is None or sess.closed:
+            sess = aiohttp.ClientSession()
+            owns = True
+
+        try:
+            snap = await fetch_blu_gateway_snapshot(sess, gw.ip, timeout=5.0)
+            if snap is None:
+                return None
+
+            trvs = snap.get("trvs") or []
+            # Map TRV compact MAC -> existing ha_climate device for nice German names & local sync
+            trv_by_mac: dict[str, Device] = {}
+            for dev in devices:
+                if is_blu_trv_device(dev):
+                    mac = extract_blutrv_mac(dev)
+                    if mac:
+                        trv_by_mac[mac] = dev
+
+            enriched_trvs: list[dict[str, Any]] = []
+            for trv in trvs:
+                trv_copy = dict(trv)
+                t_mac = (trv.get("mac") or "").lower()
+                matched_dev = trv_by_mac.get(t_mac) if t_mac else None
+                if matched_dev is not None:
+                    trv_copy["device_id"] = matched_dev.id
+                    trv_copy["name"] = matched_dev.name
+                    trv_copy["room"] = matched_dev.room or ""
+                    # Sync live local RPC values onto the BLU TRV climate device (100% offline-capable!)
+                    trv_extra: dict[str, Any] = {
+                        "blu_gw_ip": gw.ip,
+                        "blu_trv_id": trv["trv_id"],
+                        "local_rpc": True,
+                    }
+                    if trv.get("target_temp") is not None:
+                        trv_extra["target_temp"] = trv["target_temp"]
+                    if trv.get("current_temp") is not None:
+                        trv_extra["current_temp"] = trv["current_temp"]
+                    if trv.get("valve_pct") is not None:
+                        trv_extra["valve_pct"] = trv["valve_pct"]
+                    if trv.get("battery_pct") is not None:
+                        trv_extra["battery_pct"] = trv["battery_pct"]
+                    if trv.get("rssi") is not None:
+                        trv_extra["rssi"] = trv["rssi"]
+                    if trv.get("fw_ver"):
+                        trv_extra["fw_ver"] = trv["fw_ver"]
+                    updated_trv, trv_changed = await self.store.update_runtime_state(
+                        matched_dev.id,
+                        online=True,
+                        extra=trv_extra,
+                        persist=True,
+                    )
+                    if updated_trv and trv_changed:
+                        await self.ws_bridge.broadcast(
+                            {
+                                "type": "device_update",
+                                "device": updated_trv.model_dump(mode="json"),
+                            }
+                        )
+                enriched_trvs.append(trv_copy)
+
+            low_batt_cnt = sum(
+                1 for t in enriched_trvs if isinstance(t.get("battery_pct"), (int, float)) and t["battery_pct"] <= 20
+            ) + sum(1 for s in self._last_ha_blu_sensors if s.get("low_battery"))
+
+            gw_payload = {
+                "fw_ver": snap.get("fw_ver"),
+                "available_version": snap.get("available_version"),
+                "rssi": snap.get("rssi"),
+                "ssid": snap.get("ssid"),
+                "uptime_s": snap.get("uptime_s"),
+                "trvs": enriched_trvs,
+                "sensors": list(self._last_ha_blu_sensors),
+                "low_battery_count": low_batt_cnt,
+            }
+            gw_caps = list(dict.fromkeys([*(gw.capabilities or []), "blu_gateway"]))
+            updated_gw, gw_changed = await self.store.update_runtime_state(
+                gw.id,
+                online=True,
+                capabilities=gw_caps,
+                extra={"blu_gateway": gw_payload, "fw_ver": snap.get("fw_ver")},
+                persist=True,
+            )
+            if updated_gw and gw_changed:
+                await self.ws_bridge.broadcast(
+                    {"type": "device_update", "device": updated_gw.model_dump(mode="json")}
+                )
+            return gw_payload
+        finally:
+            if owns:
+                await sess.close()
+
+    async def _try_control_blu_trv_local(
+        self,
+        device: Device,
+        *,
+        temperature: float | None = None,
+        calibrate: bool = False,
+    ) -> Device | None:
+        """Control a Shelly BLU TRV directly via local BLU Gateway RPC (works even if HA is offline)."""
+        extra = device.extra if isinstance(device.extra, dict) else {}
+        gw_ip = extra.get("blu_gw_ip")
+        trv_id = extra.get("blu_trv_id")
+        if not gw_ip or trv_id is None:
+            # Attempt quick discovery if not yet cached
+            await self.poll_blu_gateway_once()
+            refreshed = await self.store.get_device(device.id)
+            if refreshed and isinstance(refreshed.extra, dict):
+                gw_ip = refreshed.extra.get("blu_gw_ip")
+                trv_id = refreshed.extra.get("blu_trv_id")
+        if not gw_ip or trv_id is None:
+            return None
+
+        sess = self._http_session
+        owns = False
+        if sess is None or sess.closed:
+            sess = aiohttp.ClientSession()
+            owns = True
+
+        try:
+            if temperature is not None:
+                ok = await set_blu_trv_target_local(
+                    sess, str(gw_ip), int(trv_id), float(temperature), timeout=10.0
+                )
+                if not ok:
+                    return None
+                updated, _ = await self.store.update_runtime_state(
+                    device.id,
+                    online=True,
+                    extra={
+                        "target_temp": round(float(temperature), 1),
+                        "last_control_path": "local_rpc",
+                    },
+                    persist=True,
+                )
+                assert updated is not None
+                await self.ws_bridge.broadcast(
+                    {"type": "device_update", "device": updated.model_dump(mode="json")}
+                )
+                logger.info(
+                    "Shelly BLU TRV '%s' lokal über Gateway %s auf %.1f °C gestellt.",
+                    device.name,
+                    gw_ip,
+                    temperature,
+                )
+                return updated
+
+            if calibrate:
+                ok = await calibrate_blu_trv_local(sess, str(gw_ip), int(trv_id), timeout=10.0)
+                if not ok:
+                    return None
+                return device
+            return None
+        finally:
+            if owns:
+                await sess.close()
+
+    async def _control_shelly_reboot(self, device: Device) -> Device:
+        if not device.ip:
+            raise RuntimeError(f"Gerät '{device.name}' hat keine IP-Adresse.")
+        sess = self._http_session
+        owns = False
+        if sess is None or sess.closed:
+            sess = aiohttp.ClientSession()
+            owns = True
+        try:
+            ok = await reboot_shelly_gen2_local(sess, device.ip, timeout=5.0)
+            if not ok:
+                raise RuntimeError(f"Neustart für '{device.name}' fehlgeschlagen.")
+            return device
+        finally:
+            if owns:
+                await sess.close()
+
+    async def _control_shelly_single_update(self, device: Device) -> Device:
+        sess = self._http_session
+        owns = False
+        if sess is None or sess.closed:
+            sess = aiohttp.ClientSession()
+            owns = True
+        try:
+            fw_info = (device.extra or {}).get("fw") or {}
+            res = await trigger_shelly_update(
+                sess,
+                device,
+                ha_client=self.ha_client,
+                ha_update_entity=fw_info.get("ha_update_entity"),
+                gw_ip=(device.extra or {}).get("blu_gw_ip"),
+                trv_id=(device.extra or {}).get("blu_trv_id"),
+            )
+            if not res.get("ok"):
+                raise RuntimeError(res.get("error") or "Update konnte nicht gestartet werden.")
+            new_fw = dict(fw_info)
+            new_fw["updating"] = True
+            updated, _ = await self.store.update_runtime_state(
+                device.id,
+                extra={"fw": new_fw},
+                persist=True,
+            )
+            assert updated is not None
+            await self.ws_bridge.broadcast(
+                {"type": "device_update", "device": updated.model_dump(mode="json")}
+            )
+            return updated
+        finally:
+            if owns:
+                await sess.close()
+
+    async def refresh_shelly_firmware(
+        self,
+        *,
+        session: aiohttp.ClientSession | None = None,
+        ha_states: dict[str, dict[str, Any]] | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Check firmware status for all Shellys (Gen1, Gen2/3, BLU Gateway, BLU TRVs) and attach to devices."""
+        now_m = time.monotonic()
+        if not force and self._shelly_fw_last_check > 0.0 and (now_m - self._shelly_fw_last_check) < 21600.0:
+            return self.latest_shelly_firmware
+
+        devices = await self.store.list_devices()
+        states_map = ha_states if ha_states is not None else self._last_ha_states
+        sess = session or self._http_session
+        owns = False
+        if sess is None or sess.closed:
+            sess = aiohttp.ClientSession()
+            owns = True
+
+        try:
+            if not states_map and self.ha_client.enabled:
+                try:
+                    states_map = await self.ha_client.fetch_all_states(sess, timeout=5.0)
+                    if states_map:
+                        self._last_ha_states = states_map
+                except Exception:  # noqa: BLE001
+                    states_map = {}
+
+            items = await check_all_shelly_firmware(
+                sess, devices, ha_states=states_map, timeout=4.5
+            )
+            self._shelly_fw_last_check = now_m
+            avail_cnt = sum(1 for item in items if item.get("has_update"))
+            report = {
+                "checked_at": utc_now_iso(),
+                "items": items,
+                "updates_available": avail_cnt,
+            }
+            self.latest_shelly_firmware = report
+
+            # Attach compact `fw` metadata onto each Shelly device
+            for item in items:
+                fw_obj = {
+                    "installed": item.get("installed_version"),
+                    "latest": item.get("latest_version"),
+                    "has_update": bool(item.get("has_update")),
+                    "updating": bool(item.get("updating")),
+                    "ha_update_entity": item.get("ha_update_entity"),
+                    "generation": item.get("generation"),
+                }
+                updated, changed = await self.store.update_runtime_state(
+                    item["device_id"],
+                    extra={"fw": fw_obj},
+                    persist=True,
+                )
+                if updated and changed:
+                    await self.ws_bridge.broadcast(
+                        {"type": "device_update", "device": updated.model_dump(mode="json")}
+                    )
+
+            logger.info(
+                "Shelly-Firmware geprüft: %d Geräte, %d Update(s) verfügbar.",
+                len(items),
+                avail_cnt,
+            )
+            return report
+        finally:
+            if owns:
+                await sess.close()
+
+    async def run_batch_shelly_updates(
+        self,
+        device_ids: list[str],
+    ) -> dict[str, Any]:
+        """Run staggered OTA updates (waves of 2, BLU TRVs always before BLU Gateway)."""
+        if not device_ids:
+            return {"ok": True, "started": 0, "failed": 0, "results": []}
+
+        devices = await self.store.list_devices()
+        by_id = {d.id: d for d in devices}
+        fw_by_id = {
+            item["device_id"]: item
+            for item in (self.latest_shelly_firmware.get("items") or [])
+            if isinstance(item, dict) and item.get("device_id")
+        }
+
+        selected: list[Device] = [
+            by_id[did]
+            for did in device_ids
+            if did in by_id and is_updatable_shelly(by_id[did])
+        ]
+        # Order: BLU TRVs first (0), regular Shellys (1), BLU Gateway last (2)
+        selected.sort(
+            key=lambda d: 0 if is_blu_trv_device(d) else (2 if is_blu_gateway_device(d) else 1)
+        )
+
+        sess = self._http_session
+        owns = False
+        if sess is None or sess.closed:
+            sess = aiohttp.ClientSession()
+            owns = True
+
+        results: list[dict[str, Any]] = []
+        try:
+            # Execute in gentle waves of 2 so Wi-Fi & BLU Gateway stay responsive
+            for i in range(0, len(selected), 2):
+                wave = selected[i : i + 2]
+                wave_tasks = []
+                for dev in wave:
+                    info = fw_by_id.get(dev.id) or {}
+                    wave_tasks.append(
+                        trigger_shelly_update(
+                            sess,
+                            dev,
+                            ha_client=self.ha_client,
+                            ha_update_entity=info.get("ha_update_entity")
+                            or ((dev.extra or {}).get("fw") or {}).get("ha_update_entity"),
+                            gw_ip=info.get("gw_ip") or (dev.extra or {}).get("blu_gw_ip"),
+                            trv_id=info.get("trv_id")
+                            if info.get("trv_id") is not None
+                            else (dev.extra or {}).get("blu_trv_id"),
+                        )
+                    )
+                wave_res = await asyncio.gather(*wave_tasks)
+                for dev, res in zip(wave, wave_res):
+                    results.append(res)
+                    if res.get("ok"):
+                        cur_fw = dict((dev.extra or {}).get("fw") or {})
+                        cur_fw["updating"] = True
+                        updated, _ = await self.store.update_runtime_state(
+                            dev.id, extra={"fw": cur_fw}, persist=True
+                        )
+                        if updated:
+                            await self.ws_bridge.broadcast(
+                                {"type": "device_update", "device": updated.model_dump(mode="json")}
+                            )
+                if i + 2 < len(selected):
+                    await asyncio.sleep(1.5)
+
+            started = sum(1 for r in results if r.get("ok"))
+            failed = len(results) - started
+            return {
+                "ok": failed == 0,
+                "started": started,
+                "failed": failed,
+                "results": results,
+            }
+        finally:
+            if owns:
+                await sess.close()
+
 
 
 

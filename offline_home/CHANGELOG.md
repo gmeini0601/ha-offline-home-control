@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.11.0
+
+- **📡 Shelly BLU Gateway Gen3 Übersichtskachel & echte Offline-BLU-TRV-Steuerung:**
+  - Lokaler BLU-Gateway-RPC-Client (`BluTrv.Call` / `TRV.SetTarget`): Deine **Shelly BLU TRVs** (*Partykeller* & *Toilette EG*) lassen sich jetzt **100 % lokal über das BLU Gateway** auslesen und regeln – auch wenn Home Assistant offline ist (`📡 Lokal`-Badge).
+  - Neue **BLU-Gateway-Übersichtskachel:** Zeigt Online-Status, Firmware, WLAN-Signal, alle gekoppelten BLU TRVs (antippbar zum Direktaufruf), alle BTHome/BLU-Sensoren inkl. Live-Messwerten & roten **Batterie-Warnungen** (≤ 20 %) sowie Neustart-Button.
+- **🔄 Shelly-Firmware-Center & „Alle Shellys updaten“ im Hamburger-Menü:**
+  - Prüft alle Shellys (**Gen1**, **Gen2/Gen3**, **BLU Gateway** und **BLU TRVs**) lokal auf verfügbare **Stable**-Updates (`GET /api/shelly/firmware`, `POST /api/shelly/firmware/check`, `POST /api/shelly/firmware/update`).
+  - **In jeder Shelly-Kachel:** Anzeige der installierten Firmware-Version + direkter Einzel-Update-Button mit Sicherheitsabfrage.
+  - **Im Hamburger-Menü (`🔄 Shelly-Updates`):** Zähler-Badge bei verfügbaren Updates, sichere Checkbox-Auswahl (Geräte mit Schaltschutz standardmäßig abgewählt & markiert) und gestaffelte Updates in 2er-Wellen (BLU TRVs immer vor BLU Gateway).
+- **Fronius Symo Fix:** BYD-HVS-Diagnose und Kalibrierung werden bei Multi-Wechselrichter-Anlagen nur noch am Hybrid-GEN24 (mit Speicher) angezeigt, nicht mehr am String-Symo.
+
 ## 1.10.4
 
 - **Bugfix BYD-Steuerungskarte (Keller Zentrale):** Klick-Handler sauber per `shadowRoot.addEventListener("click", ...)` gebunden, sodass alle Buttons (*Entladesperre*, *Notstrom-Mindestreserve*, *Min-/Max-SoC*, *An/Aus* & *Max. Winter-Notstromreserve*) sofort reagieren.

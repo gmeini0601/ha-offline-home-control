@@ -189,6 +189,16 @@
           </div>
 
           <div class="drawer-app-actions">
+            <button
+              type="button"
+              id="shelly-fw-open-btn"
+              class="drawer-app-btn"
+              title="Firmware-Stand aller Shellys prüfen und gestaffelt aktualisieren"
+            >
+              <span aria-hidden="true">🔄</span>
+              <span>Shelly-Updates</span>
+              <span class="drawer-fw-badge hidden" id="shelly-fw-badge">0</span>
+            </button>
             <a
               id="android-apk-download-btn"
               class="drawer-app-btn"
@@ -744,6 +754,25 @@
         </button>
       </div>
       <div class="detail-modal-body" id="detail-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Shelly Firmware Center Modal (Hamburger Menu -> Shelly-Updates) -->
+  <div class="modal-backdrop hidden" id="shelly-fw-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="shelly-fw-modal-title">
+    <div class="modal-sheet detail-sheet">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <div>
+          <h2 id="shelly-fw-modal-title">🔄 Shelly-Firmware-Center</h2>
+          <p class="modal-subtitle" id="shelly-fw-modal-subtitle">Alle Shellys lokal prüfen &amp; sicher aktualisieren</p>
+        </div>
+        <button type="button" class="icon-close-btn" id="shelly-fw-close-btn" aria-label="Schließen">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="detail-modal-body" id="shelly-fw-modal-body"></div>
     </div>
   </div>
 

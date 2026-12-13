@@ -81,6 +81,12 @@
   const elFontSizeSegmented = document.getElementById("font-size-segmented");
   const elAndroidApkDownloadBtn = document.getElementById("android-apk-download-btn");
   const elNativeServerBtn = document.getElementById("native-server-btn");
+  const elShellyFwOpenBtn = document.getElementById("shelly-fw-open-btn");
+  const elShellyFwBadge = document.getElementById("shelly-fw-badge");
+  const elShellyFwBackdrop = document.getElementById("shelly-fw-modal-backdrop");
+  const elShellyFwCloseBtn = document.getElementById("shelly-fw-close-btn");
+  const elShellyFwSubtitle = document.getElementById("shelly-fw-modal-subtitle");
+  const elShellyFwBody = document.getElementById("shelly-fw-modal-body");
   const elConnectionStatus = document.getElementById("connection-status");
   const elConnectionDot = document.getElementById("connection-dot");
   const elConnectionLabel = document.getElementById("connection-label");
@@ -235,6 +241,7 @@
   };
 
   function isSwitchable(device) {
+    if (hasCapability(device, "blu_gateway")) return false;
     return (
       device.type === "shelly_gen1" ||
       device.type === "shelly_gen2" ||
@@ -275,6 +282,7 @@
       device.type === "ha_climate" ||
       device.type === "ha_powerstation" ||
       device.type === "ha_pc" ||
+      hasCapability(device, "blu_gateway") ||
       hasCapability(device, "printer_ink") ||
       hasCapability(device, "router_guest_wifi")
     );
@@ -1589,6 +1597,27 @@
           } else if (extra.wan_connected === true) {
             froniusTileBadge = `<span class="fronius-tile-badge is-ok">● Online</span>`;
           }
+        } else if (hasCapability(device, "blu_gateway") && extra.blu_gateway) {
+          const gw = extra.blu_gateway;
+          const trvCnt = Array.isArray(gw.trvs) ? gw.trvs.length : 0;
+          const sensCnt = Array.isArray(gw.sensors) ? gw.sensors.length : 0;
+          if (gw.low_battery_count > 0) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-error" title="Mindestens ein BLU-Sensor hat schwache Batterie">⚠ ${gw.low_battery_count}× Batterie</span>`;
+          } else {
+            froniusTileBadge = `<span class="fronius-tile-badge is-info">📡 ${trvCnt} TRV · ${sensCnt} Sens.</span>`;
+          }
+        } else if (device.type === "ha_climate" && extra.local_rpc) {
+          froniusTileBadge = `<span class="fronius-tile-badge is-ok" title="Direkte lokale Offline-Steuerung über Shelly BLU Gateway">📡 Lokal</span>`;
+        }
+        if (
+          !froniusTileBadge &&
+          extra.fw &&
+          extra.fw.has_update &&
+          !extra.fw.updating
+        ) {
+          froniusTileBadge = `<span class="fronius-tile-badge is-info" title="Shelly Firmware-Update verfügbar (${escapeHtml(extra.fw.installed || "?")} → ${escapeHtml(extra.fw.latest || "?")})">⬆ FW ${escapeHtml(extra.fw.latest || "")}</span>`;
+        } else if (extra.fw && extra.fw.updating) {
+          froniusTileBadge = `<span class="fronius-tile-badge is-calibrating">⏳ Update…</span>`;
         }
 
         const powerText = formatPower(device.power_w);
@@ -1769,6 +1798,7 @@
       state.geminiConfigured = Boolean(data.gemini_configured);
       applyDefaultFamilyTabIfNeeded();
       renderDevices();
+      updateShellyFwBadge(data.shelly_updates_available);
       handleCameraDeepLinkOrRecentDoorbell(data.recent_doorbell || null);
     } catch (err) {
       if (isDirectLanAccess()) {
@@ -6154,6 +6184,155 @@
       }
     }
 
+    // 8) Shelly BLU Gateway Gen3 Overview (coupled BLU TRVs + BTHome sensors + Reboot)
+    if (hasCapability(device, "blu_gateway") || extra.blu_gateway) {
+      const gw = extra.blu_gateway || {};
+      const trvs = Array.isArray(gw.trvs) ? gw.trvs : [];
+      const sensors = Array.isArray(gw.sensors) ? gw.sensors : [];
+      const fmtBatt = (b) => {
+        if (typeof b !== "number") return "";
+        const cls = b <= 20 ? "is-low" : b <= 40 ? "is-mid" : "is-ok";
+        return `<span class="blu-batt ${cls}">${b <= 20 ? "⚠ " : "🔋 "}${b} %</span>`;
+      };
+
+      const trvRowsHtml = trvs.length
+        ? trvs
+            .map((t) => {
+              const cur =
+                typeof t.current_temp === "number"
+                  ? `${t.current_temp.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`
+                  : "–";
+              const tgt =
+                typeof t.target_temp === "number"
+                  ? `Soll ${t.target_temp.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`
+                  : "";
+              const pos = typeof t.valve_pct === "number" ? `Ventil ${t.valve_pct} %` : "";
+              const rssi = typeof t.rssi === "number" ? `${t.rssi} dBm` : "";
+              const sub = [cur, tgt, pos, rssi].filter(Boolean).join(" · ");
+              const openAttr = t.device_id
+                ? `data-mesh-open-device="${escapeHtml(t.device_id)}" role="button" tabindex="0"`
+                : "";
+              return `
+                <div class="blu-item-row ${t.device_id ? "is-clickable" : ""}" ${openAttr}>
+                  <div class="blu-item-info">
+                    <span class="blu-item-name">🌡️ ${escapeHtml(t.name || `BLU TRV #${t.trv_id}`)}${t.room ? ` <small>· ${escapeHtml(t.room)}</small>` : ""}</span>
+                    <span class="blu-item-sub">${escapeHtml(sub)}</span>
+                  </div>
+                  <div class="blu-item-right">
+                    ${fmtBatt(t.battery_pct)}
+                    ${t.device_id ? `<span class="blu-item-arrow">›</span>` : ""}
+                  </div>
+                </div>
+              `;
+            })
+            .join("")
+        : `<div class="blu-empty">Keine gekoppelten BLU TRVs erkannt.</div>`;
+
+      const sensorRowsHtml = sensors.length
+        ? sensors
+            .map((s) => {
+              const vals = [];
+              if (typeof s.temp_c === "number") {
+                vals.push(`${s.temp_c.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`);
+              }
+              if (typeof s.humidity_pct === "number") vals.push(`${s.humidity_pct} %`);
+              if (s.window_open === true) vals.push("🪟 Offen");
+              else if (s.window_open === false) vals.push("🪟 Zu");
+              if (s.motion === true) vals.push("🏃 Bewegung");
+              else if (s.motion === false) vals.push("Ruhe");
+              if (typeof s.lux === "number") vals.push(`${s.lux} lx`);
+              const ico =
+                s.window_open !== null
+                  ? "🪟"
+                  : s.motion !== null
+                    ? "👁️"
+                    : typeof s.temp_c === "number"
+                      ? "🌡️"
+                      : "📡";
+              return `
+                <div class="blu-item-row ${s.low_battery ? "is-warn" : ""}">
+                  <div class="blu-item-info">
+                    <span class="blu-item-name">${ico} ${escapeHtml(s.name)}</span>
+                    <span class="blu-item-sub">${escapeHtml(vals.join(" · ") || "Aktiv")}</span>
+                  </div>
+                  <div class="blu-item-right">${fmtBatt(s.battery_pct)}</div>
+                </div>
+              `;
+            })
+            .join("")
+        : `<div class="blu-empty">Keine BTHome-Sensoren über Home Assistant gefunden.</div>`;
+
+      sections.push(`
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">📡 Shelly BLU Gateway Status</span>
+            <span class="detail-section-val">${gw.fw_ver ? `FW ${escapeHtml(gw.fw_ver)}` : "Online"}</span>
+          </div>
+          <div class="detail-kpi-grid">
+            <div class="detail-kpi"><span class="detail-kpi-label">Gekoppelte TRVs</span><span class="detail-kpi-val">${trvs.length} (Lokal RPC)</span></div>
+            <div class="detail-kpi"><span class="detail-kpi-label">BLU Sensoren</span><span class="detail-kpi-val">${sensors.length}</span></div>
+            <div class="detail-kpi"><span class="detail-kpi-label">WLAN-Signal</span><span class="detail-kpi-val">${typeof gw.rssi === "number" ? `${gw.rssi} dBm` : "–"}</span></div>
+            <div class="detail-kpi"><span class="detail-kpi-label">Batterie-Warnungen</span><span class="detail-kpi-val">${gw.low_battery_count > 0 ? `⚠ ${gw.low_battery_count}` : "✓ Alle OK"}</span></div>
+          </div>
+        </div>
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">Heizkörperthermostate (BLU TRV · Offline-RPC)</span>
+          </div>
+          <div class="blu-list">${trvRowsHtml}</div>
+        </div>
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">Shelly BLU / BTHome Sensoren</span>
+          </div>
+          <div class="blu-list">${sensorRowsHtml}</div>
+        </div>
+        <div class="detail-section">
+          <div class="detail-pill-row">
+            <button type="button" class="detail-pill" data-ctrl-action="shelly_reboot">🔄 Gateway neu starten</button>
+          </div>
+        </div>
+      `);
+    }
+
+    // 9) Universal Shelly Firmware Bar (Gen1, Gen2/3, BLU Gateway, BLU TRVs)
+    if (
+      extra.fw &&
+      (device.type === "shelly_gen1" ||
+        device.type === "shelly_gen2" ||
+        extra.local_rpc ||
+        extra.fw.generation === "blu_trv")
+    ) {
+      const fw = extra.fw;
+      const instVer = fw.installed || extra.fw_ver || "–";
+      const latVer = fw.latest || instVer;
+      const isUpd = Boolean(fw.updating);
+      const hasUpd = Boolean(fw.has_update) && !isUpd;
+      sections.push(`
+        <div class="detail-section fw-detail-section ${hasUpd ? "has-update" : ""}">
+          <div class="detail-switch-row">
+            <div class="detail-switch-info">
+              <span class="detail-switch-title">Shelly Firmware</span>
+              <span class="detail-switch-sub">${
+                isUpd
+                  ? "⏳ Update wird installiert – Gerät startet gleich neu…"
+                  : hasUpd
+                    ? `Installiert: ${escapeHtml(instVer)} → Neu: ${escapeHtml(latVer)} (Stable)`
+                    : `Installiert: ${escapeHtml(instVer)} · ✓ Aktuell`
+              }${extra.local_rpc ? " · 📡 Lokal RPC" : ""}</span>
+            </div>
+            ${
+              hasUpd
+                ? `<button type="button" class="detail-pill active" style="flex:0 0 auto" data-ctrl-action="shelly_update">⬆ Update</button>`
+                : isUpd
+                  ? `<span class="fw-pill-ok">⏳ Läuft</span>`
+                  : `<span class="fw-pill-ok">✓ Aktuell</span>`
+            }
+          </div>
+        </div>
+      `);
+    }
+
     // Optional Direct Local Web-UI Button
     if (device.web_url) {
       sections.push(`
@@ -6478,6 +6657,37 @@
         toastMsg = "PV-Reserve-Automatik ausgeführt";
       } else if (action === "vitocal_history_sync") {
         toastMsg = "ViCare-Archiv aktualisiert";
+      } else if (action === "shelly_reboot") {
+        toastMsg = "Shelly wird neu gestartet…";
+      } else if (action === "shelly_update") {
+        toastMsg = "Shelly Firmware-Update gestartet";
+      }
+
+      if (action === "shelly_reboot" || action === "shelly_update") {
+        const targetId = activeDetailDeviceId;
+        const dev = state.devices.find((d) => d.id === targetId);
+        if (dev) {
+          const isUpd = action === "shelly_update";
+          const fw = (dev.extra && dev.extra.fw) || {};
+          const safetyWarn =
+            (dev.safety_mode || "normal") !== "normal"
+              ? " Achtung: Für dieses Gerät ist ein Schaltschutz aktiv – beim Neustart kann das Relais kurz schalten."
+              : "";
+          openConfirmModal({
+            title: isUpd
+              ? `Shelly-Update (${fw.latest || "Stable"}) starten?`
+              : "Shelly neu starten?",
+            subtitle: dev.name,
+            message: isUpd
+              ? `Offizielles Stable-Firmware-Update (${fw.installed || "?"} → ${fw.latest || "neu"}) für „${dev.name}“ starten? Das Gerät startet dabei kurz neu.${safetyWarn}`
+              : `„${dev.name}“ jetzt lokal neu starten? Die Verbindung ist für ca. 10–15 Sekunden unterbrochen.${safetyWarn}`,
+            okLabel: isUpd ? "Ja, Update starten" : "Ja, neu starten",
+            onConfirm: async () => {
+              await sendDeviceControl(targetId, payload, { toastMsg });
+            },
+          });
+          return;
+        }
       }
 
       if (action === "fronius_soc_auto_run") {
@@ -7803,12 +8013,351 @@
       closeVoiceModal();
       return true;
     }
+    if (elShellyFwBackdrop && !elShellyFwBackdrop.classList.contains("hidden")) {
+      closeShellyFwModal();
+      return true;
+    }
     if (!elModalBackdrop.classList.contains("hidden")) {
       closeEditModal();
       return true;
     }
     return false;
   };
+
+  // =========================================================================
+  // Shelly Firmware Center Modal (Hamburger Menu -> "Shelly-Updates")
+  // =========================================================================
+  let shellyFwReport = null;
+  let shellyFwLoading = false;
+  let shellyFwUpdating = false;
+  const shellyFwSelectedIds = new Set();
+
+  function updateShellyFwBadge(explicitCount) {
+    if (!elShellyFwBadge) return;
+    let count = 0;
+    if (typeof explicitCount === "number" && !Number.isNaN(explicitCount)) {
+      count = explicitCount;
+    } else if (shellyFwReport && typeof shellyFwReport.updates_available === "number") {
+      count = shellyFwReport.updates_available;
+    } else {
+      count = state.devices.filter((d) => d.extra && d.extra.fw && d.extra.fw.has_update).length;
+    }
+    if (count > 0) {
+      elShellyFwBadge.textContent = String(count);
+      elShellyFwBadge.classList.remove("hidden");
+    } else {
+      elShellyFwBadge.classList.add("hidden");
+    }
+  }
+
+  function closeShellyFwModal() {
+    if (!elShellyFwBackdrop) return;
+    elShellyFwBackdrop.classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+
+  async function openShellyFwModal() {
+    if (!elShellyFwBackdrop) return;
+    closeNavDrawer();
+    elShellyFwBackdrop.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    renderShellyFwModal();
+    await loadShellyFirmware(false);
+  }
+
+  async function loadShellyFirmware(forceCheck = false) {
+    if (shellyFwLoading) return;
+    shellyFwLoading = true;
+    renderShellyFwModal();
+    try {
+      const resp = await fetch(
+        forceCheck ? "./api/shelly/firmware/check" : "./api/shelly/firmware",
+        {
+          method: forceCheck ? "POST" : "GET",
+          cache: "no-store",
+        }
+      );
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      shellyFwReport = data.firmware || { checked_at: null, items: [], updates_available: 0 };
+
+      // Pre-select safe updates (normal safety mode); leave protected devices unchecked by default
+      shellyFwSelectedIds.clear();
+      for (const item of shellyFwReport.items || []) {
+        if (
+          item.has_update &&
+          item.online &&
+          !item.updating &&
+          (item.safety_mode || "normal") === "normal"
+        ) {
+          shellyFwSelectedIds.add(item.device_id);
+        }
+      }
+      updateShellyFwBadge(shellyFwReport.updates_available);
+      if (forceCheck) {
+        const cnt = shellyFwReport.updates_available || 0;
+        showToast(
+          cnt > 0
+            ? `${cnt} Shelly-Update${cnt === 1 ? "" : "s"} verfügbar`
+            : "Alle Shellys sind aktuell",
+          cnt > 0 ? "info" : "success"
+        );
+      }
+    } catch (err) {
+      showToast(`Firmware-Prüfung fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      shellyFwLoading = false;
+      renderShellyFwModal();
+    }
+  }
+
+  async function executeShellyBatchUpdate(ids) {
+    if (!ids.length || shellyFwUpdating) return;
+    shellyFwUpdating = true;
+    renderShellyFwModal();
+    try {
+      const resp = await fetch("./api/shelly/firmware/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ device_ids: ids }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      const started = data.started || 0;
+      const failed = data.failed || 0;
+      if (shellyFwReport && Array.isArray(shellyFwReport.items)) {
+        const okSet = new Set(
+          (data.results || []).filter((r) => r.ok).map((r) => r.device_id)
+        );
+        for (const item of shellyFwReport.items) {
+          if (okSet.has(item.device_id)) {
+            item.updating = true;
+            shellyFwSelectedIds.delete(item.device_id);
+          }
+        }
+      }
+      showToast(
+        failed > 0
+          ? `${started} Update(s) gestartet, ${failed} fehlgeschlagen`
+          : `${started} Shelly-Update${started === 1 ? "" : "s"} gestaffelt gestartet`,
+        failed > 0 ? "error" : "success"
+      );
+    } catch (err) {
+      showToast(`Sammel-Update fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      shellyFwUpdating = false;
+      renderShellyFwModal();
+    }
+  }
+
+  function renderShellyFwModal() {
+    if (!elShellyFwBody) return;
+    const items = (shellyFwReport && Array.isArray(shellyFwReport.items)) ? shellyFwReport.items : [];
+    const checkedLabel =
+      shellyFwReport && shellyFwReport.checked_at
+        ? new Date(shellyFwReport.checked_at).toLocaleString("de-DE", {
+            day: "2-digit",
+            month: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+          })
+        : "noch nicht geprüft";
+
+    if (elShellyFwSubtitle) {
+      elShellyFwSubtitle.textContent = shellyFwLoading
+        ? "Prüfe alle Shellys im Heimnetz…"
+        : `${items.length} Shellys · Stand: ${checkedLabel}`;
+    }
+
+    if (shellyFwLoading && !items.length) {
+      elShellyFwBody.innerHTML = `<div class="blu-empty">🔍 Prüfe alle Shellys (Gen1, Gen2/3, BLU Gateway &amp; BLU TRVs)…</div>`;
+      return;
+    }
+
+    const withUpdate = items.filter((i) => i.has_update && i.online);
+    const upToDate = items.filter((i) => !i.has_update && i.online);
+    const offline = items.filter((i) => !i.online);
+    const selCount = [...shellyFwSelectedIds].filter((id) =>
+      withUpdate.some((u) => u.device_id === id && !u.updating)
+    ).length;
+
+    const genBadge = (g, isGw) =>
+      isGw ? "BLU GW" : g === "blu_trv" ? "BLU TRV" : g === "gen1" ? "Gen1" : "Gen2/3";
+
+    const updateRowsHtml = withUpdate.length
+      ? withUpdate
+          .map((item) => {
+            const isProtected = (item.safety_mode || "normal") !== "normal";
+            const checked = shellyFwSelectedIds.has(item.device_id) && !item.updating;
+            const safetyTag = isProtected
+              ? `<span class="fw-safety-tag" title="Schaltschutz aktiv – Relais kann beim Neustart kurz schalten">⚠ Schaltschutz</span>`
+              : "";
+            return `
+              <div class="fw-item-row has-update">
+                <label class="fw-item-check">
+                  <input type="checkbox" data-fw-select="${escapeHtml(item.device_id)}" ${checked ? "checked" : ""} ${item.updating || shellyFwUpdating ? "disabled" : ""} />
+                  <div class="fw-item-info">
+                    <span class="fw-item-name">${escapeHtml(item.name)} <span class="fw-gen-tag">${genBadge(item.generation, item.is_blu_gateway)}</span>${safetyTag}</span>
+                    <span class="fw-item-sub">${escapeHtml(item.room || item.ip || "")} · <strong>${escapeHtml(item.installed_version || "?")} → ${escapeHtml(item.latest_version || "?")}</strong></span>
+                  </div>
+                </label>
+                ${
+                  item.updating
+                    ? `<span class="fw-pill-ok">⏳ Läuft</span>`
+                    : `<button type="button" class="detail-pill active fw-one-btn" data-fw-single="${escapeHtml(item.device_id)}" ${shellyFwUpdating ? "disabled" : ""}>Update</button>`
+                }
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="fw-all-ok">✅ Alle erreichbaren Shellys laufen auf der neuesten Stable-Firmware!</div>`;
+
+    const okRowsHtml = upToDate
+      .map(
+        (item) => `
+          <div class="fw-item-row">
+            <div class="fw-item-info">
+              <span class="fw-item-name">${escapeHtml(item.name)} <span class="fw-gen-tag">${genBadge(item.generation, item.is_blu_gateway)}</span></span>
+              <span class="fw-item-sub">${escapeHtml(item.room || item.ip || "")} · FW ${escapeHtml(item.installed_version || "–")}</span>
+            </div>
+            <span class="fw-pill-ok">✓ Aktuell</span>
+          </div>
+        `
+      )
+      .join("");
+
+    const offRowsHtml = offline
+      .map(
+        (item) => `
+          <div class="fw-item-row is-offline">
+            <div class="fw-item-info">
+              <span class="fw-item-name">${escapeHtml(item.name)} <span class="fw-gen-tag">${genBadge(item.generation, item.is_blu_gateway)}</span></span>
+              <span class="fw-item-sub">${escapeHtml(item.room || item.ip || "")} · Nicht erreichbar</span>
+            </div>
+            <span class="fw-pill-off">Offline</span>
+          </div>
+        `
+      )
+      .join("");
+
+    elShellyFwBody.innerHTML = `
+      <div class="detail-section">
+        <div class="detail-pill-row">
+          <button type="button" class="detail-pill" data-fw-action="recheck" ${shellyFwLoading || shellyFwUpdating ? "disabled" : ""}>
+            ${shellyFwLoading ? "⏳ Prüfe…" : "🔍 Alle Shellys jetzt prüfen"}
+          </button>
+          ${
+            withUpdate.length
+              ? `<button type="button" class="detail-pill active" data-fw-action="batch-update" ${selCount === 0 || shellyFwUpdating ? "disabled" : ""}>
+                  ${shellyFwUpdating ? "⏳ Starte Updates…" : `⬆ Ausgewählte updaten (${selCount})`}
+                </button>`
+              : ""
+          }
+        </div>
+        ${
+          withUpdate.some((i) => (i.safety_mode || "normal") !== "normal")
+            ? `<div class="fw-hint">ℹ️ Geräte mit <strong>Schaltschutz</strong> sind standardmäßig abgewählt (Relais kann beim Neustart kurz schalten). Updates laufen gestaffelt in 2er-Wellen (BLU TRVs vor BLU Gateway).</div>`
+            : withUpdate.length
+              ? `<div class="fw-hint">ℹ️ Nur offizielle <strong>Stable</strong>-Firmware. Updates laufen gestaffelt in 2er-Wellen (BLU TRVs immer vor BLU Gateway).</div>`
+              : ""
+        }
+      </div>
+
+      <div class="detail-section">
+        <div class="detail-section-head">
+          <span class="detail-section-title">Verfügbare Updates</span>
+          <span class="detail-section-val">${withUpdate.length}</span>
+        </div>
+        <div class="fw-list">${updateRowsHtml}</div>
+      </div>
+
+      ${
+        upToDate.length
+          ? `<div class="detail-section">
+              <details class="detail-collapsible" ${withUpdate.length === 0 ? "open" : ""}>
+                <summary class="detail-collapsible-summary">✓ Aktuelle Shellys (${upToDate.length})</summary>
+                <div class="detail-collapsible-body fw-list">${okRowsHtml}</div>
+              </details>
+            </div>`
+          : ""
+      }
+
+      ${
+        offline.length
+          ? `<div class="detail-section">
+              <details class="detail-collapsible">
+                <summary class="detail-collapsible-summary">Offline / nicht erreichbar (${offline.length})</summary>
+                <div class="detail-collapsible-body fw-list">${offRowsHtml}</div>
+              </details>
+            </div>`
+          : ""
+      }
+    `;
+  }
+
+  if (elShellyFwOpenBtn) {
+    elShellyFwOpenBtn.addEventListener("click", () => openShellyFwModal());
+  }
+  if (elShellyFwCloseBtn) {
+    elShellyFwCloseBtn.addEventListener("click", closeShellyFwModal);
+  }
+  if (elShellyFwBackdrop) {
+    elShellyFwBackdrop.addEventListener("click", (event) => {
+      if (event.target === elShellyFwBackdrop) closeShellyFwModal();
+    });
+  }
+  if (elShellyFwBody) {
+    elShellyFwBody.addEventListener("change", (event) => {
+      const cb = event.target.closest("[data-fw-select]");
+      if (!cb) return;
+      const did = cb.dataset.fwSelect;
+      if (cb.checked) shellyFwSelectedIds.add(did);
+      else shellyFwSelectedIds.delete(did);
+      renderShellyFwModal();
+    });
+    elShellyFwBody.addEventListener("click", (event) => {
+      const actBtn = event.target.closest("[data-fw-action]");
+      if (actBtn) {
+        const act = actBtn.dataset.fwAction;
+        if (act === "recheck") {
+          loadShellyFirmware(true);
+        } else if (act === "batch-update") {
+          const ids = [...shellyFwSelectedIds];
+          if (!ids.length) return;
+          const items = (shellyFwReport && shellyFwReport.items) || [];
+          const names = ids
+            .map((id) => (items.find((i) => i.device_id === id) || {}).name || id)
+            .join(", ");
+          openConfirmModal({
+            title: `${ids.length} Shelly-Update${ids.length === 1 ? "" : "s"} starten?`,
+            subtitle: "Shelly-Firmware-Center",
+            message: `Offizielle Stable-Updates gestaffelt starten für: ${names}? Die Geräte starten dabei jeweils kurz neu.`,
+            okLabel: "Ja, jetzt updaten",
+            onConfirm: () => executeShellyBatchUpdate(ids),
+          });
+        }
+        return;
+      }
+
+      const oneBtn = event.target.closest("[data-fw-single]");
+      if (oneBtn) {
+        const did = oneBtn.dataset.fwSingle;
+        const items = (shellyFwReport && shellyFwReport.items) || [];
+        const item = items.find((i) => i.device_id === did);
+        const safetyWarn =
+          item && (item.safety_mode || "normal") !== "normal"
+            ? " Achtung: Schaltschutz aktiv (Relais kann kurz schalten)."
+            : "";
+        openConfirmModal({
+          title: `Update für ${item ? item.name : "Shelly"} starten?`,
+          subtitle: item ? `${item.installed_version || "?"} → ${item.latest_version || "Stable"}` : "",
+          message: `Offizielles Stable-Update starten? Das Gerät startet dabei kurz neu.${safetyWarn}`,
+          okLabel: "Ja, Update starten",
+          onConfirm: () => executeShellyBatchUpdate([did]),
+        });
+      }
+    });
+  }
 
   const NATIVE_APK_MIN_VERSION = "1.8.3";
 

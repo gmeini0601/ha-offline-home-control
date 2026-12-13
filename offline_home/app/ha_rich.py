@@ -958,12 +958,21 @@ def build_web_enrichments_from_states(
                 router_extra["mesh"] = mesh_data
             enrichments[router_dev.id] = (router_caps, router_extra)
 
-    # 3. Fronius GEN24 BYD HVS Tower Diagnosis, Calibration & Quick Controls
+    # 3. Fronius GEN24 BYD HVS Tower Diagnosis, Calibration & Quick Controls (hybrid battery inverter only!)
     byd_data = extract_byd_fronius_enrichment(states)
     if byd_data is not None:
-        for dev in existing_devices:
-            if dev.type == "fronius":
-                enrichments[dev.id] = (["solar_detail", "byd_diag"], {"byd": byd_data})
+        fronius_devs = [d for d in existing_devices if d.type == "fronius"]
+        if fronius_devs:
+            def _byd_score(d: Device) -> tuple[int, int, int]:
+                ex = d.extra if isinstance(d.extra, dict) else {}
+                hay = f"{d.name or ''} {d.model or ''}".lower()
+                is_gen24 = 1 if "gen24" in hay else 0
+                has_batt = 1 if ex.get("battery_soc") is not None else 0
+                is_symo_string = 1 if ("symo" in hay and not is_gen24 and not has_batt) else 0
+                return (has_batt, is_gen24, -is_symo_string)
+
+            target_gen24 = max(fronius_devs, key=_byd_score)
+            enrichments[target_gen24.id] = (["solar_detail", "byd_diag"], {"byd": byd_data})
 
     return enrichments
 

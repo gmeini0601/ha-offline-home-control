@@ -5858,6 +5858,260 @@ html[data-theme="light"] .fronius-help-block {
   background: #f8fafc;
 }
 
+/* ==========================================================================
+   Shelly BLU Gateway Overview & Shelly Firmware Center (v1.11.0)
+   ========================================================================== */
+
+.drawer-fw-badge {
+  margin-left: auto;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #2563eb, #0ea5e9);
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.blu-list,
+.fw-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.blu-item-row,
+.fw-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.blu-item-row.is-clickable {
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.blu-item-row.is-clickable:hover {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.blu-item-row.is-warn {
+  border-color: rgba(239, 68, 68, 0.42);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.fw-item-row.has-update {
+  border-color: rgba(56, 189, 248, 0.42);
+  background: rgba(56, 189, 248, 0.07);
+}
+
+.fw-item-row.is-offline {
+  opacity: 0.65;
+}
+
+.blu-item-info,
+.fw-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.blu-item-name,
+.fw-item-name {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.blu-item-name small {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.blu-item-sub,
+.fw-item-sub {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.blu-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.blu-item-arrow {
+  font-size: 1.05rem;
+  color: var(--text-secondary);
+}
+
+.blu-batt {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.blu-batt.is-ok {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.34);
+}
+
+.blu-batt.is-mid {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.34);
+}
+
+.blu-batt.is-low {
+  background: rgba(239, 68, 68, 0.2);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+}
+
+.blu-empty,
+.fw-all-ok {
+  padding: 12px;
+  border-radius: 10px;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  background: var(--bg-canvas);
+  border: 1px dashed var(--border-subtle);
+}
+
+.fw-all-ok {
+  color: #4ade80;
+  border-color: rgba(34, 197, 94, 0.35);
+  background: rgba(34, 197, 94, 0.08);
+}
+
+.fw-detail-section.has-update {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.fw-item-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.fw-item-check input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: #38bdf8;
+  flex-shrink: 0;
+}
+
+.fw-gen-tag,
+.fw-safety-tag {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.fw-gen-tag {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-secondary);
+}
+
+.fw-safety-tag {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+}
+
+.fw-pill-ok,
+.fw-pill-off {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+.fw-pill-ok {
+  background: rgba(34, 197, 94, 0.15);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.32);
+}
+
+.fw-pill-off {
+  background: rgba(148, 163, 184, 0.15);
+  color: var(--text-secondary);
+}
+
+.fw-one-btn {
+  flex: 0 0 auto;
+  padding: 6px 11px;
+  font-size: 0.75rem;
+}
+
+.fw-hint {
+  font-size: 0.74rem;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+}
+
+html[data-theme="light"] .blu-item-row,
+html[data-theme="light"] .fw-item-row,
+html[data-theme="light"] .blu-empty {
+  background: #f8fafc;
+}
+
+html[data-theme="light"] .blu-batt.is-ok,
+html[data-theme="light"] .fw-pill-ok {
+  background: rgba(22, 163, 74, 0.12);
+  color: #15803d;
+}
+
+html[data-theme="light"] .blu-batt.is-mid,
+html[data-theme="light"] .fw-safety-tag {
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+}
+
+html[data-theme="light"] .blu-batt.is-low {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+
+html[data-theme="light"] .fw-all-ok {
+  color: #15803d;
+  background: rgba(22, 163, 74, 0.08);
+}
+
+
 
 
 

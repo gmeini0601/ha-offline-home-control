@@ -89,6 +89,10 @@ class RecordingTriggerRequest(BaseModel):
     duration_seconds: int | None = None
 
 
+class ShellyBatchUpdateRequest(BaseModel):
+    device_ids: list[str] = Field(default_factory=list)
+
+
 class AppRuntime:
     """Container holding runtime services so tests can cleanly instantiate isolated apps."""
 
@@ -312,6 +316,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 and runtime.settings.shelly_cloud_key
             ),
             "gemini_configured": bool(runtime.settings.gemini_api_key),
+            "shelly_updates_available": runtime.controllers.shelly_updates_available_count,
         }
 
     @application.post("/api/auth/verify-pin")
@@ -347,6 +352,27 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             ) from exc
         return {"status": "ok", "history": payload}
 
+    @application.get("/api/shelly/firmware")
+    async def get_shelly_firmware() -> dict[str, Any]:
+        if not runtime.controllers.latest_shelly_firmware.get("checked_at"):
+            await runtime.controllers.refresh_shelly_firmware(force=True)
+        return {"firmware": runtime.controllers.latest_shelly_firmware}
+
+    @application.post("/api/shelly/firmware/check")
+    async def check_shelly_firmware_api() -> dict[str, Any]:
+        report = await runtime.controllers.refresh_shelly_firmware(force=True)
+        return {"status": "ok", "firmware": report}
+
+    @application.post("/api/shelly/firmware/update")
+    async def update_shelly_firmware_batch(
+        body: ShellyBatchUpdateRequest,
+    ) -> dict[str, Any]:
+        if not body.device_ids:
+            raise HTTPException(
+                status_code=400, detail="Bitte mindestens einen Shelly auswählen."
+            )
+        return await runtime.controllers.run_batch_shelly_updates(body.device_ids)
+
     @application.get("/api/devices")
     async def get_devices() -> dict[str, Any]:
         devices = await runtime.store.list_devices()
@@ -364,6 +390,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 and runtime.settings.shelly_cloud_key
             ),
             "gemini_configured": bool(runtime.settings.gemini_api_key),
+            "shelly_updates_available": runtime.controllers.shelly_updates_available_count,
         }
 
     @application.put("/api/devices/reorder")

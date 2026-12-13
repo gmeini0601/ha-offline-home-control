@@ -4922,6 +4922,245 @@ async def test_ha_byd_control_event_bridge_and_sensor(
     assert published[-1][2]["last_feedback_ok"] is True
 
 
+@pytest.mark.asyncio
+async def test_blu_gateway_offline_trv_rpc_and_shelly_firmware_center(
+    tmp_path: Path,
+) -> None:
+    from aiohttp import web
+    from app.shelly_blu import extract_ha_blu_sensors
+
+    # 1) BTHome sensor grouping & low-battery detection
+    ha_states = {
+        "sensor.bthome_sensor_cec8_temperatur": {
+            "state": "20.4",
+            "attributes": {"friendly_name": "Blue HT Kellerbar Temperatur", "device_class": "temperature"},
+        },
+        "sensor.bthome_sensor_cec8_luftfeuchtigkeit": {
+            "state": "45",
+            "attributes": {"friendly_name": "Blue HT Kellerbar Luftfeuchtigkeit", "device_class": "humidity"},
+        },
+        "sensor.bthome_sensor_cec8_batterie": {
+            "state": "6",
+            "attributes": {"friendly_name": "Blue HT Kellerbar Batterie", "device_class": "battery"},
+        },
+        "binary_sensor.bthome_sensor_019d_fenster": {
+            "state": "on",
+            "attributes": {"friendly_name": "Tür Fenster Sensor Toilette Fenster", "device_class": "window"},
+        },
+        "sensor.bthome_sensor_019d_batterie": {
+            "state": "43",
+            "attributes": {"friendly_name": "Tür Fenster Sensor Toilette Batterie", "device_class": "battery"},
+        },
+    }
+    blu_sensors = extract_ha_blu_sensors(ha_states)
+    assert len(blu_sensors) == 2
+    assert blu_sensors[0]["name"] == "Blue HT Kellerbar"
+    assert blu_sensors[0]["low_battery"] is True
+    assert blu_sensors[0]["battery_pct"] == 6
+    assert blu_sensors[0]["temp_c"] == 20.4
+    assert blu_sensors[1]["window_open"] is True
+
+    # 2) Mock local Shelly BLU Gateway Gen3 + Gen2 + Gen1 HTTP servers
+    rpc_log: list[tuple[str, Any]] = []
+    update_order: list[str] = []
+
+    async def gw_info(_req):
+        return web.json_response({"ver": "2.2.0", "model": "S3GW-1DBT001"})
+
+    async def gw_components(_req):
+        return web.json_response(
+            {
+                "components": [
+                    {"key": "sys", "config": {}, "status": {"uptime": 3600}},
+                    {"key": "wifi", "config": {}, "status": {"rssi": -58, "ssid": "FRITZ"}},
+                    {
+                        "key": "blutrv:200",
+                        "config": {"id": 200, "addr": "f8:44:77:3a:27:63", "name": "TRV Party"},
+                        "status": {
+                            "id": 200,
+                            "target_C": 22.0,
+                            "current_C": 21.5,
+                            "pos": 80,
+                            "battery": 66,
+                            "rssi": -72,
+                            "fw_ver": "v1.5.2",
+                        },
+                    },
+                ]
+            }
+        )
+
+    async def gw_check_upd(_req):
+        return web.json_response({"stable": {"version": "2.2.5"}})
+
+    async def gw_update(_req):
+        update_order.append("blu_gw")
+        return web.json_response({"ok": True})
+
+    async def gw_trv_call(req):
+        body = await req.json()
+        rpc_log.append(("BluTrv.Call", body))
+        return web.json_response({"ok": True})
+
+    async def gw_trv_check(_req):
+        return web.json_response({"stable": {"version": "v1.6.0"}})
+
+    async def gw_trv_upd(_req):
+        update_order.append("blu_trv")
+        return web.json_response({"ok": True})
+
+    gw_app = web.Application()
+    gw_app.router.add_get("/rpc/Shelly.GetDeviceInfo", gw_info)
+    gw_app.router.add_post("/rpc/Shelly.GetComponents", gw_components)
+    gw_app.router.add_get("/rpc/Shelly.CheckForUpdate", gw_check_upd)
+    gw_app.router.add_post("/rpc/Shelly.Update", gw_update)
+    gw_app.router.add_post("/rpc/BluTrv.Call", gw_trv_call)
+    gw_app.router.add_post("/rpc/BluTrv.CheckForUpdates", gw_trv_check)
+    gw_app.router.add_post("/rpc/BluTrv.UpdateFirmware", gw_trv_upd)
+
+    async def g1_ota_check(_req):
+        return web.json_response({"status": "ok"})
+
+    async def g1_status(_req):
+        return web.json_response(
+            {
+                "update": {
+                    "old_version": "20230913-112003/v1.14.0-gcb84623",
+                    "new_version": "20240101-120000/v1.14.1-gabcdef0",
+                    "has_update": True,
+                    "status": "pending",
+                }
+            }
+        )
+
+    async def g1_ota(req):
+        update_order.append("gen1")
+        return web.json_response({"status": "updating"})
+
+    g1_app = web.Application()
+    g1_app.router.add_get("/ota/check", g1_ota_check)
+    g1_app.router.add_get("/status", g1_status)
+    g1_app.router.add_get("/ota", g1_ota)
+
+    r_gw = web.AppRunner(gw_app)
+    r_g1 = web.AppRunner(g1_app)
+    await r_gw.setup()
+    await r_g1.setup()
+    s_gw = web.TCPSite(r_gw, "127.0.0.1", 0)
+    s_g1 = web.TCPSite(r_g1, "127.0.0.1", 0)
+    await s_gw.start()
+    await s_g1.start()
+    gw_port = s_gw._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    g1_port = s_g1._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+
+    try:
+        # HA is completely OFFLINE (supervisor_token=None) -> proves 100% offline BLU TRV RPC & OTA!
+        settings = AppSettings(
+            data_dir=tmp_path,
+            devices_file=tmp_path / "devices.json",
+            subnet="192.168.178.0/24",
+            scan_timeout=0.5,
+            gen1_poll_interval=60,
+            fronius_poll_interval=60,
+            supervisor_token=None,
+            supervisor_api_base="http://supervisor/core/api",
+            arp_table_path=tmp_path / "arp",
+        )
+        app = create_app(settings)
+        rt = app.state.runtime
+        await rt.store.merge_scan_results(
+            [
+                Device(
+                    id="8c:bf:ea:a6:7b:a8",
+                    ip=f"127.0.0.1:{gw_port}",
+                    type="shelly_gen2",
+                    name="Shelly BLU Gateway",
+                    room="Partykeller",
+                    model="S3GW-1DBT001",
+                ),
+                Device(
+                    id="ha-climate-partykeller",
+                    type="ha_climate",
+                    ha_entity_id="climate.shellyblutrv_f844773a2763",
+                    name="Heizkörper Partykeller",
+                    room="Partykeller",
+                    model="Shelly BLU TRV",
+                ),
+                Device(
+                    id="08:3a:8d:c1:48:09",
+                    ip=f"127.0.0.1:{g1_port}",
+                    type="shelly_gen1",
+                    name="Schuhtrockner",
+                    room="Kellerflur",
+                    model="SHPLG-S",
+                ),
+            ]
+        )
+
+        # Poll BLU Gateway locally -> enriches Gateway & links BLU TRV for offline RPC
+        gw_payload = await rt.controllers.poll_blu_gateway_once()
+        assert gw_payload is not None
+        assert gw_payload["fw_ver"] == "2.2.0"
+        assert len(gw_payload["trvs"]) == 1
+        assert gw_payload["trvs"][0]["device_id"] == "ha-climate-partykeller"
+
+        trv_dev = await rt.store.get_device("ha-climate-partykeller")
+        assert trv_dev is not None
+        assert trv_dev.extra["local_rpc"] is True
+        assert trv_dev.extra["blu_trv_id"] == 200
+
+        import httpx
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            # 3) Control BLU TRV target temperature 100% OFFLINE (HA disabled!)
+            r_temp = await client.post(
+                "/api/devices/ha-climate-partykeller/control",
+                json={"action": "climate_temperature", "temperature": 19.5},
+            )
+            assert r_temp.status_code == 200
+            assert r_temp.json()["device"]["extra"]["target_temp"] == 19.5
+            assert r_temp.json()["device"]["extra"]["last_control_path"] == "local_rpc"
+            assert any(
+                call[0] == "BluTrv.Call"
+                and call[1]["method"] == "TRV.SetTarget"
+                and call[1]["params"]["target_C"] == 19.5
+                for call in rpc_log
+            )
+
+            # 4) Check all Shelly firmwares via /api/shelly/firmware/check
+            r_fw = await client.post("/api/shelly/firmware/check")
+            assert r_fw.status_code == 200
+            fw = r_fw.json()["firmware"]
+            assert fw["updates_available"] == 3
+            by_id = {item["device_id"]: item for item in fw["items"]}
+            assert by_id["08:3a:8d:c1:48:09"]["installed_version"] == "v1.14.0"
+            assert by_id["08:3a:8d:c1:48:09"]["latest_version"] == "v1.14.1"
+            assert by_id["8c:bf:ea:a6:7b:a8"]["latest_version"] == "2.2.5"
+            assert by_id["ha-climate-partykeller"]["latest_version"] == "v1.6.0"
+
+            # 5) Batch update ALL 3 -> BLU TRV must run BEFORE BLU Gateway!
+            r_batch = await client.post(
+                "/api/shelly/firmware/update",
+                json={
+                    "device_ids": [
+                        "8c:bf:ea:a6:7b:a8",
+                        "08:3a:8d:c1:48:09",
+                        "ha-climate-partykeller",
+                    ]
+                },
+            )
+            assert r_batch.status_code == 200
+            assert r_batch.json()["started"] == 3
+            assert r_batch.json()["failed"] == 0
+            assert update_order.index("blu_trv") < update_order.index("blu_gw")
+    finally:
+        await r_gw.cleanup()
+        await r_g1.cleanup()
+
+
+
 
 
 
