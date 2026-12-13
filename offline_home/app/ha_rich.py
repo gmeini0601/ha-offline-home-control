@@ -290,12 +290,83 @@ def build_rich_ha_devices_from_states(
         if "shellyblutrv" in obj_id.lower() or "trv" in obj_id.lower():
             vendor = "Shelly"
             model = "Shelly BLU TRV"
+            extra["is_blu_trv"] = True
             valve_st = state_map.get(f"sensor.{obj_id}_valve_position")
             batt_st = state_map.get(f"sensor.{obj_id}_battery")
+            rssi_st = state_map.get(f"sensor.{obj_id}_signal_strength")
+            ext_temp_st = state_map.get(f"number.{obj_id}_external_temperature")
+            cal_prob_st = state_map.get(f"binary_sensor.{obj_id}_calibration")
             if valve_st:
                 extra["valve_pct"] = _safe_int(valve_st.get("state"))
             if batt_st:
                 extra["battery_pct"] = _safe_int(batt_st.get("state"))
+            if rssi_st:
+                extra["rssi"] = _safe_int(rssi_st.get("state"))
+            if ext_temp_st:
+                ext_t = _safe_float(ext_temp_st.get("state"))
+                if ext_t is not None:
+                    extra["external_temp_c"] = round(ext_t, 1)
+            if cal_prob_st:
+                extra["calibration_problem"] = str(cal_prob_st.get("state") or "").lower() == "on"
+            if f"button.{obj_id}_calibrate" in state_map:
+                extra["entities"]["calibrate"] = f"button.{obj_id}_calibrate"
+
+            # Link room-matching BTHome / BLU sensors & HA automations
+            from .shelly_blu import extract_ha_blu_sensors
+
+            hay_trv = f"{friendly} {obj_id}".lower()
+            room_tokens: list[str] = []
+            if any(k in hay_trv for k in ("partykeller", "kellerbar", "2763")):
+                room_tokens = ["partykeller", "kellerbar", "bar"]
+            elif any(k in hay_trv for k in ("toilette", "wc", "7d37")):
+                room_tokens = ["toilette", "wc"]
+            else:
+                # Generic fallback: match significant words from friendly name
+                room_tokens = [
+                    w
+                    for w in re.findall(r"[a-zäöüß]{4,}", friendly.lower())
+                    if w not in ("heizkörper", "heizkorper", "thermostat", "shelly", "blutrv")
+                ]
+
+            if room_tokens:
+                linked_sensors: list[dict[str, Any]] = []
+                for bs in extract_ha_blu_sensors(states):
+                    bs_name_l = str(bs.get("name") or "").lower()
+                    if any(tok in bs_name_l for tok in room_tokens):
+                        # Only link climate (H&T) or window/door sensors (skip motion sensors unless relevant)
+                        if bs.get("temp_c") is not None or bs.get("window_open") is not None:
+                            linked_sensors.append(bs)
+                if linked_sensors:
+                    extra["linked_sensors"] = linked_sensors
+                    for ls in linked_sensors:
+                        if ls.get("window_open") is not None:
+                            extra["window_open"] = bool(ls["window_open"])
+                            extra["window_sensor_name"] = ls.get("name")
+                        if ls.get("temp_c") is not None:
+                            extra["linked_temp_c"] = ls.get("temp_c")
+                            extra["linked_humidity_pct"] = ls.get("humidity_pct")
+                            extra["linked_temp_sensor_name"] = ls.get("name")
+
+                linked_autos: list[dict[str, Any]] = []
+                for ast in states:
+                    aeid = str(ast.get("entity_id") or "")
+                    if not aeid.startswith("automation."):
+                        continue
+                    aattrs = ast.get("attributes") or {}
+                    afn = str(aattrs.get("friendly_name") or aeid)
+                    ahay = f"{aeid} {afn}".lower()
+                    if any(tok in ahay for tok in room_tokens) and any(
+                        hk in ahay for hk in ("trv", "heizk", "thermostat", "fenster", "temperatur")
+                    ):
+                        linked_autos.append(
+                            {
+                                "entity_id": aeid,
+                                "name": afn,
+                                "enabled": str(ast.get("state") or "").lower() == "on",
+                            }
+                        )
+                if linked_autos:
+                    extra["linked_automations"] = linked_autos
 
         # Viessmann Vitocal / Heat pump enrichment (Water Heater + Live Telemetry + Setpoints + Curve)
         climate_power_w: float | None = None

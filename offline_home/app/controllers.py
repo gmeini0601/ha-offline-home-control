@@ -34,13 +34,17 @@ from .soc_automation import (
 )
 from .shelly_blu import (
     calibrate_blu_trv_local,
+    clear_blu_trv_boost_local,
     extract_blutrv_mac,
     extract_ha_blu_sensors,
     fetch_blu_gateway_snapshot,
     is_blu_gateway_device,
     is_blu_trv_device,
     reboot_shelly_gen2_local,
+    set_blu_trv_boost_local,
+    set_blu_trv_flag_local,
     set_blu_trv_target_local,
+    set_blu_trv_ui_local,
 )
 from .shelly_ota import (
     check_all_shelly_firmware,
@@ -1860,6 +1864,37 @@ class DeviceControllerManager:
                 )
                 if local_res is not None:
                     return local_res
+            elif action == "climate_boost":
+                dur = int(req.timer_seconds) if req.timer_seconds else 1800
+                local_res = await self._try_control_blu_trv_local(
+                    device, boost_duration_s=dur
+                )
+                if local_res is None:
+                    raise RuntimeError(f"Boost für '{device.name}' konnte lokal über das BLU Gateway nicht gestartet werden.")
+                return local_res
+            elif action == "climate_boost_stop":
+                local_res = await self._try_control_blu_trv_local(
+                    device, boost_stop=True
+                )
+                if local_res is None:
+                    raise RuntimeError(f"Boost für '{device.name}' konnte lokal nicht gestoppt werden.")
+                return local_res
+            elif action == "climate_trv_flag" and req.mode and req.on is not None:
+                local_res = await self._try_control_blu_trv_local(
+                    device, trv_flag=str(req.mode), flag_enabled=bool(req.on)
+                )
+                if local_res is None:
+                    raise RuntimeError(f"TRV-Einstellung '{req.mode}' konnte nicht gesetzt werden.")
+                return local_res
+            elif action == "climate_trv_ui" and req.mode:
+                ui_key = str(req.mode).strip().lower()
+                ui_val: Any = req.on if req.on is not None else req.value
+                local_res = await self._try_control_blu_trv_local(
+                    device, ui_key=ui_key, ui_value=ui_val
+                )
+                if local_res is None:
+                    raise RuntimeError(f"TRV-Geräteeinstellung '{ui_key}' konnte nicht gesetzt werden.")
+                return local_res
             elif action == "climate_calibrate":
                 local_res = await self._try_control_blu_trv_local(
                     device, calibrate=True
@@ -2283,6 +2318,26 @@ class DeviceControllerManager:
                 {"entity_id": eid, "temperature": temp},
             )
             extra_patch["target_temp"] = temp
+        elif action == "climate_calibrate":
+            eid = entities.get("calibrate")
+            if not eid:
+                raise ValueError("Kalibrierungs-Button-Entity fehlt.")
+            domain, service, payload = ("button", "press", {"entity_id": eid})
+        elif action == "climate_linked_automation" and req.entity_id and req.on is not None:
+            auto_eid = str(req.entity_id).strip()
+            linked_autos = list((device.extra or {}).get("linked_automations") or [])
+            allowed_eids = {str(a.get("entity_id") or "") for a in linked_autos if isinstance(a, dict)}
+            if not auto_eid.startswith("automation.") or (allowed_eids and auto_eid not in allowed_eids):
+                raise ValueError(f"Unbekannte verknüpfte Automation: '{auto_eid}'")
+            domain = "automation"
+            service = "turn_on" if req.on else "turn_off"
+            payload = {"entity_id": auto_eid}
+            if linked_autos:
+                extra_patch["linked_automations"] = [
+                    {**a, "enabled": bool(req.on)} if a.get("entity_id") == auto_eid else a
+                    for a in linked_autos
+                    if isinstance(a, dict)
+                ]
         elif action == "climate_mode" and req.hvac_mode:
             eid = entities.get("climate") or device.ha_entity_id
             domain, service, payload = (
@@ -3315,6 +3370,7 @@ class DeviceControllerManager:
                     trv_copy["room"] = matched_dev.room or ""
                     # Sync live local RPC values onto the BLU TRV climate device (100% offline-capable!)
                     trv_extra: dict[str, Any] = {
+                        "is_blu_trv": True,
                         "blu_gw_ip": gw.ip,
                         "blu_trv_id": trv["trv_id"],
                         "local_rpc": True,
@@ -3331,6 +3387,25 @@ class DeviceControllerManager:
                         trv_extra["rssi"] = trv["rssi"]
                     if trv.get("fw_ver"):
                         trv_extra["fw_ver"] = trv["fw_ver"]
+                    if "boost_active" in trv:
+                        trv_extra["boost_active"] = bool(trv["boost_active"])
+                        trv_extra["boost_started_at"] = trv.get("boost_started_at")
+                        trv_extra["boost_duration_s"] = trv.get("boost_duration_s")
+                        trv_extra["boost_ends_at"] = trv.get("boost_ends_at")
+                    if "override_active" in trv:
+                        trv_extra["override_active"] = bool(trv["override_active"])
+                    if "errors" in trv:
+                        trv_extra["trv_errors"] = list(trv.get("errors") or [])
+                    if "child_lock" in trv:
+                        trv_extra["child_lock"] = bool(trv["child_lock"])
+                    if "display_flip" in trv:
+                        trv_extra["display_flip"] = bool(trv["display_flip"])
+                    if trv.get("display_brightness") is not None:
+                        trv_extra["display_brightness"] = int(trv["display_brightness"])
+                    if isinstance(trv.get("trv_flags"), dict):
+                        trv_extra["trv_flags"] = dict(trv["trv_flags"])
+                    if trv.get("default_boost_duration_s") is not None:
+                        trv_extra["default_boost_duration_s"] = int(trv["default_boost_duration_s"])
                     updated_trv, trv_changed = await self.store.update_runtime_state(
                         matched_dev.id,
                         online=True,
@@ -3382,6 +3457,12 @@ class DeviceControllerManager:
         device: Device,
         *,
         temperature: float | None = None,
+        boost_duration_s: int | None = None,
+        boost_stop: bool = False,
+        trv_flag: str | None = None,
+        flag_enabled: bool | None = None,
+        ui_key: str | None = None,
+        ui_value: Any = None,
         calibrate: bool = False,
     ) -> Device | None:
         """Control a Shelly BLU TRV directly via local BLU Gateway RPC (works even if HA is offline)."""
@@ -3405,38 +3486,108 @@ class DeviceControllerManager:
             owns = True
 
         try:
+            extra_patch: dict[str, Any] | None = None
+
             if temperature is not None:
                 ok = await set_blu_trv_target_local(
                     sess, str(gw_ip), int(trv_id), float(temperature), timeout=10.0
                 )
                 if not ok:
                     return None
-                updated, _ = await self.store.update_runtime_state(
-                    device.id,
-                    online=True,
-                    extra={
-                        "target_temp": round(float(temperature), 1),
-                        "last_control_path": "local_rpc",
-                    },
-                    persist=True,
-                )
-                assert updated is not None
-                await self.ws_bridge.broadcast(
-                    {"type": "device_update", "device": updated.model_dump(mode="json")}
-                )
+                extra_patch = {
+                    "target_temp": round(float(temperature), 1),
+                    "last_control_path": "local_rpc",
+                }
                 logger.info(
                     "Shelly BLU TRV '%s' lokal über Gateway %s auf %.1f °C gestellt.",
                     device.name,
                     gw_ip,
                     temperature,
                 )
-                return updated
 
-            if calibrate:
+            elif boost_duration_s is not None:
+                dur = max(60, min(86400, int(boost_duration_s)))
+                ok = await set_blu_trv_boost_local(sess, str(gw_ip), int(trv_id), dur, timeout=10.0)
+                if not ok:
+                    return None
+                now_ts = int(time.time())
+                extra_patch = {
+                    "boost_active": True,
+                    "boost_started_at": now_ts,
+                    "boost_duration_s": dur,
+                    "boost_ends_at": now_ts + dur,
+                    "valve_pct": 100,
+                    "last_control_path": "local_rpc",
+                }
+                logger.info("Shelly BLU TRV '%s' Boost lokal gestartet (%ds).", device.name, dur)
+
+            elif boost_stop:
+                ok = await clear_blu_trv_boost_local(sess, str(gw_ip), int(trv_id), timeout=10.0)
+                if not ok:
+                    return None
+                extra_patch = {
+                    "boost_active": False,
+                    "boost_started_at": None,
+                    "boost_duration_s": None,
+                    "boost_ends_at": None,
+                    "last_control_path": "local_rpc",
+                }
+                logger.info("Shelly BLU TRV '%s' Boost lokal gestoppt.", device.name)
+
+            elif trv_flag and flag_enabled is not None:
+                ok = await set_blu_trv_flag_local(
+                    sess, str(gw_ip), int(trv_id), trv_flag, bool(flag_enabled), timeout=10.0
+                )
+                if not ok:
+                    return None
+                cur_flags = dict(extra.get("trv_flags") or {})
+                cur_flags[trv_flag] = bool(flag_enabled)
+                extra_patch = {
+                    "trv_flags": cur_flags,
+                    "last_control_path": "local_rpc",
+                }
+                logger.info("Shelly BLU TRV '%s' Flag %s=%s gesetzt.", device.name, trv_flag, flag_enabled)
+
+            elif ui_key:
+                if ui_key == "child_lock":
+                    val_b = bool(ui_value)
+                    ok = await set_blu_trv_ui_local(sess, str(gw_ip), int(trv_id), child_lock=val_b, timeout=10.0)
+                    if not ok:
+                        return None
+                    extra_patch = {"child_lock": val_b, "last_control_path": "local_rpc"}
+                elif ui_key == "display_flip":
+                    val_b = bool(ui_value)
+                    ok = await set_blu_trv_ui_local(sess, str(gw_ip), int(trv_id), display_flip=val_b, timeout=10.0)
+                    if not ok:
+                        return None
+                    extra_patch = {"display_flip": val_b, "last_control_path": "local_rpc"}
+                elif ui_key == "display_brightness":
+                    val_i = max(1, min(7, int(ui_value)))
+                    ok = await set_blu_trv_ui_local(sess, str(gw_ip), int(trv_id), brightness=val_i, timeout=10.0)
+                    if not ok:
+                        return None
+                    extra_patch = {"display_brightness": val_i, "last_control_path": "local_rpc"}
+                else:
+                    raise ValueError(f"Unbekannte TRV-UI-Einstellung: '{ui_key}'")
+
+            elif calibrate:
                 ok = await calibrate_blu_trv_local(sess, str(gw_ip), int(trv_id), timeout=10.0)
                 if not ok:
                     return None
                 return device
+
+            if extra_patch is not None:
+                updated, _ = await self.store.update_runtime_state(
+                    device.id,
+                    online=True,
+                    extra=extra_patch,
+                    persist=True,
+                )
+                assert updated is not None
+                await self.ws_bridge.broadcast(
+                    {"type": "device_update", "device": updated.model_dump(mode="json")}
+                )
+                return updated
             return None
         finally:
             if owns:

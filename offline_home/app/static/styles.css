@@ -6111,10 +6111,158 @@ html[data-theme="light"] .fw-all-ok {
   background: rgba(22, 163, 74, 0.08);
 }
 
+/* ============================================================================
+   Shelly BLU TRV Upgraded Tile & Detail Sheet (v1.12.0)
+   ============================================================================ */
+.tile-power.trv-badge-boost {
+  background: rgba(249, 115, 22, 0.22);
+  color: #fdba74;
+  border-color: rgba(249, 115, 22, 0.48);
+}
 
+.tile-power.trv-badge-heat {
+  background: rgba(251, 146, 60, 0.16);
+  color: #fdba74;
+  border-color: rgba(251, 146, 60, 0.36);
+}
 
+.tile-power.trv-badge-warn {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.45);
+}
 
+.trv-preset-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
 
+.trv-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 7px 4px;
+  font-size: 0.78rem;
+  font-weight: 650;
+  line-height: 1.15;
+}
 
+.trv-boost-stop-btn {
+  background: rgba(249, 115, 22, 0.22) !important;
+  color: #fdba74 !important;
+  border-color: rgba(249, 115, 22, 0.5) !important;
+}
 
+.blu-sensor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
 
+.blu-sensor-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+}
+
+.blu-sensor-row.is-warn {
+  background: rgba(239, 68, 68, 0.09);
+  border-color: rgba(239, 68, 68, 0.34);
+}
+
+.blu-sensor-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.blu-sensor-name {
+  font-size: 0.84rem;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.blu-sensor-meta {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.blu-batt-pill {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(34, 197, 94, 0.14);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.3);
+}
+
+.blu-batt-pill.is-low {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.42);
+}
+
+.trv-diag-ok,
+.trv-diag-warn {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.trv-diag-ok {
+  background: rgba(34, 197, 94, 0.1);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.25);
+}
+
+.trv-diag-warn {
+  background: rgba(245, 158, 11, 0.12);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+html[data-theme="light"] .tile-power.trv-badge-boost,
+html[data-theme="light"] .tile-power.trv-badge-heat,
+html[data-theme="light"] .trv-boost-stop-btn {
+  background: rgba(234, 88, 12, 0.14) !important;
+  color: #c2410c !important;
+  border-color: rgba(234, 88, 12, 0.34) !important;
+}
+
+html[data-theme="light"] .tile-power.trv-badge-warn,
+html[data-theme="light"] .blu-batt-pill.is-low {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+  border-color: rgba(220, 38, 38, 0.32);
+}
+
+html[data-theme="light"] .blu-sensor-row {
+  background: #f8fafc;
+}
+
+html[data-theme="light"] .blu-batt-pill,
+html[data-theme="light"] .trv-diag-ok {
+  background: rgba(22, 163, 74, 0.12);
+  color: #15803d;
+  border-color: rgba(22, 163, 74, 0.28);
+}
+
+html[data-theme="light"] .trv-diag-warn {
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.32);
+}

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.12.0
+
+- **🔥 Aufgewertete Shelly-BLU-TRV-Heizkörper-Kacheln (*Partykeller* & *Toilette EG*):**
+  - **Hauptkachel:** Zeigt neben Ist-/Soll-Temperatur jetzt live **Ventilstellung (%)**, **`🚀 Boost`**-Badge, **`🪟 Fenster offen`**-Warnung (Toilette EG) und **`🔒`** bei aktiver Tastensperre.
+  - **4-Kachel Live-Übersicht & Schnell-Modi:** Live-Status für Raum-/Extern-Temperatur, Ventilstellung, Batterie & Funksignal sowie verknüpften Raumsensor + 1-Klick-Temperatur-Presets (**❄️ 8° · 🌙 16° · 🍃 18° · 🏠 21° · 🔥 23°**).
+  - **🚀 Lokaler Boost-Modus (100 % Ventilöffnung):** Start/Stopp für **15 / 30 / 60 Min.** direkt über lokales BLU-Gateway-RPC (`TRV.SetBoost` / `TRV.ClearBoost`) mit Live-Ventilbalken & Restzeitanzeige.
+  - **🔗 Verknüpfte Sensoren & Automatik:** Zeigt direkt in der Heizkörper-Kachel den zugehörigen Raum-/Fenstersensor (*Blue HT Kellerbar* bzw. *Fenster WC EG*) inkl. Ein/Aus-Schalter für die passende Home-Assistant-Automation.
+  - **⚙️ Ausklappbare Geräteeinstellungen (100 % lokal per RPC):** Tastensperre (Kindersicherung), Leisemodus, Energiesparmodus, Verkalkungsschutz, Auto-Kalibrierung, Display drehen (180°), Ventil-Kalibrierung mit Sicherheitsabfrage sowie TRV-Fehlerdiagnose.
+
 ## 1.11.4
 
 - **Server-Adresse ändern nur im Bearbeitungsmodus:** Der Menüpunkt **„⚙️ Server-Adresse ändern“** in der Android- und Windows-App (sowie `F9` / `Strg+,` in `OfflineHome.exe` bei verbundener App) ist ab sofort geschützt und nur noch im entsperrten **Bearbeitungsmodus** sichtbar bzw. nutzbar. Auf der Offline-Fehlerseite bleibt die Einstellung weiterhin direkt zugänglich.

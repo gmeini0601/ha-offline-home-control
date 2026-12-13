@@ -5191,14 +5191,173 @@ async def test_blu_gateway_offline_trv_rpc_and_shelly_firmware_center(
         await r_g1.cleanup()
 
 
+@pytest.mark.asyncio
+async def test_blu_trv_boost_flags_ui_and_linked_sensors(tmp_path: Path) -> None:
+    """Verify BLU TRV remote status/config parsing, local boost/flag/UI RPC calls, and HA linked sensors/automations."""
+    from app.ha_rich import build_rich_ha_devices_from_states
+    from app.shelly_blu import (
+        _apply_remote_config,
+        _apply_remote_status,
+        clear_blu_trv_boost_local,
+        set_blu_trv_boost_local,
+        set_blu_trv_flag_local,
+        set_blu_trv_ui_local,
+    )
 
+    # 1) Remote status & config helpers
+    trv: dict[str, Any] = {"trv_id": 200}
+    _apply_remote_status(
+        trv,
+        {
+            "status": {
+                "trv:0": {
+                    "pos": 100,
+                    "current_C": 21.4,
+                    "target_C": 22.0,
+                    "errors": ["ext_temp_missing"],
+                    "boost": {"started_at": 1765650000, "duration": 1800},
+                }
+            }
+        },
+    )
+    assert trv["boost_active"] is True
+    assert trv["boost_ends_at"] == 1765651800
+    assert trv["valve_pct"] == 100
+    assert trv["errors"] == ["ext_temp_missing"]
 
+    _apply_remote_config(
+        trv,
+        {
+            "config": {
+                "sys": {"ui": {"lock": True, "flip": True, "brightness": 5}},
+                "trv:0": {
+                    "flags": ["power_save", "silent_mode", "anticlog"],
+                    "default_boost_duration": 1800,
+                },
+            }
+        },
+    )
+    assert trv["child_lock"] is True
+    assert trv["display_flip"] is True
+    assert trv["display_brightness"] == 5
+    assert trv["trv_flags"]["silent_mode"] is True
+    assert trv["trv_flags"]["power_save"] is True
+    assert trv["trv_flags"]["anticlog"] is True
+    assert trv["trv_flags"]["auto_calibrate"] is False
 
+    # 2) HA rich extraction links room sensors & automations for both BLU TRVs
+    ha_states = [
+        {
+            "entity_id": "climate.shellyblutrv_f844773a2763",
+            "state": "heat",
+            "attributes": {
+                "friendly_name": "Heizkörper Partykeller",
+                "current_temperature": 22.8,
+                "temperature": 22.0,
+                "hvac_modes": ["heat"],
+            },
+        },
+        {"entity_id": "sensor.shellyblutrv_f844773a2763_valve_position", "state": "35", "attributes": {}},
+        {"entity_id": "sensor.shellyblutrv_f844773a2763_battery", "state": "66", "attributes": {}},
+        {"entity_id": "number.shellyblutrv_f844773a2763_external_temperature", "state": "22.5", "attributes": {}},
+        {
+            "entity_id": "sensor.bthome_sensor_cec8_temperatur",
+            "state": "22.8",
+            "attributes": {"friendly_name": "Blue HT Kellerbar Temperatur", "device_class": "temperature"},
+        },
+        {
+            "entity_id": "sensor.bthome_sensor_cec8_luftfeuchtigkeit",
+            "state": "49",
+            "attributes": {"friendly_name": "Blue HT Kellerbar Luftfeuchtigkeit", "device_class": "humidity"},
+        },
+        {
+            "entity_id": "sensor.bthome_sensor_cec8_batterie",
+            "state": "100",
+            "attributes": {"friendly_name": "Blue HT Kellerbar Batterie", "device_class": "battery"},
+        },
+        {
+            "entity_id": "automation.partykeller_blue_ht_raumtemperatur_heizkorper_trv",
+            "state": "on",
+            "attributes": {"friendly_name": "Partykeller: Blue HT Raumtemperatur → TRV"},
+        },
+        {
+            "entity_id": "climate.shellyblutrv_f844771c7d37",
+            "state": "heat",
+            "attributes": {
+                "friendly_name": "Heizkörper Toilette EG",
+                "current_temperature": 19.2,
+                "temperature": 18.0,
+                "hvac_modes": ["heat"],
+            },
+        },
+        {
+            "entity_id": "binary_sensor.bthome_sensor_260f_fenster",
+            "state": "on",
+            "attributes": {"friendly_name": "Fenster WC EG Fenster", "device_class": "window"},
+        },
+        {
+            "entity_id": "sensor.bthome_sensor_260f_lichtstarke",
+            "state": "12",
+            "attributes": {"friendly_name": "Fenster WC EG Lichtstärke"},
+        },
+        {
+            "entity_id": "sensor.bthome_sensor_260f_batterie",
+            "state": "93",
+            "attributes": {"friendly_name": "Fenster WC EG Batterie", "device_class": "battery"},
+        },
+        {
+            "entity_id": "automation.toilette_eg_fenster_offen_heizkorper_runter",
+            "state": "on",
+            "attributes": {"friendly_name": "Toilette EG: Fenster offen → Heizkörper runter"},
+        },
+    ]
+    rich_devs = build_rich_ha_devices_from_states(ha_states)
+    by_eid = {d.ha_entity_id: d for d in rich_devs}
+    party = by_eid["climate.shellyblutrv_f844773a2763"]
+    wc = by_eid["climate.shellyblutrv_f844771c7d37"]
+    assert party.extra["is_blu_trv"] is True
+    assert party.extra["external_temp_c"] == 22.5
+    assert party.extra["linked_temp_c"] == 22.8
+    assert party.extra["linked_humidity_pct"] == 49
+    assert len(party.extra["linked_automations"]) == 1
+    assert party.extra["linked_automations"][0]["enabled"] is True
 
+    assert wc.extra["window_open"] is True
+    assert wc.extra["window_sensor_name"] == "Fenster WC EG"
+    assert wc.extra["linked_sensors"][0]["lux"] == 12
+    assert len(wc.extra["linked_automations"]) == 1
 
+    # 3) Local RPC mock server for Boost, Flags, and UI Config
+    calls: list[dict[str, Any]] = []
 
+    async def handle_call(req: web.Request) -> web.Response:
+        body = await req.json()
+        calls.append(body)
+        return web.json_response({"ok": True})
 
+    mock_app = web.Application()
+    mock_app.router.add_post("/rpc/BluTrv.Call", handle_call)
+    runner = web.AppRunner(mock_app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    gw_host = f"127.0.0.1:{port}"
+    try:
+        async with aiohttp.ClientSession() as sess:
+            assert await set_blu_trv_boost_local(sess, gw_host, 200, 900) is True
+            assert await clear_blu_trv_boost_local(sess, gw_host, 200) is True
+            assert await set_blu_trv_flag_local(sess, gw_host, 200, "silent_mode", True) is True
+            assert await set_blu_trv_flag_local(sess, gw_host, 200, "power_save", False) is True
+            assert await set_blu_trv_ui_local(sess, gw_host, 200, child_lock=True) is True
+            assert await set_blu_trv_ui_local(sess, gw_host, 200, display_flip=True) is True
 
-
-
+        assert calls[0] == {"id": 200, "method": "TRV.SetBoost", "params": {"id": 0, "duration": 900}}
+        assert calls[1] == {"id": 200, "method": "TRV.ClearBoost", "params": {"id": 0}}
+        assert calls[2] == {"id": 200, "method": "TRV.SetFlag", "params": {"id": 0, "flag": "silent_mode"}}
+        assert calls[3] == {"id": 200, "method": "TRV.ClearFlag", "params": {"id": 0, "flag": "power_save"}}
+        assert calls[4] == {"id": 200, "method": "Sys.SetConfig", "params": {"id": 0, "config": {"ui": {"lock": True}}}}
+        assert calls[5] == {"id": 200, "method": "Sys.SetConfig", "params": {"id": 0, "config": {"ui": {"flip": True}}}}
+    finally:
+        await runner.cleanup()
 

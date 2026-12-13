@@ -1439,6 +1439,27 @@
             } else if (typeof extra.outdoor_temp === "number") {
               rightBadgeHtml = `<span class="tile-power">${extra.outdoor_temp.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C</span>`;
             }
+          } else if (
+            extra.is_blu_trv ||
+            extra.blu_trv_id !== undefined ||
+            String(device.id || "").toLowerCase().includes("blutrv")
+          ) {
+            const curStr = curT !== null ? curT.toLocaleString("de-DE", { maximumFractionDigits: 1 }) : "–";
+            const tgtStr = tgtT !== null ? tgtT.toLocaleString("de-DE", { maximumFractionDigits: 1 }) : "–";
+            if (extra.window_open === true) {
+              stateLabel = `🪟 Offen · ${curStr} → ${tgtStr} °C`;
+              rightBadgeHtml = `<span class="tile-power trv-badge-warn" title="Fenster geöffnet">🪟 Offen</span>`;
+            } else if (extra.boost_active) {
+              stateLabel = `🚀 Boost · ${curStr} °C`;
+              rightBadgeHtml = `<span class="tile-power trv-badge-boost" title="Boost aktiv (100 % Ventilöffnung)">🚀 Boost</span>`;
+            } else {
+              stateLabel = curT !== null && tgtT !== null ? `${curStr} → ${tgtStr} °C` : `Ziel ${tgtStr} °C`;
+              if (typeof extra.valve_pct === "number") {
+                const lockPref = extra.child_lock ? "🔒 " : "";
+                const heatPref = extra.valve_pct > 0 ? "🔥 " : "";
+                rightBadgeHtml = `<span class="tile-power ${extra.valve_pct > 0 ? "trv-badge-heat" : ""}" title="Ventilstellung${extra.child_lock ? " · Tastensperre aktiv" : ""}">${lockPref}${heatPref}${extra.valve_pct} %</span>`;
+              }
+            }
           } else if (curT !== null && tgtT !== null) {
             stateLabel = `${curT.toLocaleString("de-DE", { maximumFractionDigits: 1 })} → ${tgtT.toLocaleString("de-DE", { maximumFractionDigits: 1 })} °C`;
           } else if (tgtT !== null) {
@@ -5100,6 +5121,12 @@
           extra.compressor_on !== undefined ||
           extra.cop_day !== undefined
       );
+      const isBluTrv = Boolean(
+        !isVitocal &&
+          (extra.is_blu_trv ||
+            extra.blu_trv_id !== undefined ||
+            String(device.id || "").toLowerCase().includes("blutrv"))
+      );
       const programLabels = {
         reducedHeating: "Reduziert",
         reducedEnergySaving: "Reduziert (Eco)",
@@ -5120,7 +5147,15 @@
               ? "Aus"
               : extra.hvac_mode || "Heizen";
       const progLabel = extra.active_program ? programLabels[extra.active_program] || "" : "";
-      const headStatus = progLabel ? `${modeLabel} · ${progLabel}` : modeLabel;
+      const headStatus = isBluTrv
+        ? extra.boost_active
+          ? "🚀 Boost · 100 % Ventil"
+          : typeof extra.valve_pct === "number" && extra.valve_pct > 0
+            ? `🔥 Heizt · Ventil ${extra.valve_pct} %`
+            : "💤 Standby · Ventil 0 %"
+        : progLabel
+          ? `${modeLabel} · ${progLabel}`
+          : modeLabel;
       const subTempText =
         curT !== null
           ? `Raum: ${curT.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`
@@ -5131,6 +5166,77 @@
         stepT >= 1 && Number.isInteger(targetT)
           ? targetT.toLocaleString("de-DE", { maximumFractionDigits: 0 })
           : targetT.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+      // 4.0 Shelly BLU TRV 4-Node Live Status Grid
+      if (isBluTrv) {
+        const valvePct = typeof extra.valve_pct === "number" ? extra.valve_pct : null;
+        const battPct = typeof extra.battery_pct === "number" ? extra.battery_pct : null;
+        const rssiVal = typeof extra.rssi === "number" ? `${extra.rssi} dBm` : "";
+        const linkMode = extra.local_rpc ? "📡 Lokal" : "HA";
+        const roomVal =
+          curT !== null
+            ? `${curT.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`
+            : "–";
+        const roomSub =
+          typeof extra.external_temp_c === "number"
+            ? `Ext. Sensor: ${extra.external_temp_c.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`
+            : `Soll ${targetDisplay} °C`;
+        const valveVal = valvePct !== null ? `${valvePct} %` : "–";
+        const valveSub = extra.boost_active
+          ? "🚀 Boost aktiv"
+          : valvePct !== null && valvePct > 0
+            ? "🔥 Heizt aktiv"
+            : "💤 Geschlossen";
+        const battVal = battPct !== null ? `${battPct} %` : "–";
+        const battSub = [rssiVal, linkMode].filter(Boolean).join(" · ") || linkMode;
+        const battCls = battPct !== null && battPct <= 20 ? "is-import" : "";
+
+        let ctxTitle = "Tastensperre";
+        let ctxIco = extra.child_lock ? "🔒" : "🔓";
+        let ctxVal = extra.child_lock ? "Gesperrt" : "Frei";
+        let ctxSub = "Drehrad am TRV";
+        let ctxCls = "";
+        if (extra.window_sensor_name) {
+          ctxTitle = "Fenster";
+          ctxIco = "🪟";
+          ctxVal = extra.window_open ? "Offen" : "Zu";
+          ctxSub = String(extra.window_sensor_name);
+          ctxCls = extra.window_open ? "is-import" : "is-export";
+        } else if (extra.linked_temp_sensor_name && typeof extra.linked_temp_c === "number") {
+          ctxTitle = "Raumsensor";
+          ctxIco = "🌡️";
+          ctxVal = `${extra.linked_temp_c.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`;
+          ctxSub =
+            typeof extra.linked_humidity_pct === "number"
+              ? `${extra.linked_humidity_pct} % · ${extra.linked_temp_sensor_name}`
+              : String(extra.linked_temp_sensor_name);
+        }
+
+        sections.push(`
+          <div class="fronius-flow-grid" aria-label="Heizkörper Live-Status">
+            <div class="fronius-flow-node node-pv ${curT !== null ? "is-active" : ""}">
+              <div class="fronius-flow-head"><span class="fronius-flow-ico">🌡️</span><span>Raum / Ist</span></div>
+              <div class="fronius-flow-val">${escapeHtml(roomVal)}</div>
+              <div class="fronius-flow-dir">${escapeHtml(roomSub)}</div>
+            </div>
+            <div class="fronius-flow-node node-batt ${extra.boost_active || (valvePct !== null && valvePct > 0) ? "is-charge" : ""}">
+              <div class="fronius-flow-head"><span class="fronius-flow-ico">🔧</span><span>Ventil</span></div>
+              <div class="fronius-flow-val">${escapeHtml(valveVal)}</div>
+              <div class="fronius-flow-dir">${escapeHtml(valveSub)}</div>
+            </div>
+            <div class="fronius-flow-node node-grid ${battCls}">
+              <div class="fronius-flow-head"><span class="fronius-flow-ico">🔋</span><span>Batterie</span></div>
+              <div class="fronius-flow-val">${escapeHtml(battVal)}</div>
+              <div class="fronius-flow-dir">${escapeHtml(battSub)}</div>
+            </div>
+            <div class="fronius-flow-node node-load ${ctxCls}">
+              <div class="fronius-flow-head"><span class="fronius-flow-ico">${ctxIco}</span><span>${escapeHtml(ctxTitle)}</span></div>
+              <div class="fronius-flow-val">${escapeHtml(ctxVal)}</div>
+              <div class="fronius-flow-dir">${escapeHtml(ctxSub)}</div>
+            </div>
+          </div>
+        `);
+      }
 
       // 4.1 Vitocal 4-Node Live Status Grid
       if (isVitocal && (extra.compressor_on !== undefined || extra.cop_day !== undefined || extra.system_pressure_bar !== undefined)) {
@@ -5243,6 +5349,28 @@
             </div>`
           : "";
 
+      const trvQuickPresetsHtml = isBluTrv
+        ? (() => {
+            const trvPresets = [
+              { ico: "❄️", label: "Frost", temp: 8 },
+              { ico: "🌙", label: "Nacht", temp: 16 },
+              { ico: "🍃", label: "Eco", temp: 18 },
+              { ico: "🏠", label: "Komfort", temp: 21 },
+              { ico: "🔥", label: "Warm", temp: 23 },
+            ];
+            return `
+              <div class="trv-preset-row" aria-label="Temperatur-Schnellwahl">
+                ${trvPresets
+                  .map((p) => {
+                    const isAct = Math.abs(targetT - p.temp) < 0.05;
+                    return `<button type="button" class="detail-pill trv-preset-btn ${isAct ? "active" : ""}" data-ctrl-action="climate_temperature" data-ctrl-temp="${p.temp}" title="${p.label} (${p.temp} °C)"><span>${p.ico}</span><span>${p.temp}°</span></button>`;
+                  })
+                  .join("")}
+              </div>
+            `;
+          })()
+        : "";
+
       sections.push(`
         <div class="detail-section">
           <div class="detail-section-head">
@@ -5257,6 +5385,7 @@
             </div>
             <button type="button" class="temp-step-btn" data-ctrl-action="climate_temperature" data-ctrl-temp="${nextUp}" aria-label="Temperatur erhöhen">+</button>
           </div>
+          ${trvQuickPresetsHtml}
           ${
             Array.isArray(extra.hvac_modes) && extra.hvac_modes.length > 1
               ? `<div class="detail-pill-row">
@@ -5273,6 +5402,174 @@
           ${opModeHtml}
         </div>
       `);
+
+      // 4.2b Shelly BLU TRV Boost, Verknüpfte Sensoren/Automatik & Geräteeinstellungen
+      if (isBluTrv) {
+        const boostOn = Boolean(extra.boost_active);
+        let boostSub = "Öffnet das Ventil für schnelles Aufheizen auf 100 %";
+        if (boostOn) {
+          const endsAt = typeof extra.boost_ends_at === "number" ? extra.boost_ends_at : null;
+          const remMin = endsAt ? Math.max(1, Math.ceil((endsAt - Date.now() / 1000) / 60)) : null;
+          boostSub = remMin ? `Läuft · noch ca. ${remMin} Min. (Ventil 100 %)` : "Aktiv · Ventil auf 100 % geöffnet";
+        }
+        const valveBarPct = typeof extra.valve_pct === "number" ? Math.max(0, Math.min(100, extra.valve_pct)) : 0;
+
+        sections.push(`
+          <div class="detail-section">
+            <div class="detail-section-head">
+              <span class="detail-section-title">🚀 Boost &amp; Ventilöffnung</span>
+              <span class="detail-section-val">${boostOn ? "Aktiv" : `${valveBarPct} %`}</span>
+            </div>
+            <div class="ink-track" style="margin-bottom:8px">
+              <div class="ink-fill" style="width:${valveBarPct}%;background:${boostOn ? "#f97316" : valveBarPct > 0 ? "#fb923c" : "#475569"}"></div>
+            </div>
+            <p class="detail-pc-hint" style="margin:0 0 8px">${escapeHtml(boostSub)}</p>
+            ${
+              boostOn
+                ? `<button type="button" class="detail-pill active trv-boost-stop-btn" style="width:100%" data-ctrl-action="climate_boost_stop">⏹ Boost sofort stoppen</button>`
+                : `<div class="detail-pill-row">
+                    <button type="button" class="detail-pill" data-ctrl-action="climate_boost" data-ctrl-timer="900">🚀 15 Min</button>
+                    <button type="button" class="detail-pill" data-ctrl-action="climate_boost" data-ctrl-timer="1800">🚀 30 Min</button>
+                    <button type="button" class="detail-pill" data-ctrl-action="climate_boost" data-ctrl-timer="3600">🚀 60 Min</button>
+                  </div>`
+            }
+          </div>
+        `);
+
+        const linkedSensors = Array.isArray(extra.linked_sensors) ? extra.linked_sensors : [];
+        const linkedAutos = Array.isArray(extra.linked_automations) ? extra.linked_automations : [];
+        if (linkedSensors.length > 0 || linkedAutos.length > 0) {
+          const sensorsRowsHtml = linkedSensors
+            .map((s) => {
+              const vals = [];
+              if (typeof s.temp_c === "number") {
+                vals.push(`${s.temp_c.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`);
+              }
+              if (typeof s.humidity_pct === "number") vals.push(`${s.humidity_pct} %`);
+              if (s.window_open === true) vals.push("🪟 Offen");
+              else if (s.window_open === false) vals.push("🪟 Geschlossen");
+              if (typeof s.lux === "number") vals.push(`${s.lux} lx`);
+              const ico = s.window_open !== null && s.window_open !== undefined ? "🪟" : "🌡️";
+              const battHtml =
+                typeof s.battery_pct === "number"
+                  ? `<span class="blu-batt-pill ${s.low_battery ? "is-low" : ""}">${s.low_battery ? "⚠️ " : "🔋 "}${s.battery_pct} %</span>`
+                  : "";
+              return `
+                <div class="blu-sensor-row ${s.window_open === true || s.low_battery ? "is-warn" : ""}">
+                  <div class="blu-sensor-main">
+                    <div class="blu-sensor-name">${ico} ${escapeHtml(s.name || "Sensor")}</div>
+                    <div class="blu-sensor-meta">${escapeHtml(vals.join(" · ") || "Verbunden")}</div>
+                  </div>
+                  ${battHtml}
+                </div>
+              `;
+            })
+            .join("");
+
+          const autoRowsHtml = linkedAutos
+            .map(
+              (a) => `
+                <div class="detail-switch-row">
+                  <div class="detail-switch-info">
+                    <span class="detail-switch-title">🤖 ${escapeHtml(a.name || a.entity_id)}</span>
+                    <span class="detail-switch-sub">Home-Assistant-Automatik</span>
+                  </div>
+                  <button type="button" class="detail-pill ${a.enabled ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="climate_linked_automation" data-ctrl-entity="${escapeHtml(a.entity_id)}" data-ctrl-on="${!a.enabled}">${a.enabled ? "Aktiv" : "Aus"}</button>
+                </div>
+              `
+            )
+            .join("");
+
+          sections.push(`
+            <div class="detail-section">
+              <div class="detail-section-head">
+                <span class="detail-section-title">🔗 Verknüpfte Sensoren &amp; Automatik</span>
+              </div>
+              ${sensorsRowsHtml ? `<div class="blu-sensor-list" style="margin-bottom:${autoRowsHtml ? "10px" : "0"}">${sensorsRowsHtml}</div>` : ""}
+              ${autoRowsHtml}
+            </div>
+          `);
+        }
+
+        // Collapsible local TRV device settings & diagnostics
+        const flags = (extra.trv_flags && typeof extra.trv_flags === "object") ? extra.trv_flags : {};
+        const childLock = Boolean(extra.child_lock);
+        const displayFlip = Boolean(extra.display_flip);
+        const silentMode = Boolean(flags.silent_mode);
+        const powerSave = flags.power_save !== undefined ? Boolean(flags.power_save) : true;
+        const anticlog = Boolean(flags.anticlog);
+        const autoCal = Boolean(flags.auto_calibrate);
+        const trvErrors = Array.isArray(extra.trv_errors) ? [...extra.trv_errors] : [];
+        if (extra.calibration_problem && !trvErrors.includes("not_calibrated")) {
+          trvErrors.push("not_calibrated");
+        }
+        const errLabels = {
+          not_calibrated: "Nicht kalibriert",
+          not_mounted: "Gehäuse / Montage prüfen",
+          battery_low: "Batterie schwach",
+          ext_temp_missing: "Externer Temp.-Sensor fehlt",
+        };
+        const diagHtml =
+          trvErrors.length === 0
+            ? `<div class="trv-diag-ok">✅ Diagnose: Alles in Ordnung${extra.fw_ver ? ` · FW ${escapeHtml(extra.fw_ver)}` : ""}</div>`
+            : `<div class="trv-diag-warn">⚠️ Hinweise: ${escapeHtml(trvErrors.map((e) => errLabels[e] || e).join(" · "))}</div>`;
+
+        sections.push(`
+          <div class="detail-section">
+            <details class="detail-collapsible">
+              <summary class="detail-collapsible-summary">⚙️ Geräteeinstellungen &amp; Kalibrierung (Lokal RPC)</summary>
+              <div class="detail-collapsible-body">
+                <div class="detail-switch-row">
+                  <div class="detail-switch-info">
+                    <span class="detail-switch-title">🔒 Tastensperre (Kindersicherung)</span>
+                    <span class="detail-switch-sub">Sperrt das Drehrad direkt am Heizkörper</span>
+                  </div>
+                  <button type="button" class="detail-pill ${childLock ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="climate_trv_ui" data-ctrl-mode="child_lock" data-ctrl-on="${!childLock}">${childLock ? "Gesperrt" : "Frei"}</button>
+                </div>
+                <div class="detail-switch-row">
+                  <div class="detail-switch-info">
+                    <span class="detail-switch-title">🔇 Leisemodus</span>
+                    <span class="detail-switch-sub">Sanftere, besonders leise Motorfahrten</span>
+                  </div>
+                  <button type="button" class="detail-pill ${silentMode ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="climate_trv_flag" data-ctrl-mode="silent_mode" data-ctrl-on="${!silentMode}">${silentMode ? "An" : "Aus"}</button>
+                </div>
+                <div class="detail-switch-row">
+                  <div class="detail-switch-info">
+                    <span class="detail-switch-title">⚡ Energiesparmodus</span>
+                    <span class="detail-switch-sub">Weniger Motorbewegungen für längere Batterielaufzeit</span>
+                  </div>
+                  <button type="button" class="detail-pill ${powerSave ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="climate_trv_flag" data-ctrl-mode="power_save" data-ctrl-on="${!powerSave}">${powerSave ? "An" : "Aus"}</button>
+                </div>
+                <div class="detail-switch-row">
+                  <div class="detail-switch-info">
+                    <span class="detail-switch-title">🔄 Verkalkungsschutz</span>
+                    <span class="detail-switch-sub">Bewegt das Ventil regelmäßig gegen Festsetzen</span>
+                  </div>
+                  <button type="button" class="detail-pill ${anticlog ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="climate_trv_flag" data-ctrl-mode="anticlog" data-ctrl-on="${!anticlog}">${anticlog ? "An" : "Aus"}</button>
+                </div>
+                <div class="detail-switch-row">
+                  <div class="detail-switch-info">
+                    <span class="detail-switch-title">🎯 Auto-Kalibrierung</span>
+                    <span class="detail-switch-sub">Automatische Korrektur der Ventil-Endpunkte</span>
+                  </div>
+                  <button type="button" class="detail-pill ${autoCal ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="climate_trv_flag" data-ctrl-mode="auto_calibrate" data-ctrl-on="${!autoCal}">${autoCal ? "An" : "Aus"}</button>
+                </div>
+                <div class="detail-switch-row">
+                  <div class="detail-switch-info">
+                    <span class="detail-switch-title">📺 Display drehen (180°)</span>
+                    <span class="detail-switch-sub">Anzeige je nach Montage-Richtung kippen</span>
+                  </div>
+                  <button type="button" class="detail-pill ${displayFlip ? "active" : ""}" style="flex:0 0 auto" data-ctrl-action="climate_trv_ui" data-ctrl-mode="display_flip" data-ctrl-on="${!displayFlip}">${displayFlip ? "Gedreht" : "Normal"}</button>
+                </div>
+                <div style="margin-top:10px">
+                  <button type="button" class="detail-pill" style="width:100%" data-ctrl-action="climate_calibrate">🔧 Ventil jetzt kalibrieren (ca. 10 Sek.)</button>
+                </div>
+                ${diagHtml}
+              </div>
+            </details>
+          </div>
+        `);
+      }
 
       // 4.3 Vitocal 3 Soll-Stufen (Komfort / Normal / Reduziert) + Heizkurven-Feintuning
       const hasLevels =
@@ -6579,6 +6876,9 @@
         payload.energy_kwh = Number(btn.dataset.ctrlKwh);
         toastMsg = `Next Trip Ziel: ${payload.energy_kwh} kWh`;
       }
+      if (btn.dataset.ctrlEntity) {
+        payload.entity_id = btn.dataset.ctrlEntity;
+      }
       if (btn.dataset.ctrlValue !== undefined) {
         payload.value = Number(btn.dataset.ctrlValue);
       }
@@ -6591,6 +6891,42 @@
         }
         payload.trigger_time = val;
         toastMsg = `Next Trip Abfahrt: ${val.slice(0, 5)} Uhr`;
+      } else if (action === "climate_boost") {
+        const mins = Math.round((payload.timer_seconds || 1800) / 60);
+        toastMsg = `🚀 Boost gestartet (${mins} Min · Ventil 100 %)`;
+      } else if (action === "climate_boost_stop") {
+        toastMsg = "⏹ Boost gestoppt";
+      } else if (action === "climate_trv_flag") {
+        const fMap = {
+          silent_mode: "Leisemodus",
+          power_save: "Energiesparmodus",
+          anticlog: "Verkalkungsschutz",
+          auto_calibrate: "Auto-Kalibrierung",
+        };
+        toastMsg = `${fMap[payload.mode] || payload.mode}: ${payload.on ? "Aktiviert" : "Deaktiviert"}`;
+      } else if (action === "climate_trv_ui") {
+        if (payload.mode === "child_lock") {
+          toastMsg = payload.on ? "🔒 Tastensperre aktiviert" : "🔓 Tastensperre aufgehoben";
+        } else if (payload.mode === "display_flip") {
+          toastMsg = payload.on ? "📺 Display um 180° gedreht" : "📺 Display normal ausgerichtet";
+        }
+      } else if (action === "climate_linked_automation") {
+        toastMsg = payload.on ? "🤖 Automatik aktiviert" : "🤖 Automatik pausiert";
+      } else if (action === "climate_calibrate") {
+        const targetId = activeDetailDeviceId;
+        const dev = state.devices.find((d) => d.id === targetId);
+        openConfirmModal({
+          title: "Heizkörper-Ventil kalibrieren?",
+          subtitle: dev ? dev.name : "Shelly BLU TRV",
+          message:
+            "Der Motor fährt das Ventil einmal vollständig auf und zu (ca. 10 Sekunden). Währenddessen reagiert der Thermostat kurz nicht. Jetzt starten?",
+          okLabel: "Ja, kalibrieren",
+          onConfirm: () =>
+            sendDeviceControl(targetId, payload, {
+              toastMsg: "🔧 Ventil-Kalibrierung gestartet (ca. 10 Sek.)",
+            }),
+        });
+        return;
       } else if (action === "water_heater_boost") {
         toastMsg = "Warmwasser-Boost gestartet";
       } else if (action === "water_heater_boost_stop") {

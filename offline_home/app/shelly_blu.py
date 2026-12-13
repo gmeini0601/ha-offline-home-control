@@ -187,14 +187,15 @@ async def fetch_blu_gateway_snapshot(
         if info.get("app"):
             gw_meta["app"] = str(info["app"])
 
-    # Enrich TRVs with remote firmware version if missing
+    # Enrich TRVs with remote firmware version, live boost/errors status, and UI/flag config
     for trv in trvs:
+        tid = trv["trv_id"]
         if not trv.get("fw_ver"):
             rinfo = await _rpc_call(
                 session,
                 gw_ip,
                 "BluTrv.GetRemoteDeviceInfo",
-                {"id": trv["trv_id"]},
+                {"id": tid},
                 timeout=3.5,
             )
             if isinstance(rinfo, dict):
@@ -202,6 +203,26 @@ async def fetch_blu_gateway_snapshot(
                 ver = dev_info.get("fw_ver") or dev_info.get("ver")
                 if ver:
                     trv["fw_ver"] = str(ver)
+
+        rstatus = await _rpc_call(
+            session,
+            gw_ip,
+            "BluTrv.GetRemoteStatus",
+            {"id": tid},
+            timeout=3.5,
+        )
+        if isinstance(rstatus, dict):
+            _apply_remote_status(trv, rstatus)
+
+        rconfig = await _rpc_call(
+            session,
+            gw_ip,
+            "BluTrv.GetRemoteConfig",
+            {"id": tid},
+            timeout=3.5,
+        )
+        if isinstance(rconfig, dict):
+            _apply_remote_config(trv, rconfig)
 
     return {
         "gw_ip": gw_ip,
@@ -212,6 +233,102 @@ async def fetch_blu_gateway_snapshot(
         "uptime_s": gw_meta.get("uptime_s"),
         "trvs": trvs,
     }
+
+
+def _apply_remote_status(trv: dict[str, Any], payload: dict[str, Any]) -> None:
+    """Merge BluTrv.GetRemoteStatus (status.trv:0 / trv) fields into a TRV snapshot dict."""
+    root = payload.get("status") if isinstance(payload.get("status"), dict) else payload
+    trv_st = (
+        root.get("trv:0")
+        if isinstance(root.get("trv:0"), dict)
+        else root.get("trv")
+        if isinstance(root.get("trv"), dict)
+        else root
+    )
+    if not isinstance(trv_st, dict):
+        return
+    if isinstance(trv_st.get("pos"), (int, float)):
+        trv["valve_pct"] = int(round(float(trv_st["pos"])))
+    if isinstance(trv_st.get("current_C"), (int, float)):
+        trv["current_temp"] = round(float(trv_st["current_C"]), 1)
+    if isinstance(trv_st.get("target_C"), (int, float)):
+        trv["target_temp"] = round(float(trv_st["target_C"]), 1)
+    if isinstance(trv_st.get("errors"), list):
+        trv["errors"] = [str(e) for e in trv_st["errors"] if e]
+
+    boost = trv_st.get("boost")
+    if isinstance(boost, dict) and isinstance(boost.get("started_at"), (int, float)) and isinstance(boost.get("duration"), (int, float)):
+        started_at = int(boost["started_at"])
+        duration = int(boost["duration"])
+        trv["boost_active"] = duration > 0
+        trv["boost_started_at"] = started_at
+        trv["boost_duration_s"] = duration
+        trv["boost_ends_at"] = started_at + duration
+    else:
+        trv["boost_active"] = False
+        trv["boost_started_at"] = None
+        trv["boost_duration_s"] = None
+        trv["boost_ends_at"] = None
+
+    override = trv_st.get("override")
+    if isinstance(override, dict) and isinstance(override.get("duration"), (int, float)) and override["duration"] > 0:
+        trv["override_active"] = True
+    else:
+        trv["override_active"] = False
+
+
+def _apply_remote_config(trv: dict[str, Any], payload: dict[str, Any]) -> None:
+    """Merge BluTrv.GetRemoteConfig (config.sys / config.trv:0) fields into a TRV snapshot dict."""
+    root = payload.get("config") if isinstance(payload.get("config"), dict) else payload
+    if not isinstance(root, dict):
+        return
+    sys_cfg = (
+        root.get("sys")
+        if isinstance(root.get("sys"), dict)
+        else root.get("sys:0")
+        if isinstance(root.get("sys:0"), dict)
+        else {}
+    )
+    ui_cfg = sys_cfg.get("ui") if isinstance(sys_cfg.get("ui"), dict) else {}
+    if "lock" in ui_cfg:
+        trv["child_lock"] = bool(ui_cfg["lock"])
+    if "flip" in ui_cfg:
+        trv["display_flip"] = bool(ui_cfg["flip"])
+    if isinstance(ui_cfg.get("brightness"), (int, float)):
+        trv["display_brightness"] = int(ui_cfg["brightness"])
+
+    trv_cfg = (
+        root.get("trv:0")
+        if isinstance(root.get("trv:0"), dict)
+        else root.get("trv")
+        if isinstance(root.get("trv"), dict)
+        else {}
+    )
+    if isinstance(trv_cfg, dict):
+        raw_flags = trv_cfg.get("flags")
+        flags_map: dict[str, bool] = {}
+        known_flags = ("power_save", "silent_mode", "anticlog", "auto_calibrate", "accel", "floor_heating")
+        if isinstance(raw_flags, list):
+            active_set = {str(f) for f in raw_flags}
+            for fk in known_flags:
+                flags_map[fk] = fk in active_set
+        elif isinstance(raw_flags, dict):
+            for fk in known_flags:
+                if fk in raw_flags:
+                    flags_map[fk] = bool(raw_flags[fk])
+        if flags_map:
+            trv["trv_flags"] = flags_map
+        if isinstance(trv_cfg.get("default_boost_duration"), (int, float)):
+            trv["default_boost_duration_s"] = int(trv_cfg["default_boost_duration"])
+        if isinstance(trv_cfg.get("min_target_C"), (int, float)):
+            trv["min_temp"] = float(trv_cfg["min_target_C"])
+        if isinstance(trv_cfg.get("max_target_C"), (int, float)):
+            trv["max_temp"] = float(trv_cfg["max_target_C"])
+
+
+ALLOWED_TRV_FLAGS = frozenset(
+    {"power_save", "silent_mode", "anticlog", "auto_calibrate", "accel", "floor_heating"}
+)
 
 
 async def set_blu_trv_target_local(
@@ -241,6 +358,113 @@ async def set_blu_trv_target_local(
         logger.warning("BluTrv.Call TRV.SetTarget Fehler: %s", res)
         return False
     return True
+
+
+async def set_blu_trv_boost_local(
+    session: aiohttp.ClientSession,
+    gw_ip: str,
+    trv_id: int,
+    duration_s: int = 1800,
+    *,
+    timeout: float = 10.0,
+) -> bool:
+    """Start Shelly BLU TRV boost mode (100% valve opening for duration_s seconds) via local RPC."""
+    dur = max(60, min(86400, int(duration_s)))
+    res = await _rpc_call(
+        session,
+        gw_ip,
+        "BluTrv.Call",
+        {
+            "id": int(trv_id),
+            "method": "TRV.SetBoost",
+            "params": {"id": 0, "duration": dur},
+        },
+        timeout=timeout,
+    )
+    return res is not None and res.get("code") in (0, None)
+
+
+async def clear_blu_trv_boost_local(
+    session: aiohttp.ClientSession,
+    gw_ip: str,
+    trv_id: int,
+    *,
+    timeout: float = 10.0,
+) -> bool:
+    """Stop active Shelly BLU TRV boost mode via local RPC."""
+    res = await _rpc_call(
+        session,
+        gw_ip,
+        "BluTrv.Call",
+        {
+            "id": int(trv_id),
+            "method": "TRV.ClearBoost",
+            "params": {"id": 0},
+        },
+        timeout=timeout,
+    )
+    return res is not None and res.get("code") in (0, None)
+
+
+async def set_blu_trv_flag_local(
+    session: aiohttp.ClientSession,
+    gw_ip: str,
+    trv_id: int,
+    flag: str,
+    enabled: bool,
+    *,
+    timeout: float = 10.0,
+) -> bool:
+    """Enable or disable a Shelly BLU TRV operating flag (power_save, silent_mode, anticlog, etc.) locally."""
+    if flag not in ALLOWED_TRV_FLAGS:
+        raise ValueError(f"Unbekanntes TRV-Flag: '{flag}'")
+    method = "TRV.SetFlag" if enabled else "TRV.ClearFlag"
+    res = await _rpc_call(
+        session,
+        gw_ip,
+        "BluTrv.Call",
+        {
+            "id": int(trv_id),
+            "method": method,
+            "params": {"id": 0, "flag": flag},
+        },
+        timeout=timeout,
+    )
+    return res is not None and res.get("code") in (0, None)
+
+
+async def set_blu_trv_ui_local(
+    session: aiohttp.ClientSession,
+    gw_ip: str,
+    trv_id: int,
+    *,
+    child_lock: bool | None = None,
+    display_flip: bool | None = None,
+    brightness: int | None = None,
+    timeout: float = 10.0,
+) -> bool:
+    """Update Shelly BLU TRV UI settings (child lock, display flip, brightness 1-7) via Sys.SetConfig."""
+    ui_cfg: dict[str, Any] = {}
+    if child_lock is not None:
+        ui_cfg["lock"] = bool(child_lock)
+    if display_flip is not None:
+        ui_cfg["flip"] = bool(display_flip)
+    if brightness is not None:
+        ui_cfg["brightness"] = max(1, min(7, int(brightness)))
+    if not ui_cfg:
+        return False
+    res = await _rpc_call(
+        session,
+        gw_ip,
+        "BluTrv.Call",
+        {
+            "id": int(trv_id),
+            "method": "Sys.SetConfig",
+            "params": {"id": 0, "config": {"ui": ui_cfg}},
+        },
+        timeout=timeout,
+    )
+    return res is not None and res.get("code") in (0, None)
 
 
 async def calibrate_blu_trv_local(
