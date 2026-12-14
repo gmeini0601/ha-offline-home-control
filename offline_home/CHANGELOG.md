@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.17.0
+
+- **🎨 Neue Shelly-Farbrad- & RGBW-Lichtsteuerung (`app.js`, `styles.css`, `controllers.py`):**
+  - **Dual-Mode RGB-Birnen (*Licht 2 Partykeller*, *3× RGB Marcus*, *Govee*):**
+    - Neue Tab-Umschaltung **`FARBE` | `WEISS`** (schaltet bei eingeschalteter Lampe sofort den Hardware-Modus um; bei ausgeschalteter Lampe bleibt sie aus bis zur Farb-/Weißwahl).
+    - **Interaktives HSV-Farbrad** (exakte Shelly-Farborientierung) & **Weißtemperatur-Rad** (*Warm ↔ Neutral ↔ Kalt*) per Finger oder Maus direkt ziehbar – **live mitwandernd (~180 ms)** ohne Scroll-Konflikte oder Flackern!
+    - Runder **Power-Button (`⏻`)** mit Leuchtring, Farbvorschau-Quadrat, Live-Wattzahl, die **4 klassischen Shelly-Buttons** (*Rot · Grün · Blau · Gelb*) bzw. *Warm · Weiß · Kalt*, getrennte Farb-/Weiß-Helligkeit und ausklappbare **Effekte**.
+  - **RGBW2 (*Bar LED RGBW*):**
+    - Direktes Farbrad ohne Modus-Tab, **Farb-Helligkeit (`0–100 %`, inkl. `0 %`!)**, separater **Weiß-Kanal (`0–100 %`)** sowie 2 atomare 1-Klick-Buttons **„☀️ Nur Weiß“** (`RGB 0 %, Weiß 100 %`) und **„🎨 Nur Farbe“** (`Weiß 0 %`).
+  - **🔗 1-Klick-Raum-Sync:** Bei 2+ RGB-Lampen im selben Raum (z. B. *3× RGB im Raum Marcus*) überträgt **„Auf alle X RGB im Raum anwenden“** Modus, Farbe/Weißtemperatur und Helligkeit auf einen Tipp auf alle Lampen im Raum.
+
 ## 1.16.0
 
 - **⚙️ Aufgeräumtes Hamburger-Menü mit Untermenü „App-Einstellungen“ (`index.html`, `styles.css`, `app.js`):**

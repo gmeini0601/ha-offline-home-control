@@ -5834,5 +5834,147 @@ def test_pv_reserve_push_notification_and_toggle(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
+def test_shelly_gen1_dual_mode_and_rgbw_presets(tmp_path: Path) -> None:
+    """Verify separate gain/white_brightness extraction, set_mode, RGBW2 gain=0, and atomic white+gain presets."""
+    from aiohttp import web
+    from app.controllers import (
+        ClientWSManager,
+        DeviceControllerManager,
+        extract_shelly_gen1_rich,
+    )
+    from app.storage import DeviceControlRequest
+
+    # 1. Dual-mode Shelly Color Bulb (SHCB-1) extraction
+    caps_bulb, ex_bulb = extract_shelly_gen1_rich(
+        {
+            "mode": "color",
+            "lights": [
+                {
+                    "ison": True,
+                    "mode": "color",
+                    "red": 255,
+                    "green": 0,
+                    "blue": 0,
+                    "gain": 35,
+                    "brightness": 80,
+                    "temp": 3400,
+                    "effect": 0,
+                }
+            ],
+        },
+        model="SHCB-1",
+    )
+    assert "rgb" in caps_bulb and "color_temp" in caps_bulb
+    assert ex_bulb["gain"] == 35
+    assert ex_bulb["white_brightness"] == 80
+    assert ex_bulb["brightness"] == 35
+
+    # 2. Shelly RGBW2 extraction
+    caps_rgbw, ex_rgbw = extract_shelly_gen1_rich(
+        {
+            "mode": "color",
+            "lights": [
+                {
+                    "ison": True,
+                    "mode": "color",
+                    "red": 255,
+                    "green": 0,
+                    "blue": 0,
+                    "gain": 7,
+                    "white": 128,
+                    "effect": 0,
+                }
+            ],
+        },
+        model="SHRGBW2",
+    )
+    assert "rgb" in caps_rgbw and "white_channel" in caps_rgbw and "color_temp" not in caps_rgbw
+    assert ex_rgbw["gain"] == 7
+    assert ex_rgbw["white"] == 128
+
+    # 3. Live mock HTTP server verifying exact Gen1 query parameters
+    async def _run() -> None:
+        recorded_queries: list[tuple[str, dict[str, str]]] = []
+
+        async def _handle(request: web.Request) -> web.Response:
+            recorded_queries.append((request.path, dict(request.query)))
+            return web.json_response({"ison": True})
+
+        app = web.Application()
+        app.router.add_get("/light/0", _handle)
+        app.router.add_get("/color/0", _handle)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+
+        try:
+            store = DeviceStore(tmp_path / "devices.json")
+            bulb = Device(
+                id="bulb-1",
+                ip=f"127.0.0.1:{port}",
+                mac="aa:bb:cc:00:00:01",
+                type="shelly_gen1",
+                name="Licht 2",
+                room="Partykeller",
+                model="SHCB-1",
+                is_on=True,
+                capabilities=["brightness", "rgb", "color_temp", "effects"],
+                extra={"mode": "color", "gain": 35, "white_brightness": 85},
+            )
+            rgbw = Device(
+                id="rgbw-1",
+                ip=f"127.0.0.1:{port}",
+                mac="aa:bb:cc:00:00:02",
+                type="shelly_gen1",
+                name="Bar LED RGBW",
+                room="Partykeller",
+                model="SHRGBW2",
+                is_on=True,
+                capabilities=["brightness", "rgb", "white_channel", "effects"],
+                extra={"mode": "color", "gain": 25, "white": 0},
+            )
+            from app.ha_client import HomeAssistantClient
+
+            await store.merge_scan_results([bulb, rgbw])
+            ctrl = DeviceControllerManager(
+                store,
+                ClientWSManager(),
+                ha_client=HomeAssistantClient(api_base="http://127.0.0.1:1/api", token=None),
+            )
+
+            # Switch Color Bulb to WHITE mode -> mode=white & restores white_brightness
+            upd_bulb = await ctrl.control_device(
+                bulb, DeviceControlRequest(action="set_mode", mode="white", on=True)
+            )
+            assert recorded_queries[-1][1]["mode"] == "white"
+            assert recorded_queries[-1][1]["turn"] == "on"
+            assert upd_bulb.extra["mode"] == "white"
+            assert upd_bulb.extra["brightness"] == 85
+
+            # RGBW2: allow gain=0% via set_brightness
+            upd_rgbw0 = await ctrl.control_device(
+                rgbw, DeviceControlRequest(action="set_brightness", brightness=0)
+            )
+            assert recorded_queries[-1][1]["gain"] == "0"
+            assert upd_rgbw0.extra["gain"] == 0
+            assert upd_rgbw0.extra["brightness"] == 0
+
+            # RGBW2 atomic "Nur Weiß" preset -> white=255 & gain=0 in one request
+            upd_only_w = await ctrl.control_device(
+                rgbw, DeviceControlRequest(action="set_white", white=255, brightness=0)
+            )
+            assert recorded_queries[-1][1]["white"] == "255"
+            assert recorded_queries[-1][1]["gain"] == "0"
+            assert upd_only_w.extra["white"] == 255
+            assert upd_only_w.extra["gain"] == 0
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(_run())
+
+
+
 
 

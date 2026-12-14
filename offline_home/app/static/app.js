@@ -2037,6 +2037,7 @@
       activeDetailDeviceId === updatedDevice.id &&
       elDetailBackdrop &&
       !elDetailBackdrop.classList.contains("hidden") &&
+      !lightWheelDragging &&
       !(
         document.activeElement &&
         (document.activeElement.type === "range" || document.activeElement.type === "time")
@@ -4473,19 +4474,17 @@
   // Universal Rich Device Detail Control Sheet (Phases 1, 2 & 3)
   // =========================================================================
 
-  const LIGHT_COLOR_PRESETS = [
-    { label: "Warmweiß", type: "ct", ct: 2700, css: "#ffcb8a" },
-    { label: "Neutral", type: "ct", ct: 4000, css: "#fff4e0" },
-    { label: "Tageslicht", type: "ct", ct: 6000, css: "#dcecff" },
-    { label: "Rot", type: "rgb", rgb: [255, 30, 30], css: "#ff2a2a" },
-    { label: "Orange", type: "rgb", rgb: [255, 115, 0], css: "#ff7300" },
-    { label: "Gelb", type: "rgb", rgb: [255, 215, 0], css: "#ffd700" },
-    { label: "Grün", type: "rgb", rgb: [20, 225, 65], css: "#14e141" },
-    { label: "Türkis", type: "rgb", rgb: [0, 220, 220], css: "#00dcdc" },
-    { label: "Blau", type: "rgb", rgb: [25, 100, 255], css: "#1964ff" },
-    { label: "Lila", type: "rgb", rgb: [165, 45, 255], css: "#a52dff" },
-    { label: "Pink", type: "rgb", rgb: [255, 45, 150], css: "#ff2d96" },
-    { label: "Weiß", type: "rgb", rgb: [255, 255, 255], css: "#ffffff" },
+  const SHELLY_COLOR_PRESETS = [
+    { label: "Rot", rgb: [255, 0, 0], css: "#d94040", darkText: false },
+    { label: "Grün", rgb: [0, 255, 0], css: "#7ec252", darkText: false },
+    { label: "Blau", rgb: [0, 0, 255], css: "#2f86d6", darkText: false },
+    { label: "Gelb", rgb: [255, 255, 0], css: "#f2e548", darkText: true },
+  ];
+
+  const SHELLY_WHITE_PRESETS = [
+    { label: "Warm", ct: 3000, css: "#f5a65b", darkText: true },
+    { label: "Weiß", ct: 4500, css: "#ffffff", darkText: true },
+    { label: "Kalt", ct: 6500, css: "#c4d7ff", darkText: true },
   ];
 
   const SHELLY_EFFECT_LABELS = [
@@ -4497,7 +4496,7 @@
   ];
 
   function rgbToHex(rgb) {
-    if (!Array.isArray(rgb) || rgb.length !== 3) return "#ffd572";
+    if (!Array.isArray(rgb) || rgb.length !== 3) return "#ff0000";
     return (
       "#" +
       rgb
@@ -4516,6 +4515,151 @@
     ];
   }
 
+  function hsvToRgb(h, s, v) {
+    const hh = ((h % 360) + 360) % 360;
+    const c = v * s;
+    const x = c * (1 - Math.abs(((hh / 60) % 2) - 1));
+    const m = v - c;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    if (hh < 60) {
+      r = c;
+      g = x;
+    } else if (hh < 120) {
+      r = x;
+      g = c;
+    } else if (hh < 180) {
+      g = c;
+      b = x;
+    } else if (hh < 240) {
+      g = x;
+      b = c;
+    } else if (hh < 300) {
+      r = x;
+      b = c;
+    } else {
+      r = c;
+      b = x;
+    }
+    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+  }
+
+  function rgbToHsv(r, g, b) {
+    const rn = Math.max(0, Math.min(255, Number(r) || 0)) / 255;
+    const gn = Math.max(0, Math.min(255, Number(g) || 0)) / 255;
+    const bn = Math.max(0, Math.min(255, Number(b) || 0)) / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const d = max - min;
+    let h = 0;
+    if (d > 1e-6) {
+      if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+      else if (max === gn) h = ((bn - rn) / d + 2) * 60;
+      else h = ((rn - gn) / d + 4) * 60;
+    }
+    const s = max > 1e-6 ? d / max : 0;
+    return { h, s, v: max };
+  }
+
+  function kelvinToCss(k, minK = 3000, maxK = 6500) {
+    const t = Math.max(0, Math.min(1, (k - minK) / Math.max(1, maxK - minK)));
+    let r;
+    let g;
+    let b;
+    if (t <= 0.5) {
+      const u = t / 0.5;
+      r = 255;
+      g = Math.round(166 + (255 - 166) * u);
+      b = Math.round(88 + (255 - 88) * u);
+    } else {
+      const u = (t - 0.5) / 0.5;
+      r = Math.round(255 - (255 - 196) * u);
+      g = Math.round(255 - (255 - 218) * u);
+      b = 255;
+    }
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+
+  let lightColorWheelCache = null; // { sizePx, imageData }
+
+  function drawLightWheelCanvas(canvas, mode) {
+    if (!canvas) return;
+    const cssSize = canvas.clientWidth || 210;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const px = Math.max(120, Math.round(cssSize * dpr));
+    if (canvas.width !== px || canvas.height !== px) {
+      canvas.width = px;
+      canvas.height = px;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, px, px);
+
+    const cx = px / 2;
+    const cy = px / 2;
+    const radius = px / 2 - 2;
+
+    if (mode === "white") {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.closePath();
+      ctx.clip();
+      const grad = ctx.createLinearGradient(cx - radius, cy, cx + radius, cy);
+      grad.addColorStop(0.0, "#ffa24c");
+      grad.addColorStop(0.36, "#ffe1be");
+      grad.addColorStop(0.5, "#ffffff");
+      grad.addColorStop(0.7, "#e8f1ff");
+      grad.addColorStop(1.0, "#bdd6ff");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, px, px);
+      ctx.restore();
+      return;
+    }
+
+    if (lightColorWheelCache && lightColorWheelCache.sizePx === px) {
+      ctx.putImageData(lightColorWheelCache.imageData, 0, 0);
+      return;
+    }
+
+    const img = ctx.createImageData(px, px);
+    const data = img.data;
+    for (let y = 0; y < px; y += 1) {
+      const dy = y - cy;
+      for (let x = 0; x < px; x += 1) {
+        const dx = x - cx;
+        const dist = Math.hypot(dx, dy);
+        if (dist > radius + 1) continue;
+        const idx = (y * px + x) * 4;
+        // Exact Shelly Color Wheel orientation: Red at 3 o'clock (0°), Yellow 5 o'clock, Green 7 o'clock, Cyan 9 o'clock, Blue 11 o'clock
+        const hue = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
+        const sat = Math.min(1, dist / radius);
+        const [r, g, b] = hsvToRgb(hue, sat, 1);
+        const alpha = dist > radius ? Math.max(0, Math.round((1 - (dist - radius)) * 255)) : 255;
+        data[idx] = r;
+        data[idx + 1] = g;
+        data[idx + 2] = b;
+        data[idx + 3] = alpha;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    lightColorWheelCache = { sizePx: px, imageData: img };
+  }
+
+  function getRoomRgbPeers(device) {
+    const roomKey = String(device && device.room ? device.room : "").trim().toLowerCase();
+    if (!roomKey) return [];
+    return state.devices.filter(
+      (d) =>
+        d.id !== device.id &&
+        d.visible !== false &&
+        String(d.room || "").trim().toLowerCase() === roomKey &&
+        d.safety_mode !== "readonly" &&
+        (hasCapability(d, "rgb") || d.type === "govee_lan")
+    );
+  }
+
   function formatMinutesDe(totalMin) {
     if (typeof totalMin !== "number" || Number.isNaN(totalMin) || totalMin <= 0) return "—";
     const h = Math.floor(totalMin / 60);
@@ -4523,7 +4667,7 @@
     return h > 0 ? `${h} Std ${m} Min` : `${m} Min`;
   }
 
-  async function sendDeviceControl(deviceId, payload, { toastMsg = "" } = {}) {
+  async function sendDeviceControl(deviceId, payload, { toastMsg = "", silent = false } = {}) {
     try {
       const resp = await fetch(`./api/devices/${encodeURIComponent(deviceId)}/control`, {
         method: "POST",
@@ -4537,18 +4681,22 @@
       if (data.device) {
         upsertDevice(data.device);
         renderDevices();
-        if (activeDetailDeviceId === data.device.id) {
+        if (activeDetailDeviceId === data.device.id && !lightWheelDragging) {
           renderDetailModal(data.device);
         }
       }
-      if (toastMsg) showToast(toastMsg, "success");
-      hapticTap();
+      if (toastMsg && !silent) showToast(toastMsg, "success");
+      if (!silent) hapticTap();
+      return true;
     } catch (err) {
       const msg = String(err.message || "Unbekannter Fehler");
-      showToast(
-        msg.startsWith("Steuerung fehlgeschlagen") ? msg : `Steuerung fehlgeschlagen: ${msg}`,
-        "error"
-      );
+      if (!silent) {
+        showToast(
+          msg.startsWith("Steuerung fehlgeschlagen") ? msg : `Steuerung fehlgeschlagen: ${msg}`,
+          "error"
+        );
+      }
+      return false;
     }
   }
 
@@ -4559,6 +4707,12 @@
   let vitocalHistoryOpen = false;
   let vitocalHistoryTab = "winter";
   let froniusHelpOpen = false;
+  let lightActiveTab = "color";
+  let lightEffectsOpen = false;
+  let lightWheelDragging = false;
+  let lightWheelThrottleTimer = null;
+  let lightWheelLastSentAt = 0;
+  let lightWheelPendingPayload = null;
 
   function openDetailModal(device) {
     if (!elDetailBackdrop || !device) return;
@@ -4570,6 +4724,21 @@
     vitocalHistoryOpen = false;
     vitocalHistoryTab = "winter";
     froniusHelpOpen = false;
+    const ex = device.extra || {};
+    const isRgbwDev = hasCapability(device, "white_channel");
+    const isDualModeDev =
+      !isRgbwDev &&
+      (hasCapability(device, "rgb") || device.type === "govee_lan") &&
+      (hasCapability(device, "color_temp") || device.type === "govee_lan");
+    lightActiveTab =
+      isDualModeDev && String(ex.mode || "").toLowerCase() === "white" ? "white" : "color";
+    lightEffectsOpen = typeof ex.effect === "number" && ex.effect > 0;
+    lightWheelDragging = false;
+    if (lightWheelThrottleTimer) {
+      clearTimeout(lightWheelThrottleTimer);
+      lightWheelThrottleTimer = null;
+    }
+    lightWheelPendingPayload = null;
     renderDetailModal(device, { resetScroll: true });
     elDetailBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
@@ -4582,8 +4751,145 @@
     froniusSocDraft = null;
     vitocalHistoryOpen = false;
     froniusHelpOpen = false;
+    lightWheelDragging = false;
+    if (lightWheelThrottleTimer) {
+      clearTimeout(lightWheelThrottleTimer);
+      lightWheelThrottleTimer = null;
+    }
+    lightWheelPendingPayload = null;
     elDetailBackdrop.classList.add("hidden");
     document.body.style.overflow = "";
+  }
+
+  function flushLightWheelControl(deviceId, payload, { immediate = false } = {}) {
+    if (!deviceId || !payload) return;
+    const now = Date.now();
+    if (immediate) {
+      if (lightWheelThrottleTimer) {
+        clearTimeout(lightWheelThrottleTimer);
+        lightWheelThrottleTimer = null;
+      }
+      lightWheelPendingPayload = null;
+      lightWheelLastSentAt = now;
+      sendDeviceControl(deviceId, payload, { silent: true });
+      return;
+    }
+    lightWheelPendingPayload = payload;
+    const wait = 180 - (now - lightWheelLastSentAt);
+    if (wait <= 0) {
+      if (lightWheelThrottleTimer) {
+        clearTimeout(lightWheelThrottleTimer);
+        lightWheelThrottleTimer = null;
+      }
+      const p = lightWheelPendingPayload;
+      lightWheelPendingPayload = null;
+      lightWheelLastSentAt = now;
+      sendDeviceControl(deviceId, p, { silent: true });
+    } else if (!lightWheelThrottleTimer) {
+      lightWheelThrottleTimer = setTimeout(() => {
+        lightWheelThrottleTimer = null;
+        if (!lightWheelPendingPayload) return;
+        const p = lightWheelPendingPayload;
+        lightWheelPendingPayload = null;
+        lightWheelLastSentAt = Date.now();
+        sendDeviceControl(deviceId, p, { silent: true });
+      }, wait);
+    }
+  }
+
+  function mountLightWheelIfPresent(device) {
+    const wrap = elDetailBody ? elDetailBody.querySelector(".light-wheel-wrap") : null;
+    if (!wrap || !device) return;
+    const canvas = wrap.querySelector(".light-wheel-canvas");
+    const cursor = wrap.querySelector(".light-wheel-cursor");
+    const preview = elDetailBody.querySelector(".light-color-preview");
+    const kelvinLbl = document.getElementById("detail-kelvin-live");
+    if (!canvas || !cursor) return;
+
+    const mode = wrap.dataset.wheelMode || "color";
+    const minK = Number(wrap.dataset.minK || 3000);
+    const maxK = Number(wrap.dataset.maxK || 6500);
+    const readonly = wrap.dataset.readonly === "true";
+
+    drawLightWheelCanvas(canvas, mode);
+
+    const applyPoint = (clientX, clientY, { send = false, immediate = false } = {}) => {
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const r = rect.width / 2;
+      let dx = clientX - (rect.left + r);
+      let dy = clientY - (rect.top + r);
+      const dist = Math.hypot(dx, dy);
+      const maxR = r - 3;
+      if (dist > maxR && dist > 0) {
+        dx = (dx / dist) * maxR;
+        dy = (dy / dist) * maxR;
+      }
+      const xPct = ((r + dx) / rect.width) * 100;
+      const yPct = ((r + dy) / rect.height) * 100;
+      cursor.style.left = `${xPct.toFixed(2)}%`;
+      cursor.style.top = `${yPct.toFixed(2)}%`;
+
+      if (mode === "white") {
+        const t = Math.max(0, Math.min(1, (dx + maxR) / (2 * maxR)));
+        const rawK = minK + t * (maxK - minK);
+        const kelvin = Math.max(minK, Math.min(maxK, Math.round(rawK / 100) * 100));
+        const cssCol = kelvinToCss(kelvin, minK, maxK);
+        if (preview) preview.style.background = cssCol;
+        if (kelvinLbl) kelvinLbl.textContent = `${kelvin} K`;
+        if (send && !readonly) {
+          flushLightWheelControl(
+            device.id,
+            { action: "set_color_temp", color_temp: kelvin },
+            { immediate }
+          );
+        }
+      } else {
+        const hue = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
+        const sat = Math.min(1, Math.hypot(dx, dy) / maxR);
+        const rgb = hsvToRgb(hue, sat, 1);
+        const hex = rgbToHex(rgb);
+        if (preview) preview.style.background = hex;
+        if (send && !readonly) {
+          flushLightWheelControl(
+            device.id,
+            { action: "set_rgb", rgb },
+            { immediate }
+          );
+        }
+      }
+    };
+
+    if (readonly) return;
+
+    canvas.addEventListener("pointerdown", (ev) => {
+      ev.preventDefault();
+      lightWheelDragging = true;
+      try {
+        canvas.setPointerCapture(ev.pointerId);
+      } catch (_) {}
+      applyPoint(ev.clientX, ev.clientY, { send: true, immediate: false });
+      hapticTap();
+    });
+
+    canvas.addEventListener("pointermove", (ev) => {
+      if (!lightWheelDragging) return;
+      ev.preventDefault();
+      applyPoint(ev.clientX, ev.clientY, { send: true, immediate: false });
+    });
+
+    const finishDrag = (ev) => {
+      if (!lightWheelDragging) return;
+      ev.preventDefault();
+      lightWheelDragging = false;
+      try {
+        canvas.releasePointerCapture(ev.pointerId);
+      } catch (_) {}
+      applyPoint(ev.clientX, ev.clientY, { send: true, immediate: true });
+    };
+
+    canvas.addEventListener("pointerup", finishDrag);
+    canvas.addEventListener("pointercancel", finishDrag);
   }
 
   function renderDetailModal(device, { resetScroll = false } = {}) {
@@ -4601,107 +4907,211 @@
 
     const sections = [];
 
-    // 1) Switch / Light Power + Light Controls (Govee, Shelly RGBW2, Shelly Bulb, Gen2)
+    // 1) Switch / Light Power + Light Controls (Shelly Color Bulb, Shelly RGBW2, Govee LAN, Dimmers, Relays)
     if (isSwitchable(device)) {
       const isOn = device.is_on === true;
-      sections.push(`
-        <button type="button" class="detail-power-btn ${isOn ? "is-on" : ""}" data-ctrl-action="turn" data-ctrl-on="${!isOn}" ${readonly ? "disabled" : ""}>
-          <span>${isOn ? "● Eingeschaltet — Tippen zum Ausschalten" : "○ Ausgeschaltet — Tippen zum Einschalten"}</span>
-        </button>
-      `);
+      const isRgbLight = hasCapability(device, "rgb") || device.type === "govee_lan";
+      const isRgbwLight = hasCapability(device, "white_channel");
+      const supportsCt = hasCapability(device, "color_temp") || device.type === "govee_lan";
+      const isDualModeLight = isRgbLight && supportsCt && !isRgbwLight;
 
-      // Brightness Slider
-      if (hasCapability(device, "brightness") || device.type === "govee_lan") {
-        const bright = typeof extra.brightness === "number" ? extra.brightness : 100;
-        sections.push(`
-          <div class="detail-section">
-            <div class="detail-section-head">
-              <span class="detail-section-title">Helligkeit</span>
-              <span class="detail-section-val" id="detail-brightness-val">${bright} %</span>
-            </div>
-            <input type="range" class="detail-range" min="1" max="100" step="1" value="${bright}" data-ctrl-range="brightness" ${readonly ? "disabled" : ""}>
-          </div>
-        `);
-      }
-
-      // Color Swatches & Picker
-      if (hasCapability(device, "rgb") || device.type === "govee_lan") {
-        const curHex = rgbToHex(extra.rgb);
-        const supportsCt = hasCapability(device, "color_temp") || device.type === "govee_lan";
-        const swatches = LIGHT_COLOR_PRESETS.filter((p) => p.type === "rgb" || supportsCt)
-          .map((p) => {
-            const attr =
-              p.type === "ct"
-                ? `data-ctrl-action="set_color_temp" data-ctrl-ct="${p.ct}"`
-                : `data-ctrl-action="set_rgb" data-ctrl-rgb="${p.rgb.join(",")}"`;
-            return `<button type="button" class="color-swatch" style="background:${p.css}" title="${escapeHtml(p.label)}" aria-label="${escapeHtml(p.label)}" ${attr} ${readonly ? "disabled" : ""}></button>`;
-          })
-          .join("");
-        sections.push(`
-          <div class="detail-section">
-            <div class="detail-section-head">
-              <span class="detail-section-title">Farbe &amp; Lichtstimmung</span>
-            </div>
-            <div class="color-swatch-grid">${swatches}</div>
-            <label class="color-picker-row">
-              <span>Freie Farbe wählen</span>
-              <input type="color" class="color-picker-input" value="${curHex}" data-ctrl-color-picker="1" ${readonly ? "disabled" : ""}>
-            </label>
-          </div>
-        `);
-      }
-
-      // Color Temperature Slider (Kelvin)
-      if (hasCapability(device, "color_temp") || device.type === "govee_lan") {
+      if (isRgbLight) {
+        const activeMode = isDualModeLight ? lightActiveTab : "color";
         const minK = device.type === "govee_lan" ? 2000 : 3000;
-        const maxK = device.type === "govee_lan" ? 6500 : 6500;
-        const curK = typeof extra.color_temp === "number" ? extra.color_temp : 3200;
-        sections.push(`
-          <div class="detail-section">
-            <div class="detail-section-head">
-              <span class="detail-section-title">Farbtemperatur</span>
-              <span class="detail-section-val" id="detail-kelvin-val">${curK} K</span>
-            </div>
-            <input type="range" class="detail-range range-kelvin" min="${minK}" max="${maxK}" step="100" value="${Math.max(minK, Math.min(maxK, curK))}" data-ctrl-range="color_temp" ${readonly ? "disabled" : ""}>
-          </div>
-        `);
-      }
+        const maxK = 6500;
+        const curRgb = Array.isArray(extra.rgb) && extra.rgb.length === 3 ? extra.rgb : [255, 0, 0];
+        const curK = Math.max(
+          minK,
+          Math.min(maxK, typeof extra.color_temp === "number" ? extra.color_temp : 3200)
+        );
+        const colorBright =
+          typeof extra.gain === "number"
+            ? extra.gain
+            : typeof extra.brightness === "number"
+              ? extra.brightness
+              : 100;
+        const whiteBright =
+          typeof extra.white_brightness === "number"
+            ? extra.white_brightness
+            : typeof extra.brightness === "number"
+              ? extra.brightness
+              : 100;
+        const curSliderBright = activeMode === "white" ? whiteBright : colorBright;
+        const whiteChVal = typeof extra.white === "number" ? extra.white : 0;
+        const whiteChPct = Math.round((whiteChVal / 255) * 100);
+        const powerStr =
+          typeof device.power_w === "number" && !Number.isNaN(device.power_w)
+            ? `⚡ ${device.power_w >= 10 ? Math.round(device.power_w) : device.power_w.toLocaleString("de-DE", { maximumFractionDigits: 1 })} W`
+            : "";
 
-      // White Channel Slider (Shelly RGBW2)
-      if (hasCapability(device, "white_channel")) {
-        const whiteVal = typeof extra.white === "number" ? extra.white : 0;
-        const whitePct = Math.round((whiteVal / 255) * 100);
-        sections.push(`
-          <div class="detail-section">
-            <div class="detail-section-head">
-              <span class="detail-section-title">Weiß-Kanal (RGBW)</span>
-              <span class="detail-section-val" id="detail-white-val">${whitePct} %</span>
-            </div>
-            <input type="range" class="detail-range" min="0" max="255" step="5" value="${whiteVal}" data-ctrl-range="white" ${readonly ? "disabled" : ""}>
-          </div>
-        `);
-      }
+        // Compute initial cursor position & preview swatch
+        let cursorLeft = 50;
+        let cursorTop = 50;
+        let previewCss = rgbToHex(curRgb);
+        if (activeMode === "white") {
+          const t = (curK - minK) / Math.max(1, maxK - minK);
+          cursorLeft = 7 + t * 86;
+          cursorTop = 50;
+          previewCss = kelvinToCss(curK, minK, maxK);
+        } else {
+          const hsv = rgbToHsv(curRgb[0], curRgb[1], curRgb[2]);
+          const rad = (hsv.h * Math.PI) / 180;
+          const distPct = hsv.s * 47.5;
+          cursorLeft = 50 + Math.cos(rad) * distPct;
+          cursorTop = 50 + Math.sin(rad) * distPct;
+        }
 
-      // Effects (SHRGBW2 and SHCB-1 Color Bulb only support 0..3; only legacy SHBLB-1 supports 0..6)
-      if (hasCapability(device, "effects")) {
-        const curEff = typeof extra.effect === "number" ? extra.effect : 0;
-        const supportsExtendedEffects = String(device.model || "").toLowerCase().includes("shblb");
-        const availableEffects = supportsExtendedEffects
-          ? SHELLY_EFFECT_LABELS
-          : SHELLY_EFFECT_LABELS.filter((ef) => ef.id <= 3);
+        const tabsHtml = isDualModeLight
+          ? `<div class="light-mode-tabs" role="tablist" aria-label="Lichtmodus">
+              <button type="button" role="tab" class="light-mode-tab ${activeMode === "color" ? "active" : ""}" aria-selected="${activeMode === "color"}" data-light-tab="color">FARBE</button>
+              <button type="button" role="tab" class="light-mode-tab ${activeMode === "white" ? "active" : ""}" aria-selected="${activeMode === "white"}" data-light-tab="white">WEISS</button>
+            </div>`
+          : "";
+
+        const presetsHtml =
+          activeMode === "white"
+            ? `<div class="light-preset-row presets-white">
+                ${SHELLY_WHITE_PRESETS.map(
+                  (p) =>
+                    `<button type="button" class="light-preset-btn ${p.darkText ? "dark-text" : ""} ${Math.abs(curK - p.ct) <= 300 ? "is-selected" : ""}" style="background:${p.css}" data-ctrl-action="set_color_temp" data-ctrl-ct="${p.ct}" ${readonly ? "disabled" : ""}>${escapeHtml(p.label)}</button>`
+                ).join("")}
+              </div>`
+            : `<div class="light-preset-row presets-color">
+                ${SHELLY_COLOR_PRESETS.map(
+                  (p) =>
+                    `<button type="button" class="light-preset-btn ${p.darkText ? "dark-text" : ""}" style="background:${p.css}" data-ctrl-action="set_rgb" data-ctrl-rgb="${p.rgb.join(",")}" ${readonly ? "disabled" : ""}>${escapeHtml(p.label)}</button>`
+                ).join("")}
+              </div>`;
+
+        const sliderMin = isRgbwLight ? 0 : 1;
+        const brightLabel = isRgbwLight
+          ? "Farb-Helligkeit"
+          : activeMode === "white"
+            ? "Weiß-Helligkeit"
+            : "Helligkeit";
+
+        const rgbwWhiteHtml = isRgbwLight
+          ? `<div class="light-slider-block">
+              <div class="light-slider-head">
+                <span class="light-slider-lbl">WEISS-KANAL</span>
+                <span class="light-slider-val" id="detail-white-val">${whiteChPct} %</span>
+              </div>
+              <input type="range" class="detail-range light-shelly-range" min="0" max="255" step="5" value="${whiteChVal}" data-ctrl-range="white" ${readonly ? "disabled" : ""}>
+            </div>
+            <div class="light-rgbw-quick-row">
+              <button type="button" class="detail-pill ${whiteChVal >= 200 && colorBright === 0 ? "active" : ""}" data-rgbw-preset="only_white" ${readonly ? "disabled" : ""}>☀️ Nur Weiß</button>
+              <button type="button" class="detail-pill ${whiteChVal === 0 && colorBright > 0 ? "active" : ""}" data-rgbw-preset="only_color" ${readonly ? "disabled" : ""}>🎨 Nur Farbe</button>
+            </div>`
+          : "";
+
+        let effectsHtml = "";
+        if (hasCapability(device, "effects") && activeMode === "color") {
+          const curEff = typeof extra.effect === "number" ? extra.effect : 0;
+          const supportsExtendedEffects = String(device.model || "").toLowerCase().includes("shblb");
+          const availableEffects = supportsExtendedEffects
+            ? SHELLY_EFFECT_LABELS
+            : SHELLY_EFFECT_LABELS.filter((ef) => ef.id <= 3);
+          const activeEffObj = availableEffects.find((ef) => ef.id === curEff);
+          effectsHtml = `
+            <details class="detail-collapsible light-effects-details" ${lightEffectsOpen ? "open" : ""}>
+              <summary class="detail-collapsible-summary">
+                <span>✨ Effekte${curEff > 0 && activeEffObj ? ` · ${escapeHtml(activeEffObj.label)}` : ""}</span>
+              </summary>
+              <div class="detail-collapsible-body">
+                <div class="detail-pill-row">
+                  ${availableEffects
+                    .map(
+                      (ef) =>
+                        `<button type="button" class="detail-pill ${curEff === ef.id ? "active" : ""}" data-ctrl-action="set_effect" data-ctrl-effect="${ef.id}" ${readonly ? "disabled" : ""}>${escapeHtml(ef.label)}</button>`
+                    )
+                    .join("")}
+                </div>
+              </div>
+            </details>
+          `;
+        }
+
+        const roomPeers = getRoomRgbPeers(device);
+        const roomSyncHtml =
+          roomPeers.length > 0 && !readonly
+            ? `<button type="button" class="detail-pill light-room-sync-btn" data-light-room-sync="1">
+                🔗 Auf alle ${roomPeers.length + 1} RGB in ${escapeHtml(device.room)} anwenden
+              </button>`
+            : "";
+
         sections.push(`
-          <div class="detail-section">
-            <div class="detail-section-head">
-              <span class="detail-section-title">Lichteffekte</span>
+          <div class="detail-section light-shelly-card">
+            ${tabsHtml}
+            <div class="light-stage-meta">
+              <span class="light-stage-status">${isOn ? "● Eingeschaltet" : "○ Ausgeschaltet"}${activeMode === "white" ? ` · <strong id="detail-kelvin-live">${curK} K</strong>` : ""}</span>
+              ${powerStr ? `<span class="light-stage-watt">${escapeHtml(powerStr)}</span>` : ""}
             </div>
-            <div class="detail-pill-row">
-              ${availableEffects.map(
-                (ef) =>
-                  `<button type="button" class="detail-pill ${curEff === ef.id ? "active" : ""}" data-ctrl-action="set_effect" data-ctrl-effect="${ef.id}" ${readonly ? "disabled" : ""}>${escapeHtml(ef.label)}</button>`
-              ).join("")}
+
+            <div class="light-wheel-stage">
+              <button type="button" class="light-power-circle ${isOn ? "is-on" : ""}" data-ctrl-action="turn" data-ctrl-on="${!isOn}" aria-label="${isOn ? "Ausschalten" : "Einschalten"}" title="${isOn ? "Ausschalten" : "Einschalten"}" ${readonly ? "disabled" : ""}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>
+                  <line x1="12" y1="2" x2="12" y2="12"/>
+                </svg>
+              </button>
+
+              <div class="light-wheel-wrap" data-wheel-mode="${activeMode}" data-min-k="${minK}" data-max-k="${maxK}" data-readonly="${readonly}">
+                <span class="light-color-preview" style="background:${previewCss}" aria-hidden="true"></span>
+                <canvas class="light-wheel-canvas" aria-label="${activeMode === "white" ? "Weißtemperatur wählen" : "Farbe wählen"}"></canvas>
+                <span class="light-wheel-cursor ${activeMode === "white" ? "dark-ring" : ""}" style="left:${cursorLeft.toFixed(2)}%;top:${cursorTop.toFixed(2)}%" aria-hidden="true"></span>
+              </div>
             </div>
+
+            ${presetsHtml}
+
+            <div class="light-slider-block">
+              <div class="light-slider-head">
+                <span class="light-slider-lbl">${escapeHtml(brightLabel)}</span>
+                <span class="light-slider-val" id="detail-brightness-val">${curSliderBright} %</span>
+              </div>
+              <input type="range" class="detail-range light-shelly-range" min="${sliderMin}" max="100" step="1" value="${Math.max(sliderMin, Math.min(100, curSliderBright))}" data-ctrl-range="brightness" data-ctrl-mode="${activeMode}" ${readonly ? "disabled" : ""}>
+            </div>
+
+            ${rgbwWhiteHtml}
+            ${effectsHtml}
+            ${roomSyncHtml}
           </div>
         `);
+      } else {
+        // Non-RGB switch / dimmer / pure CCT light
+        sections.push(`
+          <button type="button" class="detail-power-btn ${isOn ? "is-on" : ""}" data-ctrl-action="turn" data-ctrl-on="${!isOn}" ${readonly ? "disabled" : ""}>
+            <span>${isOn ? "● Eingeschaltet — Tippen zum Ausschalten" : "○ Ausgeschaltet — Tippen zum Einschalten"}</span>
+          </button>
+        `);
+
+        if (hasCapability(device, "brightness")) {
+          const bright = typeof extra.brightness === "number" ? extra.brightness : 100;
+          sections.push(`
+            <div class="detail-section">
+              <div class="detail-section-head">
+                <span class="detail-section-title">Helligkeit</span>
+                <span class="detail-section-val" id="detail-brightness-val">${bright} %</span>
+              </div>
+              <input type="range" class="detail-range" min="1" max="100" step="1" value="${bright}" data-ctrl-range="brightness" ${readonly ? "disabled" : ""}>
+            </div>
+          `);
+        }
+
+        if (hasCapability(device, "color_temp")) {
+          const minK = 3000;
+          const maxK = 6500;
+          const curK = typeof extra.color_temp === "number" ? extra.color_temp : 3200;
+          sections.push(`
+            <div class="detail-section">
+              <div class="detail-section-head">
+                <span class="detail-section-title">Farbtemperatur</span>
+                <span class="detail-section-val" id="detail-kelvin-val">${curK} K</span>
+              </div>
+              <input type="range" class="detail-range range-kelvin" min="${minK}" max="${maxK}" step="100" value="${Math.max(minK, Math.min(maxK, curK))}" data-ctrl-range="color_temp" ${readonly ? "disabled" : ""}>
+            </div>
+          `);
+        }
       }
 
       // Local Auto-Off Timer (Shelly Gen1 & Gen2/3/4)
@@ -7138,6 +7548,7 @@
     }
 
     elDetailBody.innerHTML = sections.join("");
+    mountLightWheelIfPresent(device);
     if (prevScrollTop > 0) {
       elDetailBody.scrollTop = prevScrollTop;
     }
@@ -7167,11 +7578,136 @@
         if (det && det.classList && det.classList.contains("fronius-help-details")) {
           froniusHelpOpen = Boolean(det.open);
         }
+        if (det && det.classList && det.classList.contains("light-effects-details")) {
+          lightEffectsOpen = Boolean(det.open);
+        }
       },
       true
     );
 
     elDetailBody.addEventListener("click", (event) => {
+      const lightTabBtn = event.target.closest("[data-light-tab]");
+      if (lightTabBtn && activeDetailDeviceId) {
+        const nextTab = lightTabBtn.dataset.lightTab === "white" ? "white" : "color";
+        const curDev = state.devices.find((d) => d.id === activeDetailDeviceId);
+        if (curDev) {
+          lightActiveTab = nextTab;
+          renderDetailModal(curDev);
+          hapticTap();
+          // Switch hardware mode immediately ONLY if the light is already ON
+          if (curDev.is_on === true && curDev.safety_mode !== "readonly") {
+            sendDeviceControl(
+              curDev.id,
+              { action: "set_mode", mode: nextTab, on: true },
+              { silent: true }
+            );
+          }
+        }
+        return;
+      }
+
+      const rgbwPresetBtn = event.target.closest("[data-rgbw-preset]");
+      if (rgbwPresetBtn && activeDetailDeviceId) {
+        const curDev = state.devices.find((d) => d.id === activeDetailDeviceId);
+        if (curDev && curDev.safety_mode !== "readonly") {
+          const preset = rgbwPresetBtn.dataset.rgbwPreset;
+          if (preset === "only_white") {
+            sendDeviceControl(
+              curDev.id,
+              { action: "set_white", white: 255, brightness: 0 },
+              { toastMsg: "☀️ Nur Weiß-Kanal aktiv (100 %)" }
+            );
+          } else if (preset === "only_color") {
+            const ex = curDev.extra || {};
+            const curGain =
+              typeof ex.gain === "number" && ex.gain > 0
+                ? ex.gain
+                : typeof ex.brightness === "number" && ex.brightness > 0
+                  ? ex.brightness
+                  : 100;
+            sendDeviceControl(
+              curDev.id,
+              { action: "set_white", white: 0, brightness: curGain },
+              { toastMsg: `🎨 Nur Farbe aktiv (${curGain} %)` }
+            );
+          }
+        }
+        return;
+      }
+
+      const roomSyncBtn = event.target.closest("[data-light-room-sync]");
+      if (roomSyncBtn && activeDetailDeviceId) {
+        const curDev = state.devices.find((d) => d.id === activeDetailDeviceId);
+        if (curDev) {
+          const peers = getRoomRgbPeers(curDev);
+          if (peers.length > 0) {
+            const ex = curDev.extra || {};
+            const isRgbwCur = hasCapability(curDev, "white_channel");
+            const curMode = isRgbwCur ? "color" : lightActiveTab;
+            const curRgb =
+              Array.isArray(ex.rgb) && ex.rgb.length === 3 ? ex.rgb : [255, 0, 0];
+            const curK = typeof ex.color_temp === "number" ? ex.color_temp : 3200;
+            const curBright =
+              curMode === "white"
+                ? typeof ex.white_brightness === "number"
+                  ? ex.white_brightness
+                  : typeof ex.brightness === "number"
+                    ? ex.brightness
+                    : 100
+                : typeof ex.gain === "number"
+                  ? ex.gain
+                  : typeof ex.brightness === "number"
+                    ? ex.brightness
+                    : 100;
+            const curWhite = typeof ex.white === "number" ? ex.white : 0;
+
+            roomSyncBtn.disabled = true;
+            Promise.all(
+              peers.map((peer) => {
+                const peerHasCt =
+                  hasCapability(peer, "color_temp") || peer.type === "govee_lan";
+                const peerHasWhite = hasCapability(peer, "white_channel");
+                let syncPayload;
+                if (curMode === "white" && peerHasCt) {
+                  syncPayload = {
+                    action: "set_color_temp",
+                    color_temp: curK,
+                    brightness: Math.max(1, curBright),
+                  };
+                } else {
+                  syncPayload = {
+                    action: "set_rgb",
+                    rgb: curRgb,
+                    brightness: peerHasWhite ? curBright : Math.max(1, curBright),
+                  };
+                  if (peerHasWhite && isRgbwCur) {
+                    syncPayload.white = curWhite;
+                  }
+                }
+                return sendDeviceControl(peer.id, syncPayload, { silent: true });
+              })
+            ).then((results) => {
+              const okCount = results.filter(Boolean).length;
+              const totalCount = peers.length + 1;
+              if (okCount === peers.length) {
+                showToast(`🔗 Auf alle ${totalCount} RGB in ${curDev.room} angewendet`, "success");
+              } else if (okCount > 0) {
+                showToast(
+                  `🔗 Auf ${okCount + 1}/${totalCount} RGB in ${curDev.room} angewendet (offline übersprungen)`,
+                  "info"
+                );
+              } else {
+                showToast(`Andere RGB-Lampen in ${curDev.room} sind derzeit nicht erreichbar`, "error");
+              }
+              hapticTap();
+              const latest = state.devices.find((d) => d.id === activeDetailDeviceId);
+              if (latest) renderDetailModal(latest);
+            });
+          }
+        }
+        return;
+      }
+
       const vhTabBtn = event.target.closest("[data-vh-tab]");
       if (vhTabBtn && activeDetailDeviceId) {
         vitocalHistoryTab = vhTabBtn.dataset.vhTab || "winter";
@@ -7795,10 +8331,14 @@
       if (range) {
         const kind = range.dataset.ctrlRange;
         if (kind === "brightness") {
-          sendDeviceControl(activeDetailDeviceId, {
+          const bPayload = {
             action: "set_brightness",
             brightness: Number(range.value),
-          });
+          };
+          if (range.dataset.ctrlMode) {
+            bPayload.mode = range.dataset.ctrlMode;
+          }
+          sendDeviceControl(activeDetailDeviceId, bPayload);
         } else if (kind === "color_temp") {
           sendDeviceControl(activeDetailDeviceId, {
             action: "set_color_temp",

@@ -6752,3 +6752,305 @@ html[data-theme="light"] .group-off-btn {
   color: #b45309;
 }
 
+/* ==========================================================================
+   Shelly-Inspired RGB Color Wheel, White Temp Wheel & RGBW Controls (v1.17.0)
+   ========================================================================== */
+
+.light-shelly-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.light-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.light-mode-tab {
+  position: relative;
+  padding: 11px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.light-mode-tab + .light-mode-tab {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.light-mode-tab:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+}
+
+.light-mode-tab.active {
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+}
+
+.light-stage-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.light-stage-watt {
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.light-wheel-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 0 4px;
+  min-height: 222px;
+}
+
+.light-power-circle {
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(148, 163, 184, 0.42);
+  background: rgba(15, 23, 42, 0.35);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, color 0.16s ease, transform 0.12s ease;
+  z-index: 2;
+}
+
+.light-power-circle svg {
+  width: 24px;
+  height: 24px;
+}
+
+.light-power-circle:hover {
+  border-color: rgba(56, 189, 248, 0.7);
+  color: var(--text-primary);
+}
+
+.light-power-circle:active {
+  transform: translateY(-50%) scale(0.94);
+}
+
+.light-power-circle.is-on {
+  border-color: #38bdf8;
+  color: #ffffff;
+  background: rgba(56, 189, 248, 0.14);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16), 0 0 16px rgba(56, 189, 248, 0.25);
+}
+
+.light-wheel-wrap {
+  position: relative;
+  width: 210px;
+  height: 210px;
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.light-wheel-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  cursor: crosshair;
+  touch-action: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.light-color-preview {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 2px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.light-wheel-cursor {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.45);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.light-wheel-cursor.dark-ring {
+  border-color: rgba(30, 41, 59, 0.85);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.75), 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+
+.light-preset-row {
+  display: grid;
+  gap: 8px;
+}
+
+.light-preset-row.presets-color {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.light-preset-row.presets-white {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.light-preset-btn {
+  padding: 9px 6px;
+  border-radius: 9px;
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+  transition: transform 0.12s ease, filter 0.14s ease, box-shadow 0.14s ease;
+}
+
+.light-preset-btn.dark-text {
+  color: #18202c;
+}
+
+.light-preset-btn:hover {
+  filter: brightness(1.07);
+}
+
+.light-preset-btn:active {
+  transform: scale(0.95);
+}
+
+.light-preset-btn.is-selected {
+  box-shadow: 0 0 0 2.5px #38bdf8, 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+.light-slider-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.light-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.light-slider-lbl {
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.light-slider-val {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.light-shelly-range {
+  accent-color: #38bdf8;
+}
+
+.light-rgbw-quick-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.light-effects-details {
+  margin-top: 2px;
+}
+
+.light-room-sync-btn {
+  width: 100%;
+  justify-content: center;
+  margin-top: 2px;
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.1);
+  color: #7dd3fc;
+}
+
+.light-room-sync-btn:hover {
+  background: rgba(56, 189, 248, 0.18);
+}
+
+@media (max-width: 380px) {
+  .light-wheel-wrap {
+    width: 186px;
+    height: 186px;
+  }
+  .light-power-circle {
+    width: 44px;
+    height: 44px;
+    left: 2px;
+  }
+}
+
+html[data-theme="light"] .light-mode-tabs {
+  background: #f1f5f9;
+}
+
+html[data-theme="light"] .light-mode-tab.active {
+  background: #dbeafe;
+  color: #0284c7;
+}
+
+html[data-theme="light"] .light-power-circle {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.22);
+  color: #475569;
+}
+
+html[data-theme="light"] .light-power-circle.is-on {
+  border-color: #0284c7;
+  color: #0284c7;
+  background: #e0f2fe;
+  box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.14);
+}
+
+html[data-theme="light"] .light-wheel-canvas {
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14), inset 0 0 0 1px rgba(15, 23, 42, 0.1);
+}
+
+html[data-theme="light"] .light-room-sync-btn {
+  border-color: rgba(2, 132, 199, 0.32);
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+

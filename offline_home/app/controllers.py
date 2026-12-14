@@ -493,21 +493,23 @@ def extract_shelly_gen1_rich(
             extra["mode"] = str(light["mode"]).lower()
 
         # RGBW2 uses 'gain' in color mode and 'brightness' in white mode; Bulb uses both
-        if extra.get("mode") == "color" and light.get("gain") is not None:
+        if light.get("gain") is not None:
             try:
-                extra["brightness"] = max(0, min(100, int(light["gain"])))
+                extra["gain"] = max(0, min(100, int(light["gain"])))
             except (TypeError, ValueError):
                 pass
-        elif light.get("brightness") is not None:
+        if light.get("brightness") is not None:
             try:
-                extra["brightness"] = max(0, min(100, int(light["brightness"])))
+                extra["white_brightness"] = max(0, min(100, int(light["brightness"])))
             except (TypeError, ValueError):
                 pass
-        elif light.get("gain") is not None:
-            try:
-                extra["brightness"] = max(0, min(100, int(light["gain"])))
-            except (TypeError, ValueError):
-                pass
+
+        if extra.get("mode") == "color" and "gain" in extra:
+            extra["brightness"] = extra["gain"]
+        elif "white_brightness" in extra:
+            extra["brightness"] = extra["white_brightness"]
+        elif "gain" in extra:
+            extra["brightness"] = extra["gain"]
 
         if all(k in light for k in ("red", "green", "blue")):
             caps.add("rgb")
@@ -1952,6 +1954,7 @@ class DeviceControllerManager:
             await send_govee_color(device.ip, r, g, b)
             extra_patch["rgb"] = [r, g, b]
             extra_patch["color_temp"] = None
+            extra_patch["mode"] = "color"
             new_is_on = True
             if req.brightness is not None:
                 val = max(1, min(100, int(req.brightness)))
@@ -1964,11 +1967,32 @@ class DeviceControllerManager:
             await send_govee_color_temp(device.ip, kelvin)
             extra_patch["color_temp"] = kelvin
             extra_patch["rgb"] = None
+            extra_patch["mode"] = "white"
             new_is_on = True
             if req.brightness is not None:
                 val = max(1, min(100, int(req.brightness)))
                 await send_govee_brightness(device.ip, val)
                 extra_patch["brightness"] = val
+        elif action == "set_mode" and req.mode in ("color", "white"):
+            target_mode = str(req.mode)
+            extra_patch["mode"] = target_mode
+            if device.is_on or req.on is True:
+                if not device.is_on:
+                    await send_govee_turn(device.ip, True)
+                    new_is_on = True
+                if target_mode == "white":
+                    kelvin = int(device.extra.get("color_temp") or 4000)
+                    await send_govee_color_temp(device.ip, kelvin)
+                    extra_patch["color_temp"] = kelvin
+                else:
+                    rgb_cur = device.extra.get("rgb")
+                    r, g, b = (
+                        (int(rgb_cur[0]), int(rgb_cur[1]), int(rgb_cur[2]))
+                        if isinstance(rgb_cur, list) and len(rgb_cur) == 3
+                        else (255, 120, 40)
+                    )
+                    await send_govee_color(device.ip, r, g, b)
+                    extra_patch["rgb"] = [r, g, b]
         else:
             raise ValueError(f"Unbekannte Govee-Aktion: '{req.action}'")
 
@@ -1993,17 +2017,50 @@ class DeviceControllerManager:
         params: dict[str, str] = {}
         extra_patch: dict[str, Any] = {}
         model_l = (device.model or "").lower()
-        is_rgbw2 = "rgbw2" in model_l or "shrgbw2" in model_l
+        is_rgbw2 = (
+            "rgbw2" in model_l
+            or "shrgbw2" in model_l
+            or (
+                "white_channel" in (device.capabilities or [])
+                and "color_temp" not in (device.capabilities or [])
+            )
+        )
 
         if action == "set_brightness" and req.brightness is not None:
-            val = max(1, min(100, int(req.brightness)))
+            min_b = 0 if is_rgbw2 else 1
+            val = max(min_b, min(100, int(req.brightness)))
             params["turn"] = "on"
-            if is_rgbw2 or device.extra.get("mode") == "color":
+            eff_mode = str(req.mode or device.extra.get("mode") or "").lower()
+            if is_rgbw2:
                 params["gain"] = str(val)
+                extra_patch["gain"] = val
+            elif eff_mode == "color":
+                params["mode"] = "color"
+                params["gain"] = str(val)
+                extra_patch["gain"] = val
+                extra_patch["mode"] = "color"
+            elif eff_mode == "white":
+                params["mode"] = "white"
+                params["brightness"] = str(val)
+                extra_patch["white_brightness"] = val
+                extra_patch["mode"] = "white"
             else:
                 params["brightness"] = str(val)
                 params["gain"] = str(val)
             extra_patch["brightness"] = val
+        elif action == "set_mode" and req.mode in ("color", "white"):
+            target_mode = str(req.mode)
+            if not is_rgbw2:
+                params["mode"] = target_mode
+            if req.on is True or (req.on is None and device.is_on is True):
+                params["turn"] = "on"
+            extra_patch["mode"] = target_mode
+            if target_mode == "color" and isinstance(device.extra.get("gain"), (int, float)):
+                extra_patch["brightness"] = int(device.extra["gain"])
+            elif target_mode == "white" and isinstance(
+                device.extra.get("white_brightness"), (int, float)
+            ):
+                extra_patch["brightness"] = int(device.extra["white_brightness"])
         elif action == "set_rgb" and req.rgb and len(req.rgb) == 3:
             r, g, b = (max(0, min(255, int(c))) for c in req.rgb)
             params["turn"] = "on"
@@ -2013,9 +2070,15 @@ class DeviceControllerManager:
             params["green"] = str(g)
             params["blue"] = str(b)
             if req.brightness is not None:
-                val = max(1, min(100, int(req.brightness)))
+                min_b = 0 if is_rgbw2 else 1
+                val = max(min_b, min(100, int(req.brightness)))
                 params["gain"] = str(val)
                 extra_patch["brightness"] = val
+                extra_patch["gain"] = val
+            if req.white is not None and is_rgbw2:
+                w = max(0, min(255, int(req.white)))
+                params["white"] = str(w)
+                extra_patch["white"] = w
             extra_patch["rgb"] = [r, g, b]
             extra_patch["mode"] = "color"
         elif action == "set_white" and req.white is not None:
@@ -2023,6 +2086,11 @@ class DeviceControllerManager:
             params["turn"] = "on"
             params["white"] = str(w)
             extra_patch["white"] = w
+            if req.brightness is not None and is_rgbw2:
+                g_val = max(0, min(100, int(req.brightness)))
+                params["gain"] = str(g_val)
+                extra_patch["gain"] = g_val
+                extra_patch["brightness"] = g_val
         elif action == "set_color_temp" and req.color_temp is not None:
             kelvin = max(2700, min(6500, int(req.color_temp)))
             params["turn"] = "on"
@@ -2032,6 +2100,7 @@ class DeviceControllerManager:
                 val = max(1, min(100, int(req.brightness)))
                 params["brightness"] = str(val)
                 extra_patch["brightness"] = val
+                extra_patch["white_brightness"] = val
             extra_patch["color_temp"] = kelvin
             extra_patch["mode"] = "white"
         elif action == "set_effect" and req.effect is not None:
