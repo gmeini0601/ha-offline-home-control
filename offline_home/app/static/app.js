@@ -110,6 +110,12 @@
   const elShellyFwCloseBtn = document.getElementById("shelly-fw-close-btn");
   const elShellyFwSubtitle = document.getElementById("shelly-fw-modal-subtitle");
   const elShellyFwBody = document.getElementById("shelly-fw-modal-body");
+  const elGaOpenBtn = document.getElementById("ga-open-btn");
+  const elGaCountBadge = document.getElementById("ga-count-badge");
+  const elGaBackdrop = document.getElementById("ga-modal-backdrop");
+  const elGaCloseBtn = document.getElementById("ga-close-btn");
+  const elGaSubtitle = document.getElementById("ga-modal-subtitle");
+  const elGaBody = document.getElementById("ga-modal-body");
   const elCaretakerOpenBtn = document.getElementById("caretaker-open-btn");
   const elCaretakerWarnBadge = document.getElementById("caretaker-warn-badge");
   const elCaretakerBackdrop = document.getElementById("caretaker-modal-backdrop");
@@ -914,6 +920,9 @@
       }
       if (caretakerTab === "settings") {
         caretakerTab = "checks";
+      }
+      if (elGaBackdrop && !elGaBackdrop.classList.contains("hidden")) {
+        closeGoogleAssistantModal();
       }
     }
     if (elCaretakerBackdrop && !elCaretakerBackdrop.classList.contains("hidden")) {
@@ -10362,6 +10371,8 @@
       closeConfirmModal();
     } else if (elDetailBackdrop && !elDetailBackdrop.classList.contains("hidden")) {
       closeDetailModal();
+    } else if (elGaBackdrop && !elGaBackdrop.classList.contains("hidden")) {
+      closeGoogleAssistantModal();
     } else if (elShellyFwBackdrop && !elShellyFwBackdrop.classList.contains("hidden")) {
       closeShellyFwModal();
     } else if (elCaretakerBackdrop && !elCaretakerBackdrop.classList.contains("hidden")) {
@@ -10455,6 +10466,10 @@
       closeVoiceModal();
       return true;
     }
+    if (elGaBackdrop && !elGaBackdrop.classList.contains("hidden")) {
+      closeGoogleAssistantModal();
+      return true;
+    }
     if (elShellyFwBackdrop && !elShellyFwBackdrop.classList.contains("hidden")) {
       closeShellyFwModal();
       return true;
@@ -10469,6 +10484,385 @@
     }
     return false;
   };
+
+  // =========================================================================
+  // Google Home Freigaben & Sicherheits-PIN (Hamburger -> App-Einstellungen, nur Bearbeitungsmodus)
+  // =========================================================================
+  let gaData = null;
+  let gaLoading = false;
+  let gaSaving = false;
+  let gaDirty = false;
+  let gaPinVisible = false;
+  let gaDraftPin = "";
+  const gaDraftExposed = new Set();
+  const gaFilter = { search: "", category: "all", room: "", showSystem: false };
+  const GA_CATEGORY_CHIPS = [
+    { id: "all", label: "Alle" },
+    { id: "lock", label: "🔒 Schlösser" },
+    { id: "light", label: "💡 Lichter" },
+    { id: "switch", label: "🔌 Schalter" },
+    { id: "climate", label: "🌡️ Klima & Wasser" },
+    { id: "scene_script", label: "🎬 Szenen & Scripts" },
+    { id: "sensor_other", label: "📊 Sensoren / Sonstige" },
+    { id: "exposed", label: "✅ Nur freigegebene" },
+  ];
+
+  function gaPinValid(pin) {
+    return /^\d{4,6}$/.test(String(pin || ""));
+  }
+
+  function updateGaCountBadge() {
+    if (!elGaCountBadge) return;
+    const count = gaData ? gaDraftExposed.size : 0;
+    elGaCountBadge.textContent = String(count);
+    elGaCountBadge.classList.toggle("hidden", !gaData || count === 0);
+  }
+
+  function closeGoogleAssistantModal() {
+    if (!elGaBackdrop) return;
+    elGaBackdrop.classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+
+  async function openGoogleAssistantModal() {
+    if (state.familyMode) {
+      showToast("Nur im Bearbeitungsmodus möglich.", "info");
+      return;
+    }
+    if (!elGaBackdrop) return;
+    closeNavDrawer();
+    elGaBackdrop.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    renderGoogleAssistantModal();
+    await loadGoogleAssistantConfig({ preserveDraft: gaDirty });
+  }
+
+  function applyGoogleAssistantData(data, { preserveDraft = false } = {}) {
+    gaData = data || null;
+    if (!preserveDraft) {
+      gaDraftExposed.clear();
+      (gaData?.entities || []).forEach((e) => {
+        if (e.exposed && !e.blocked) gaDraftExposed.add(e.entity_id);
+      });
+      gaDraftPin = gaData?.pin || "";
+      gaDirty = false;
+    }
+    updateGaCountBadge();
+  }
+
+  async function loadGoogleAssistantConfig({ preserveDraft = false } = {}) {
+    if (state.familyMode || gaLoading) return;
+    gaLoading = true;
+    renderGoogleAssistantModal();
+    try {
+      const resp = await fetch("./api/google-assistant/config", { cache: "no-store" });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      applyGoogleAssistantData(data, { preserveDraft });
+    } catch (err) {
+      showToast(`Google-Home-Freigaben konnten nicht geladen werden: ${err.message}`, "error");
+    } finally {
+      gaLoading = false;
+      renderGoogleAssistantModal();
+    }
+  }
+
+  function gaFilteredEntities() {
+    const all = gaData?.entities || [];
+    const q = gaFilter.search.trim().toLowerCase();
+    return all.filter((e) => {
+      const checked = gaDraftExposed.has(e.entity_id);
+      if (e.is_system && !gaFilter.showSystem && !checked) return false;
+      if (gaFilter.category === "exposed") {
+        if (!checked) return false;
+      } else if (gaFilter.category !== "all" && e.category !== gaFilter.category) {
+        return false;
+      }
+      if (gaFilter.room && (e.room || "") !== gaFilter.room) return false;
+      if (q) {
+        const hay = [e.effective_name, e.ha_name, e.app_name, e.entity_id, e.room, ...(e.aliases || [])]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function gaRowHtml(e) {
+    const checked = gaDraftExposed.has(e.entity_id);
+    const badges = [];
+    if (e.pin_protected) badges.push(`<span class="ga-badge ga-badge-lock">🔒 PIN-geschützt</span>`);
+    if (e.blocked) badges.push(`<span class="ga-badge ga-badge-blocked">🛡️ Gesperrt (PIN-Pflicht über Schloss)</span>`);
+    if (e.caution_reason) badges.push(`<span class="ga-badge ga-badge-caution" title="${escapeHtml(e.caution_reason)}">⚠️ Dauerverbraucher</span>`);
+    if (e.is_system) badges.push(`<span class="ga-badge ga-badge-system">System</span>`);
+    if (e.in_ha === false) badges.push(`<span class="ga-badge ga-badge-system">Nicht in HA gefunden</span>`);
+    const meta = [
+      e.room ? `<span class="ga-room-tag">📍 ${escapeHtml(e.room)}</span>` : "",
+      `<code class="ga-eid">${escapeHtml(e.entity_id)}</code>`,
+    ].filter(Boolean).join("");
+    const haHint = e.name_source !== "ha" && e.ha_name && e.ha_name !== e.effective_name
+      ? `<div class="ga-row-sub">HA: ${escapeHtml(e.ha_name)}</div>`
+      : "";
+    const blockedHint = e.blocked && e.blocked_reason
+      ? `<div class="ga-row-sub ga-row-sub-blocked">${escapeHtml(e.blocked_reason)}</div>`
+      : "";
+    const cautionHint = e.caution_reason && checked
+      ? `<div class="ga-row-sub ga-row-sub-caution">${escapeHtml(e.caution_reason)}</div>`
+      : "";
+    const aliasHint = (e.aliases || []).length
+      ? `<div class="ga-row-sub">Aliase: ${escapeHtml(e.aliases.join(", "))}</div>`
+      : "";
+    return `
+      <label class="ga-row ${checked ? "is-on" : ""} ${e.blocked ? "is-blocked" : ""} ${e.pin_protected ? "is-lock" : ""}">
+        <input type="checkbox" class="ga-row-check" data-ga-eid="${escapeHtml(e.entity_id)}" ${checked ? "checked" : ""} ${e.blocked ? "disabled" : ""} aria-label="Für Google Home freigeben" />
+        <span class="ga-switch" aria-hidden="true"></span>
+        <div class="ga-row-main">
+          <div class="ga-row-title">
+            <span>${escapeHtml(e.effective_name)}</span>
+            ${e.name_source === "offline_home" ? `<span class="ga-pill-app">Name aus App</span>` : ""}
+          </div>
+          <div class="ga-row-meta">${meta}</div>
+          ${badges.length ? `<div class="ga-row-badges">${badges.join("")}</div>` : ""}
+          ${blockedHint}${cautionHint}${haHint}${aliasHint}
+        </div>
+      </label>`;
+  }
+
+  function renderGaList() {
+    if (!elGaBody) return;
+    const listEl = elGaBody.querySelector("#ga-list");
+    if (!listEl) return;
+    const items = gaFilteredEntities();
+    listEl.innerHTML = items.length
+      ? items.map(gaRowHtml).join("")
+      : `<div class="blu-empty">Keine passenden Geräte gefunden.</div>`;
+    renderGaFooter();
+  }
+
+  function renderGaFooter() {
+    if (!elGaBody) return;
+    const statusEl = elGaBody.querySelector("#ga-footer-status");
+    const saveBtn = elGaBody.querySelector("#ga-save-btn");
+    const pinOk = !gaDraftPin || gaPinValid(gaDraftPin);
+    if (statusEl) {
+      statusEl.innerHTML = `${gaDirty ? `<span class="ga-dirty">● Ungespeicherte Änderungen</span>` : `<span>Alles gespeichert</span>`} · <strong>${gaDraftExposed.size}</strong> Geräte freigegeben`;
+    }
+    if (saveBtn) {
+      saveBtn.disabled = gaSaving || !pinOk;
+      saveBtn.innerHTML = gaSaving
+        ? `<span class="ga-spinner" aria-hidden="true"></span> Prüfe, speichere &amp; synchronisiere…`
+        : "💾 Speichern &amp; mit Google synchronisieren";
+    }
+    updateGaCountBadge();
+  }
+
+  function renderGaPinHint() {
+    if (!elGaBody) return;
+    const hint = elGaBody.querySelector("#ga-pin-hint");
+    if (!hint) return;
+    if (!gaDraftPin) {
+      hint.className = "ga-pin-hint is-error";
+      hint.textContent = "Bitte eine 4–6-stellige PIN eingeben.";
+    } else if (!gaPinValid(gaDraftPin)) {
+      hint.className = "ga-pin-hint is-error";
+      hint.textContent = "Nur Ziffern, 4 bis 6 Stellen.";
+    } else if (gaDraftPin === "0000") {
+      hint.className = "ga-pin-hint is-warn";
+      hint.textContent = "„0000“ ist nur ein Platzhalter – bitte eine eigene PIN wählen.";
+    } else {
+      hint.className = "ga-pin-hint is-ok";
+      hint.textContent = gaDraftPin !== (gaData?.pin || "") ? "✓ Gültig – wird beim Speichern übernommen." : "✓ Aktive PIN";
+    }
+  }
+
+  function renderGoogleAssistantModal() {
+    if (!elGaBody) return;
+    if (state.familyMode) {
+      elGaBody.innerHTML = `<div class="blu-empty">🔒 Nur im Bearbeitungsmodus verfügbar.</div>`;
+      return;
+    }
+    if (!gaData) {
+      elGaBody.innerHTML = `<div class="blu-empty">${gaLoading ? "⏳ Lade Google-Home-Freigaben aus Home Assistant…" : "Keine Daten geladen."}</div>`;
+      return;
+    }
+    if (elGaSubtitle) {
+      elGaSubtitle.textContent = `${gaDraftExposed.size} freigegeben · ${(gaData.entities || []).length} Geräte in Home Assistant`;
+    }
+    const configWarn = !gaData.ha_config_available
+      ? `<div class="ga-alert ga-alert-error">⚠️ Der Home-Assistant-Konfigurationsordner ist im Add-on nicht eingebunden – Speichern ist nicht möglich.</div>`
+      : "";
+    const placeholderWarn = gaData.pin_is_placeholder
+      ? `<div class="ga-alert ga-alert-warn">⚠️ Es ist noch keine eigene PIN aktiv (Platzhalter „0000“). Bitte jetzt deine Wunsch-PIN festlegen.</div>`
+      : "";
+    const roomOptions = (gaData.rooms || [])
+      .map((r) => `<option value="${escapeHtml(r)}" ${gaFilter.room === r ? "selected" : ""}>${escapeHtml(r)}</option>`)
+      .join("");
+    const chips = GA_CATEGORY_CHIPS.map(
+      (c) => `<button type="button" class="ga-chip ${gaFilter.category === c.id ? "active" : ""}" data-ga-cat="${c.id}">${escapeHtml(c.label)}</button>`
+    ).join("");
+
+    elGaBody.innerHTML = `
+      ${configWarn}
+      <section class="ga-card ga-pin-card">
+        <div class="ga-card-head">
+          <span class="ga-card-icon" aria-hidden="true">🔐</span>
+          <div>
+            <h3>Google-Sicherheits-PIN</h3>
+            <p>Diese PIN fragt Google Assistant zwingend ab, sobald <strong>Haustür</strong> oder <strong>Garagentor 1 &amp; 2</strong> per Sprache entriegelt werden.</p>
+          </div>
+        </div>
+        <div class="ga-pin-row">
+          <input id="ga-pin-input" class="ga-pin-input" type="${gaPinVisible ? "text" : "password"}" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="••••" value="${escapeHtml(gaDraftPin)}" aria-label="Google-Sicherheits-PIN" />
+          <button type="button" class="ga-pin-toggle" id="ga-pin-toggle" aria-label="${gaPinVisible ? "PIN verbergen" : "PIN anzeigen"}" title="${gaPinVisible ? "PIN verbergen" : "PIN anzeigen"}">${gaPinVisible ? "🙈" : "👁️"}</button>
+        </div>
+        <div id="ga-pin-hint" class="ga-pin-hint"></div>
+        ${placeholderWarn}
+      </section>
+
+      <section class="ga-card ga-filter-card">
+        <input type="search" id="ga-search" class="ga-search" placeholder="🔍 Suchen (Name, Raum, Entity-ID)…" value="${escapeHtml(gaFilter.search)}" />
+        <div class="ga-chips" role="tablist">${chips}</div>
+        <div class="ga-filter-row">
+          <select id="ga-room-filter" class="ga-room-filter" aria-label="Raum-Filter">
+            <option value="">Alle Räume</option>
+            ${roomOptions}
+          </select>
+          <label class="ga-system-toggle">
+            <input type="checkbox" id="ga-show-system" ${gaFilter.showSystem ? "checked" : ""} />
+            <span>System-Schalter anzeigen (FRITZ!Box etc.)</span>
+          </label>
+        </div>
+        <p class="ga-info">Namen &amp; Räume aus Offline Home werden automatisch als Google-Home-Namen übernommen. Die rohen Tür-/Tor-Relais sind gesperrt – freigeben lassen sich nur die PIN-geschützten Schlösser.</p>
+      </section>
+
+      <div class="ga-list" id="ga-list"></div>
+
+      <div class="ga-footer">
+        <div class="ga-footer-status" id="ga-footer-status"></div>
+        <button type="button" class="primary-btn ga-save-btn" id="ga-save-btn">💾 Speichern &amp; mit Google synchronisieren</button>
+      </div>`;
+    renderGaPinHint();
+    renderGaList();
+  }
+
+  async function saveGoogleAssistantConfig() {
+    if (state.familyMode) {
+      showToast("Nur im Bearbeitungsmodus möglich.", "info");
+      return;
+    }
+    if (gaSaving || !gaData) return;
+    if (!gaPinValid(gaDraftPin)) {
+      showToast("Die Google-PIN muss aus 4 bis 6 Ziffern bestehen.", "error");
+      return;
+    }
+    gaSaving = true;
+    renderGaFooter();
+    try {
+      const body = {
+        exposed_entity_ids: Array.from(gaDraftExposed),
+        sync: true,
+      };
+      if (gaDraftPin !== (gaData.pin || "")) body.pin = gaDraftPin;
+      const resp = await fetch("./api/google-assistant/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const detail = Array.isArray(data.detail) ? data.detail.map((d) => d.msg).join(", ") : data.detail;
+        throw new Error(detail || `HTTP ${resp.status}`);
+      }
+      applyGoogleAssistantData(data.config, { preserveDraft: false });
+      const parts = ["✓ Gespeichert"];
+      if (data.checked) parts.push("Konfiguration geprüft");
+      if (data.reloaded) parts.push("HA neu geladen");
+      if (data.synced) parts.push("mit Google synchronisiert");
+      if (data.pin_changed) parts.push("PIN aktualisiert");
+      showToast(`${parts.join(" · ")} (${data.exposed_count} Geräte)`, "success");
+      (data.warnings || []).forEach((w) => showToast(w, "info"));
+    } catch (err) {
+      showToast(`Speichern fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      gaSaving = false;
+      renderGoogleAssistantModal();
+    }
+  }
+
+  if (elGaOpenBtn) {
+    elGaOpenBtn.addEventListener("click", () => openGoogleAssistantModal());
+  }
+  if (elGaCloseBtn) {
+    elGaCloseBtn.addEventListener("click", closeGoogleAssistantModal);
+  }
+  if (elGaBackdrop) {
+    elGaBackdrop.addEventListener("click", (event) => {
+      if (event.target === elGaBackdrop) closeGoogleAssistantModal();
+    });
+  }
+  if (elGaBody) {
+    elGaBody.addEventListener("input", (event) => {
+      const t = event.target;
+      if (t.id === "ga-pin-input") {
+        const digits = String(t.value || "").replace(/\D/g, "").slice(0, 6);
+        if (digits !== t.value) t.value = digits;
+        gaDraftPin = digits;
+        gaDirty = true;
+        renderGaPinHint();
+        renderGaFooter();
+      } else if (t.id === "ga-search") {
+        gaFilter.search = t.value || "";
+        renderGaList();
+      }
+    });
+    elGaBody.addEventListener("change", (event) => {
+      if (state.familyMode) return;
+      const t = event.target;
+      if (t.classList && t.classList.contains("ga-row-check")) {
+        const eid = t.dataset.gaEid;
+        const ent = (gaData?.entities || []).find((e) => e.entity_id === eid);
+        if (!eid || !ent || ent.blocked) {
+          t.checked = false;
+          return;
+        }
+        if (t.checked) gaDraftExposed.add(eid);
+        else gaDraftExposed.delete(eid);
+        gaDirty = true;
+        renderGaList();
+      } else if (t.id === "ga-room-filter") {
+        gaFilter.room = t.value || "";
+        renderGaList();
+      } else if (t.id === "ga-show-system") {
+        gaFilter.showSystem = Boolean(t.checked);
+        renderGaList();
+      }
+    });
+    elGaBody.addEventListener("click", (event) => {
+      const chip = event.target.closest("[data-ga-cat]");
+      if (chip) {
+        gaFilter.category = chip.dataset.gaCat || "all";
+        elGaBody.querySelectorAll("[data-ga-cat]").forEach((b) => b.classList.toggle("active", b === chip));
+        renderGaList();
+        return;
+      }
+      if (event.target.closest("#ga-pin-toggle")) {
+        gaPinVisible = !gaPinVisible;
+        const input = elGaBody.querySelector("#ga-pin-input");
+        const btn = elGaBody.querySelector("#ga-pin-toggle");
+        if (input) input.type = gaPinVisible ? "text" : "password";
+        if (btn) {
+          btn.textContent = gaPinVisible ? "🙈" : "👁️";
+          btn.setAttribute("aria-label", gaPinVisible ? "PIN verbergen" : "PIN anzeigen");
+        }
+        return;
+      }
+      if (event.target.closest("#ga-save-btn")) {
+        saveGoogleAssistantConfig();
+      }
+    });
+  }
 
   // =========================================================================
   // Shelly Firmware Center Modal (Hamburger Menu -> "Shelly-Updates")

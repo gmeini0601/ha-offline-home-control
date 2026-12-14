@@ -8513,3 +8513,424 @@ html[data-theme="light"] .caretaker-emergency-tag {
 html[data-theme="light"] .caretaker-save-bar {
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.1);
 }
+
+/* =========================================================================
+   Google Home Freigaben & Sicherheits-PIN (v1.22.0, nur Bearbeitungsmodus)
+   ========================================================================= */
+.ga-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 0;
+}
+
+.ga-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ga-card-head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.ga-card-head h3 {
+  margin: 0 0 4px;
+  font-size: 1rem;
+  color: var(--text-primary);
+}
+
+.ga-card-head p {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.ga-card-icon {
+  font-size: 1.5rem;
+  line-height: 1;
+}
+
+.ga-pin-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.ga-pin-input {
+  flex: 1;
+  min-width: 0;
+  max-width: 220px;
+  font-size: 1.5rem;
+  letter-spacing: 0.4em;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-pill);
+  color: var(--text-primary);
+}
+
+.ga-pin-input:focus {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 1px;
+}
+
+.ga-pin-toggle {
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-pill);
+  font-size: 1.2rem;
+  cursor: pointer;
+}
+
+.ga-pin-hint {
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.ga-pin-hint.is-ok { color: var(--success); }
+.ga-pin-hint.is-warn { color: var(--warning); }
+.ga-pin-hint.is-error { color: var(--danger); }
+
+.ga-alert {
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.ga-alert-warn {
+  background: rgba(253, 214, 99, 0.12);
+  border: 1px solid rgba(253, 214, 99, 0.4);
+  color: var(--warning);
+}
+
+.ga-alert-error {
+  background: var(--danger-bg);
+  border: 1px solid var(--danger);
+  color: var(--danger);
+}
+
+.ga-search,
+.ga-room-filter {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-pill);
+  color: var(--text-primary);
+  font-size: 0.92rem;
+}
+
+.ga-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.ga-chip {
+  flex: 0 0 auto;
+  padding: 7px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-pill);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ga-chip.active {
+  background: var(--bg-pill-active);
+  color: var(--accent-blue);
+  border-color: var(--accent-blue);
+}
+
+.ga-filter-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.ga-filter-row .ga-room-filter {
+  flex: 1 1 160px;
+  width: auto;
+}
+
+.ga-system-toggle {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.ga-info {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.ga-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ga-row {
+  position: relative;
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.ga-row.is-on {
+  border-color: rgba(129, 201, 149, 0.55);
+  background: linear-gradient(145deg, rgba(129, 201, 149, 0.1), transparent 70%), var(--bg-surface);
+}
+
+.ga-row.is-lock {
+  border-left: 4px solid #fbbf24;
+}
+
+.ga-row.is-blocked {
+  cursor: not-allowed;
+  opacity: 0.85;
+  border-color: rgba(242, 139, 130, 0.45);
+  background: linear-gradient(145deg, rgba(242, 139, 130, 0.08), transparent 70%), var(--bg-surface);
+}
+
+.ga-row-check {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ga-switch {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 24px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: var(--bg-pill);
+  border: 1px solid var(--border-subtle);
+  position: relative;
+  transition: background 0.15s ease;
+}
+
+.ga-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.ga-row-check:checked + .ga-switch {
+  background: var(--success);
+  border-color: var(--success);
+}
+
+.ga-row-check:checked + .ga-switch::after {
+  transform: translateX(18px);
+  background: #ffffff;
+}
+
+.ga-row-check:disabled + .ga-switch {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+}
+
+.ga-row-check:focus-visible + .ga-switch {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 2px;
+}
+
+.ga-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ga-row-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-size: 0.95rem;
+}
+
+.ga-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.ga-eid {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.ga-room-tag {
+  white-space: nowrap;
+}
+
+.ga-row-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ga-badge,
+.ga-pill-app {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ga-pill-app {
+  background: var(--accent-blue-soft);
+  color: var(--accent-blue);
+}
+
+.ga-badge-lock {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+
+.ga-badge-blocked {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid rgba(242, 139, 130, 0.5);
+}
+
+.ga-badge-caution {
+  background: rgba(253, 214, 99, 0.12);
+  color: var(--warning);
+  border: 1px solid rgba(253, 214, 99, 0.4);
+}
+
+.ga-badge-system {
+  background: var(--bg-pill);
+  color: var(--text-muted);
+}
+
+.ga-row-sub {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.ga-row-sub-blocked { color: var(--danger); }
+.ga-row-sub-caution { color: var(--warning); }
+
+.ga-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px -4px 0;
+  padding: 12px 4px calc(12px + env(safe-area-inset-bottom, 0px));
+  background: linear-gradient(180deg, transparent, var(--bg-elevated) 22%);
+}
+
+.ga-footer-status {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.ga-dirty {
+  color: var(--warning);
+  font-weight: 700;
+}
+
+.ga-save-btn {
+  width: 100%;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+}
+
+.ga-save-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ga-spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: ga-spin 0.8s linear infinite;
+}
+
+@keyframes ga-spin {
+  to { transform: rotate(360deg); }
+}
+
+html[data-theme="light"] .ga-badge-lock {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #f59e0b;
+}
+
+html[data-theme="light"] .ga-badge-caution,
+html[data-theme="light"] .ga-alert-warn {
+  background: #fffbeb;
+  color: #92400e;
+  border-color: #fbbf24;
+}
+
+html[data-theme="light"] .ga-row.is-on {
+  border-color: rgba(21, 128, 61, 0.45);
+  background: linear-gradient(145deg, rgba(21, 128, 61, 0.07), transparent 70%), var(--bg-surface);
+}
+
+html[data-theme="light"] .ga-row.is-lock {
+  border-left-color: #f59e0b;
+}

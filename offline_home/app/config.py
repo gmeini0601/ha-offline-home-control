@@ -36,6 +36,18 @@ class AppSettings:
     recordings_dir: Path | None = None
     fronius_web_user: str = "technician"
     fronius_web_password: str = ""
+    # Mounted Home Assistant config directory (/homeassistant in add-on, /config fallback).
+    ha_config_dir: Path | None = None
+
+
+def _resolve_ha_config_dir() -> Path | None:
+    env_dir = os.environ.get("HA_CONFIG_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    for candidate in (Path("/homeassistant"), Path("/config")):
+        if (candidate / "configuration.yaml").is_file():
+            return candidate
+    return None
 
 
 def _resolve_recordings_dir(data_dir: Path) -> Path:
@@ -223,4 +235,5 @@ def load_settings() -> AppSettings:
         recordings_dir=_resolve_recordings_dir(data_dir),
         fronius_web_user=fronius_web_user,
         fronius_web_password=fronius_web_password,
+        ha_config_dir=_resolve_ha_config_dir(),
     )

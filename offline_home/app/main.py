@@ -31,6 +31,22 @@ from .caretaker import (
 )
 from .config import AppSettings, load_settings
 from .controllers import ClientWSManager, DeviceControllerManager
+from .google_assistant import (
+    PLACEHOLDER_PIN,
+    GoogleAssistantConfigError,
+    build_entity_config_entries,
+    build_google_assistant_payload,
+    entities_path,
+    pin_path,
+    read_entity_config,
+    read_google_agent_user_ids,
+    read_google_pin,
+    restore_files,
+    snapshot_files,
+    validate_pin,
+    write_entity_config,
+    write_google_pin,
+)
 from .ha_client import HomeAssistantClient
 from .ha_ws import HAEventMonitor, build_doorbell_payload, proxy_camera_webrtc
 from .recorder import CameraRecorderManager
@@ -117,6 +133,12 @@ class CaretakerTestTtsRequest(BaseModel):
     players: list[str] | None = None
 
 
+class GoogleAssistantSaveRequest(BaseModel):
+    pin: str | None = None
+    exposed_entity_ids: list[str] = Field(default_factory=list)
+    sync: bool = True
+
+
 class AppRuntime:
     """Container holding runtime services so tests can cleanly instantiate isolated apps."""
 
@@ -168,6 +190,7 @@ class AppRuntime:
         self.resync_lock = asyncio.Lock()
         self.resyncing = False
         self.cloud_lock = asyncio.Lock()
+        self.ga_lock = asyncio.Lock()
         self._startup_camera_task: asyncio.Task | None = None
 
 
@@ -642,6 +665,129 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         )
         engine.persistence.save_sync()
         return {"status": "ok", "spoken": spoken}
+
+    async def _build_google_assistant_payload(
+        sess: aiohttp.ClientSession | None = None,
+    ) -> dict[str, Any]:
+        ha_dir = runtime.settings.ha_config_dir
+        raw_states: list[dict[str, Any]] = []
+        if runtime.ha_client.enabled:
+            if sess is None:
+                async with aiohttp.ClientSession() as own_sess:
+                    raw_states = await runtime.ha_client.fetch_all_states(own_sess, timeout=6.0)
+            else:
+                raw_states = await runtime.ha_client.fetch_all_states(sess, timeout=6.0)
+        devices = await runtime.store.list_devices()
+        payload = await asyncio.to_thread(
+            build_google_assistant_payload,
+            ha_config_dir=ha_dir if ha_dir and Path(ha_dir).is_dir() else None,
+            ha_states=raw_states,
+            devices=devices,
+        )
+        payload["ha_connected"] = runtime.ha_client.enabled
+        return payload
+
+    @application.get("/api/google-assistant/config")
+    async def get_google_assistant_config() -> dict[str, Any]:
+        return await _build_google_assistant_payload()
+
+    @application.post("/api/google-assistant/config")
+    async def save_google_assistant_config(body: GoogleAssistantSaveRequest) -> dict[str, Any]:
+        ha_dir = runtime.settings.ha_config_dir
+        if not ha_dir or not Path(ha_dir).is_dir():
+            raise HTTPException(
+                status_code=503,
+                detail="Home-Assistant-Konfigurationsordner ist im Add-on nicht verfügbar.",
+            )
+        ha_dir = Path(ha_dir)
+        new_pin: str | None = None
+        if body.pin is not None and str(body.pin).strip() != "":
+            try:
+                new_pin = validate_pin(body.pin)
+            except GoogleAssistantConfigError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        async with runtime.ga_lock:
+            async with aiohttp.ClientSession() as sess:
+                current = await _build_google_assistant_payload(sess)
+                existing = await asyncio.to_thread(read_entity_config, ha_dir)
+                entries, warnings = build_entity_config_entries(
+                    body.exposed_entity_ids, current["entities"], existing
+                )
+                if new_pin is None and read_google_pin(ha_dir) is None:
+                    new_pin = PLACEHOLDER_PIN
+                files = [entities_path(ha_dir)] + ([pin_path(ha_dir)] if new_pin else [])
+                backups = snapshot_files(files)
+                try:
+                    write_entity_config(ha_dir, entries)
+                    if new_pin:
+                        write_google_pin(ha_dir, new_pin)
+                except Exception as exc:  # noqa: BLE001
+                    restore_files(backups)
+                    raise HTTPException(
+                        status_code=500, detail=f"Speichern fehlgeschlagen: {exc}"
+                    ) from exc
+
+                checked = reloaded = synced = False
+                if not runtime.ha_client.enabled:
+                    warnings.append(
+                        "Home-Assistant-API nicht verbunden – Dateien gespeichert, Reload ausstehend."
+                    )
+                else:
+                    res = await runtime.ha_client._request(
+                        sess, "POST", "/config/core/check_config", timeout=120.0
+                    )
+                    result: dict[str, Any] = {}
+                    if res and res[0] == 200:
+                        try:
+                            parsed = json.loads(res[1])
+                            result = parsed if isinstance(parsed, dict) else {}
+                        except json.JSONDecodeError:
+                            result = {}
+                    if str(result.get("result") or "").lower() != "valid":
+                        restore_files(backups)
+                        errors = result.get("errors") if result else None
+                        detail = (
+                            f"Home-Assistant-Konfigurationsprüfung fehlgeschlagen – Änderungen zurückgerollt: {errors}"
+                            if errors
+                            else "Home-Assistant-Konfigurationsprüfung nicht erreichbar – Änderungen zurückgerollt."
+                        )
+                        raise HTTPException(status_code=400, detail=detail)
+                    checked = True
+                    reloaded = await runtime.ha_client.call_service(
+                        sess, "google_assistant", "reload", {}, timeout=30.0
+                    )
+                    if not reloaded:
+                        warnings.append("google_assistant.reload fehlgeschlagen.")
+                    if body.sync and reloaded:
+                        agents = await asyncio.to_thread(read_google_agent_user_ids, ha_dir)
+                        targets: list[dict[str, Any]] = (
+                            [{"agent_user_id": a} for a in agents] if agents else [{}]
+                        )
+                        results = [
+                            await runtime.ha_client.call_service(
+                                sess, "google_assistant", "request_sync", data, timeout=30.0
+                            )
+                            for data in targets
+                        ]
+                        synced = any(results)
+                        if not synced:
+                            warnings.append("google_assistant.request_sync fehlgeschlagen.")
+                    if warnings:
+                        logger.info("Google-Home-Freigaben gespeichert mit Hinweisen: %s", warnings)
+
+                refreshed = await _build_google_assistant_payload(sess)
+        return {
+            "status": "ok",
+            "saved": True,
+            "checked": checked,
+            "reloaded": reloaded,
+            "synced": synced,
+            "pin_changed": bool(body.pin),
+            "exposed_count": sum(1 for e in entries.values() if e.get("expose")),
+            "warnings": warnings,
+            "config": refreshed,
+        }
 
     @application.get("/api/devices")
     async def get_devices() -> dict[str, Any]:

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.22.0
+- **🎙️ Google Home Freigaben & Sicherheits-PIN (neu, nur Bearbeitungsmodus):** Unter *App-Einstellungen* lässt sich jetzt die 4–6-stellige Google-Sicherheits-PIN (mit Anzeigen/Verbergen) setzen und per Schalter auswählen, welche Home-Assistant-Geräte an Google Home / Google Assistant freigegeben werden – inkl. Suche, Typ-/Raum-Filter und „System-Schalter anzeigen“.
+- **Namen aus der App:** Die in Offline Home vergebenen Gerätenamen & Räume werden automatisch als Google-Home-`name:`/`room:` übernommen (Zuordnung per `ha_entity_id`, Shelly-MAC oder Schloss-Zuordnung); vorhandene deutsche `aliases` bleiben erhalten.
+- **PIN-Schutz für Haustür & Garagentore:** Die rohen Relais `switch.hausture`, `switch.garagentor_1`, `switch.shellyplus1_cc7b5c0bde44` sind fest gesperrt (auch serverseitig) – freigegeben werden nur die PIN-geschützten Schlösser `lock.haustuer`, `lock.garagentor_1`, `lock.garagentor_2`.
+- **Sicheres Speichern:** Das Add-on schreibt nur `/config/google_assistant_entities.yaml` und `/config/google_assistant_pin.yaml` (atomar), prüft danach die HA-Konfiguration (`check_config`, bei Fehler automatischer Rollback) und löst `google_assistant.reload` + `google_assistant.request_sync` aus.
+- Neue API: `GET/POST /api/google-assistant/config`; Abhängigkeit `PyYAML`.
+
 ## 1.21.4
 - **Hausmeister Garagen-Abend-Check + Kamera-Schutz:** Auch nach der Abend-Check-Uhrzeit löst der Wächter `Garagentor 1 & 2` jetzt nur noch aus, wenn die Garagenkamera ebenfalls mindestens 5 Min. (bzw. die eingestellte Inaktivitätszeit, falls kürzer) keine Bewegung gesehen hat; aktive Bewegung wird im Karenz-Hinweis angezeigt.
 - **Hausmeister PV-Wächter (GEN24 Nacht-Standby):** Harmlose Fronius Nacht-/Schwachlicht-Meldungen (`too_little_dc_power_for_feed_in_operation`, Statuscodes `306`/`307`, `standby`/`sleeping`) werden nicht mehr als Wechselrichter-Störung gewarnt.

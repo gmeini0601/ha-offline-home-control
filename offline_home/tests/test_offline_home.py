@@ -7330,3 +7330,313 @@ def test_caretaker_evening_garage_camera_veto_and_gen24_night_status() -> None:
     gf2 = next(f for f in res2["findings"] if f["watcher_id"] == "garage_doors")
     assert gf2["severity"] == "critical"
 
+
+
+# ---------------------------------------------------------------------------------------
+# v1.22.0 – Google Home Freigaben & Sicherheits-PIN
+# ---------------------------------------------------------------------------------------
+
+
+def _ga_fake_ha_config(tmp_path: Path) -> Path:
+    ha_dir = tmp_path / "homeassistant"
+    storage = ha_dir / ".storage"
+    storage.mkdir(parents=True)
+    (ha_dir / "configuration.yaml").write_text("homeassistant:\n", encoding="utf-8")
+    entity_registry = {
+        "data": {
+            "entities": [
+                {"entity_id": "switch.hausture", "device_id": "dev_haus", "platform": "shelly",
+                 "unique_id": "shellyplus1-441793aac5cc-switch:0"},
+                {"entity_id": "switch.garagentor_1", "device_id": "dev_g1", "platform": "shelly",
+                 "unique_id": "shelly1-34945470b33d"},
+                {"entity_id": "switch.shellyplus1_cc7b5c0bde44", "device_id": "dev_g2", "platform": "shelly",
+                 "unique_id": "shellyplus1-cc7b5c0bde44-switch:0"},
+                {"entity_id": "switch.shellyplusplugs_d4d4daec9a30_gefrierschrank", "device_id": "dev_gt",
+                 "platform": "shelly", "unique_id": "shellyplusplugs-d4d4daec9a30-switch:0"},
+                {"entity_id": "switch.marcus_s24_internetzugang", "device_id": "dev_gt",
+                 "platform": "fritz", "unique_id": "d4d4daec9a30-internet_access"},
+                {"entity_id": "light.gaestezimmer_lampe", "device_id": None, "platform": "hue",
+                 "area_id": "bedroom", "unique_id": "hue-1"},
+                {"entity_id": "climate.shellyblutrv_abc", "device_id": None, "platform": "shelly",
+                 "unique_id": "trv-1"},
+            ]
+        }
+    }
+    device_registry = {
+        "data": {
+            "devices": [
+                {"id": "dev_haus", "connections": [["mac", "44:17:93:AA:C5:CC"]], "identifiers": [], "area_id": "haustur"},
+                {"id": "dev_g1", "connections": [["mac", "34:94:54:70:b3:3d"]], "identifiers": [], "area_id": "garage"},
+                {"id": "dev_g2", "connections": [["mac", "cc:7b:5c:0b:de:44"]], "identifiers": [], "area_id": "garage"},
+                {"id": "dev_gt", "connections": [["mac", "d4:d4:da:ec:9a:30"]], "identifiers": [], "area_id": None},
+            ]
+        }
+    }
+    area_registry = {
+        "data": {"areas": [
+            {"id": "garage", "name": "Garage"},
+            {"id": "haustur", "name": "Haustür"},
+            {"id": "bedroom", "name": "Gästezimmer"},
+        ]}
+    }
+    (storage / "core.entity_registry").write_text(json.dumps(entity_registry), encoding="utf-8")
+    (storage / "core.device_registry").write_text(json.dumps(device_registry), encoding="utf-8")
+    (storage / "core.area_registry").write_text(json.dumps(area_registry), encoding="utf-8")
+    (storage / "google_assistant").write_text(
+        json.dumps({"data": {"agent_user_ids": {"agent-123": {}}}}), encoding="utf-8"
+    )
+    (ha_dir / "google_assistant_entities.yaml").write_text(
+        "sensor.byd_state_of_charge:\n"
+        "  name: BYD Speicher Ladezustand\n"
+        "  room: Technikraum\n"
+        "  expose: true\n"
+        "  aliases:\n"
+        "    - BYD Batterie\n"
+        "    - Hausakku\n",
+        encoding="utf-8",
+    )
+    return ha_dir
+
+
+def _ga_devices() -> list[Device]:
+    return [
+        Device(id="44:17:93:aa:c5:cc", mac="44:17:93:aa:c5:cc", type="shelly_gen2", name="Haustüre", room="Haustür"),
+        Device(id="34:94:54:70:b3:3d", mac="34:94:54:70:b3:3d", type="shelly_gen1", name="Garagentor 1", room="Garage"),
+        Device(id="cc:7b:5c:0b:de:44", mac="cc:7b:5c:0b:de:44", type="shelly_gen2", name="Garagentor2", room="Garage"),
+        Device(id="d4:d4:da:ec:9a:30", mac="d4:d4:da:ec:9a:30", type="shelly_gen2", name="Gefriertruhe", room="Keller"),
+        Device(id="ha_climate:trv", type="ha_climate", name="Heizung Bad", room="Bad",
+               ha_entity_id="climate.shellyblutrv_abc"),
+    ]
+
+
+def _ga_states() -> list[dict]:
+    names = {
+        "switch.hausture": "Haustür Relais",
+        "switch.garagentor_1": "Garagentor 1",
+        "switch.shellyplus1_cc7b5c0bde44": "shellyplus1",
+        "switch.shellyplusplugs_d4d4daec9a30_gefrierschrank": "Gefrierschrank",
+        "switch.marcus_s24_internetzugang": "Marcus S24 Internetzugang",
+        "light.gaestezimmer_lampe": "Gästezimmer Lampe",
+        "climate.shellyblutrv_abc": "TRV",
+        "lock.haustuer": "Haustür",
+        "lock.garagentor_1": "Garagentor 1",
+        "lock.garagentor_2": "Garagentor 2",
+        "sensor.byd_state_of_charge": "BYD SoC",
+        "sensor.irrelevant": "Irgendwas",
+    }
+    return [
+        {"entity_id": eid, "state": "locked" if eid.startswith("lock.") else "off",
+         "attributes": {"friendly_name": name}}
+        for eid, name in names.items()
+    ]
+
+
+def test_google_assistant_pin_validation_and_roundtrip(tmp_path: Path) -> None:
+    from app.google_assistant import (
+        GoogleAssistantConfigError,
+        read_google_pin,
+        validate_pin,
+        write_google_pin,
+    )
+
+    assert validate_pin("0601") == "0601"
+    assert validate_pin(" 123456 ") == "123456"
+    for bad in ("12a4", "123", "1234567", "", None, "12 34"):
+        with pytest.raises(GoogleAssistantConfigError):
+            validate_pin(bad)
+
+    write_google_pin(tmp_path, "0601")
+    raw = (tmp_path / "google_assistant_pin.yaml").read_text(encoding="utf-8")
+    assert '"0601"' in raw  # always quoted -> leading zero survives YAML parsing
+    assert read_google_pin(tmp_path) == "0601"
+    import yaml as _yaml
+    assert _yaml.safe_load(raw) == "0601"
+
+
+def test_google_assistant_payload_maps_app_names_and_blocks_relays(tmp_path: Path) -> None:
+    from app.google_assistant import build_entity_config_entries, build_google_assistant_payload
+
+    ha_dir = _ga_fake_ha_config(tmp_path)
+    payload = build_google_assistant_payload(
+        ha_config_dir=ha_dir, ha_states=_ga_states(), devices=_ga_devices()
+    )
+    by_id = {e["entity_id"]: e for e in payload["entities"]}
+
+    assert "sensor.irrelevant" not in by_id
+    assert by_id["sensor.byd_state_of_charge"]["exposed"] is True
+    assert by_id["sensor.byd_state_of_charge"]["effective_name"] == "BYD Speicher Ladezustand"
+    assert by_id["sensor.byd_state_of_charge"]["name_source"] == "yaml"
+    assert by_id["sensor.byd_state_of_charge"]["category"] == "sensor_other"
+
+    # Locks adopt name & room from the Offline Home Shelly device and are PIN-protected
+    assert by_id["lock.haustuer"]["effective_name"] == "Haustüre"
+    assert by_id["lock.haustuer"]["room"] == "Haustür"
+    assert by_id["lock.haustuer"]["pin_protected"] is True
+    assert by_id["lock.garagentor_2"]["effective_name"] == "Garagentor2"
+    assert by_id["lock.garagentor_2"]["name_source"] == "offline_home"
+    assert payload["entities"][0]["category"] == "lock"
+
+    # Raw relays: name via MAC mapping, but hard-blocked
+    for eid, repl in (
+        ("switch.hausture", "lock.haustuer"),
+        ("switch.garagentor_1", "lock.garagentor_1"),
+        ("switch.shellyplus1_cc7b5c0bde44", "lock.garagentor_2"),
+    ):
+        assert by_id[eid]["blocked"] is True
+        assert by_id[eid]["replacement_entity_id"] == repl
+        assert by_id[eid]["exposed"] is False
+    assert by_id["switch.shellyplus1_cc7b5c0bde44"]["effective_name"] == "Garagentor2"
+
+    # MAC mapping + caution; FRITZ switch on the same HA device is system and NOT renamed
+    gt = by_id["switch.shellyplusplugs_d4d4daec9a30_gefrierschrank"]
+    assert gt["effective_name"] == "Gefriertruhe"
+    assert gt["caution_reason"]
+    fritz = by_id["switch.marcus_s24_internetzugang"]
+    assert fritz["is_system"] is True
+    assert fritz["name_source"] == "ha"
+
+    # ha_entity_id mapping + HA area fallback
+    assert by_id["climate.shellyblutrv_abc"]["effective_name"] == "Heizung Bad"
+    assert by_id["climate.shellyblutrv_abc"]["category"] == "climate"
+    assert by_id["light.gaestezimmer_lampe"]["room"] == "Gästezimmer"
+    assert by_id["light.gaestezimmer_lampe"]["name_source"] == "ha"
+
+    entries, warnings = build_entity_config_entries(
+        [
+            "lock.haustuer",
+            "switch.hausture",
+            "switch.garagentor_1",
+            "sensor.byd_state_of_charge",
+            "light.gaestezimmer_lampe",
+            "sensor.does_not_exist",
+        ],
+        payload["entities"],
+        {"sensor.byd_state_of_charge": {"aliases": ["BYD Batterie", "Hausakku"]}},
+    )
+    assert list(entries)[0] == "lock.haustuer"
+    assert entries["lock.haustuer"] == {"name": "Haustüre", "room": "Haustür", "expose": True}
+    assert entries["sensor.byd_state_of_charge"]["aliases"] == ["BYD Batterie", "Hausakku"]
+    assert entries["light.gaestezimmer_lampe"]["name"] == "Gästezimmer Lampe"
+    # Blocked relays never exposed – only written as expose: false
+    for eid in ("switch.hausture", "switch.garagentor_1", "switch.shellyplus1_cc7b5c0bde44"):
+        assert entries[eid] == {"expose": False}
+    assert "sensor.does_not_exist" not in entries
+    assert len(warnings) == 3
+
+
+def test_google_assistant_api_save_check_reload_sync_and_rollback(tmp_path: Path) -> None:
+    import yaml as _yaml
+
+    ha_dir = _ga_fake_ha_config(tmp_path)
+    settings = AppSettings(
+        data_dir=tmp_path / "data",
+        devices_file=tmp_path / "data" / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+        ha_config_dir=ha_dir,
+    )
+    app = create_app(settings)
+    runtime = app.state.runtime
+    with TestClient(app) as client:
+        for dev in _ga_devices():
+            runtime.store._devices[dev.id] = dev
+
+        # Standalone (no HA token): GET works, POST writes files but cannot reload
+        data = client.get("/api/google-assistant/config").json()
+        assert data["ha_config_available"] is True
+        assert data["pin"] is None and data["pin_is_placeholder"] is True
+        assert data["exposed_count"] == 1
+
+        bad = client.post("/api/google-assistant/config", json={"pin": "12ab", "exposed_entity_ids": []})
+        assert bad.status_code == 422
+        assert not (ha_dir / "google_assistant_pin.yaml").exists()
+
+        # Connected HA: verify call order check_config -> reload -> request_sync
+        calls: list[str] = []
+        check_result = {"result": "valid", "errors": None}
+
+        async def fake_request(session, method, path, *, json_body=None, timeout=4.0):
+            calls.append(f"{method} {path}")
+            if path == "/config/core/check_config":
+                return 200, json.dumps(check_result)
+            return 404, ""
+
+        async def fake_service(session, domain, service, data, *, timeout=5.0):
+            calls.append(f"{domain}.{service}:{json.dumps(data, sort_keys=True)}")
+            return True
+
+        async def fake_states(session, *, timeout=5.0):
+            return _ga_states()
+
+        runtime.ha_client.token = "test-token"
+        with patch.object(runtime.ha_client, "_request", side_effect=fake_request), \
+             patch.object(runtime.ha_client, "call_service", side_effect=fake_service), \
+             patch.object(runtime.ha_client, "fetch_all_states", side_effect=fake_states):
+            resp = client.post(
+                "/api/google-assistant/config",
+                json={
+                    "pin": "0601",
+                    "exposed_entity_ids": [
+                        "lock.haustuer", "lock.garagentor_1", "lock.garagentor_2",
+                        "switch.hausture", "switch.shellyplus1_cc7b5c0bde44",
+                        "sensor.byd_state_of_charge",
+                    ],
+                },
+            )
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            assert body["checked"] and body["reloaded"] and body["synced"]
+            assert body["exposed_count"] == 4
+            assert calls == [
+                "POST /config/core/check_config",
+                "google_assistant.reload:{}",
+                'google_assistant.request_sync:{"agent_user_id": "agent-123"}',
+            ]
+            assert (ha_dir / "google_assistant_pin.yaml").read_text(encoding="utf-8").strip().endswith('"0601"')
+            written = _yaml.safe_load((ha_dir / "google_assistant_entities.yaml").read_text(encoding="utf-8"))
+            assert written["lock.garagentor_2"] == {"name": "Garagentor2", "room": "Garage", "expose": True}
+            assert written["switch.hausture"] == {"expose": False}
+            assert written["switch.shellyplus1_cc7b5c0bde44"] == {"expose": False}
+            assert written["sensor.byd_state_of_charge"]["aliases"] == ["BYD Batterie", "Hausakku"]
+            assert body["config"]["pin"] == "0601"
+            assert body["config"]["pin_is_placeholder"] is False
+
+            # Invalid HA config -> rollback to previous files, no reload
+            before_entities = (ha_dir / "google_assistant_entities.yaml").read_text(encoding="utf-8")
+            before_pin = (ha_dir / "google_assistant_pin.yaml").read_text(encoding="utf-8")
+            check_result.update({"result": "invalid", "errors": "Invalid config for google_assistant"})
+            calls.clear()
+            resp = client.post(
+                "/api/google-assistant/config",
+                json={"pin": "9876", "exposed_entity_ids": ["light.gaestezimmer_lampe"]},
+            )
+            assert resp.status_code == 400
+            assert "zurückgerollt" in resp.json()["detail"]
+            assert calls == ["POST /config/core/check_config"]
+            assert (ha_dir / "google_assistant_entities.yaml").read_text(encoding="utf-8") == before_entities
+            assert (ha_dir / "google_assistant_pin.yaml").read_text(encoding="utf-8") == before_pin
+        runtime.ha_client.token = None
+
+
+def test_google_assistant_ui_is_edit_mode_only() -> None:
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    js = (static_dir / "app.js").read_text(encoding="utf-8")
+    assert 'id="ga-open-btn"' in html
+    btn_start = html.index('id="ga-open-btn"')
+    assert "admin-only" in html[btn_start - 120 : btn_start + 200]
+    assert 'id="ga-modal-backdrop"' in html
+    assert "PIN-geschützt" in js
+    assert "Gesperrt (PIN-Pflicht über Schloss)" in js
+    assert "Dauerverbraucher" in js
+    assert "Name aus App" in js
+    assert "System-Schalter anzeigen" in js
+    open_fn = js[js.index("async function openGoogleAssistantModal"):]
+    assert open_fn.index("state.familyMode") < 200
+    save_fn = js[js.index("async function saveGoogleAssistantConfig"):]
+    assert save_fn.index("state.familyMode") < 200
