@@ -110,6 +110,14 @@
   const elShellyFwCloseBtn = document.getElementById("shelly-fw-close-btn");
   const elShellyFwSubtitle = document.getElementById("shelly-fw-modal-subtitle");
   const elShellyFwBody = document.getElementById("shelly-fw-modal-body");
+  const elCaretakerOpenBtn = document.getElementById("caretaker-open-btn");
+  const elCaretakerWarnBadge = document.getElementById("caretaker-warn-badge");
+  const elCaretakerBackdrop = document.getElementById("caretaker-modal-backdrop");
+  const elCaretakerCloseBtn = document.getElementById("caretaker-close-btn");
+  const elCaretakerSubtitle = document.getElementById("caretaker-modal-subtitle");
+  const elCaretakerHelpBtn = document.getElementById("caretaker-help-btn");
+  const elCaretakerHelpPanel = document.getElementById("caretaker-help-panel");
+  const elCaretakerBody = document.getElementById("caretaker-modal-body");
   const elConnectionStatus = document.getElementById("connection-status");
   const elConnectionDot = document.getElementById("connection-dot");
   const elConnectionLabel = document.getElementById("connection-label");
@@ -255,6 +263,13 @@
   let longPressTriggered = false;
   let dragState = null;
   let pendingRenderAfterDrag = false;
+  let caretakerData = null;
+  let caretakerDraft = null;
+  let caretakerTab = "checks";
+  let caretakerLoading = false;
+  let caretakerSaving = false;
+  let caretakerDirty = false;
+  let caretakerHelpOpen = false;
 
   const TYPE_LABELS = {
     shelly_gen2: "Shelly (Gen2/3/4 · WebSocket)",
@@ -270,6 +285,7 @@
     ha_pc: "Computer (Wake-on-LAN)",
     ha_smoke: "Rauchmelder (Shelly Plus Smoke)",
     shelly_button: "Shelly Button1 (Taster)",
+    ha_caretaker: "Smartphone-Hausmeister",
   };
 
   function isSwitchable(device) {
@@ -305,7 +321,8 @@
       device.type === "ha_powerstation" ||
       device.type === "ha_pc" ||
       device.type === "ha_smoke" ||
-      device.type === "shelly_button"
+      device.type === "shelly_button" ||
+      device.type === "ha_caretaker"
     );
   }
 
@@ -318,6 +335,7 @@
       device.type === "ha_pc" ||
       device.type === "ha_smoke" ||
       device.type === "shelly_button" ||
+      device.type === "ha_caretaker" ||
       hasCapability(device, "blu_gateway") ||
       hasCapability(device, "printer_ink") ||
       hasCapability(device, "router_guest_wifi")
@@ -439,6 +457,13 @@
         <rect x="3" y="4" width="18" height="12" rx="2"/>
         <path d="M8 20h8"/>
         <path d="M12 16v4"/>
+      </svg>`;
+    }
+
+    if (device.type === "ha_caretaker") {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>
+        <path d="m9 12 2 2 4-4"/>
       </svg>`;
     }
 
@@ -644,7 +669,7 @@
     }
     const type = String(device.type || "").toLowerCase();
     if (type === "ha_camera") return "camera";
-    if (type === "ha_smoke" || type === "shelly_button") return "safety";
+    if (type === "ha_smoke" || type === "shelly_button" || type === "ha_caretaker") return "safety";
     if (type === "ha_climate") return "climate";
     if (type === "fronius" || type === "ha_wallbox" || type === "ha_powerstation") return "energy";
     if (type === "ha_pc" || hasCapability(device, "printer_ink")) return "media";
@@ -887,6 +912,12 @@
       if (!elModalBackdrop.classList.contains("hidden")) {
         closeEditModal();
       }
+      if (caretakerTab === "settings") {
+        caretakerTab = "checks";
+      }
+    }
+    if (elCaretakerBackdrop && !elCaretakerBackdrop.classList.contains("hidden")) {
+      renderCaretakerModal();
     }
   }
 
@@ -1678,6 +1709,7 @@
       return;
     }
     updateScanUi();
+    updateCaretakerBadge();
     updateRecordingsHeaderUi();
     renderEnergyBar();
     renderFilterPills();
@@ -1787,7 +1819,19 @@
           else if (extra.button_color === "black") tileClasses.push("is-button-black");
           if (extra.low_battery) tileClasses.push("is-warn");
         }
+        else if (device.type === "ha_caretaker") {
+          tileClasses.push("type-caretaker");
+          const sev = extra.enabled === false ? "paused" : (extra.overall_severity || "ok");
+          tileClasses.push(`is-${sev}`);
+        }
         else if (!switchable) tileClasses.push("type-web");
+        if (
+          (device.type === "shelly_gen1" || device.type === "shelly_gen2") &&
+          extra.door_sensor_present &&
+          extra.door_open === true
+        ) {
+          tileClasses.push("is-door-open");
+        }
         if (!isOnline) tileClasses.push("is-offline");
         if (isBusy) tileClasses.push("is-busy");
         if (switchable && safetyMode === "readonly") tileClasses.push("is-readonly");
@@ -1920,9 +1964,13 @@
               statePrefixHtml = `<span class="tile-color-dot" style="background:rgb(${r},${g},${b})" aria-hidden="true"></span>`;
             }
           } else if (device.is_on === false) {
-            stateLabel = "Aus";
+            stateLabel = extra.door_sensor_present
+              ? (extra.door_open ? "🔓 Tor OFFEN" : "🔒 Geschlossen")
+              : "Aus";
           } else {
-            stateLabel = "Bereit";
+            stateLabel = extra.door_sensor_present
+              ? (extra.door_open ? "🔓 Tor OFFEN" : "🔒 Geschlossen")
+              : "Bereit";
           }
           if (isOnline && typeof extra.timer_remaining === "number" && extra.timer_remaining > 0) {
             const mins = Math.max(1, Math.ceil(extra.timer_remaining / 60));
@@ -1998,6 +2046,15 @@
             rightBadgeHtml = `<span class="tile-power ${isLow ? "is-low-bat" : ""}" title="Batteriestand">${isLow ? "🪫" : "🔋"} ${batPct} %</span>`;
           } else if (device.ip) {
             rightBadgeHtml = `<span class="tile-power">${escapeHtml(device.ip)}</span>`;
+          }
+        } else if (device.type === "ha_caretaker") {
+          stateLabel = extra.summary || (extra.enabled === false ? "Pausiert" : "Bereit");
+          const totalP = typeof extra.presence_total_count === "number" ? extra.presence_total_count : 0;
+          const homeP = typeof extra.presence_home_count === "number" ? extra.presence_home_count : 0;
+          if (totalP > 0) {
+            rightBadgeHtml = extra.all_away
+              ? `<span class="tile-power" title="Alle Familien-Smartphones abwesend">🌙 Abwesend</span>`
+              : `<span class="tile-power" title="Aktuell anwesende Familien-Smartphones">🏠 ${homeP}/${totalP}</span>`;
           }
         } else {
           stateLabel = "Weboberfläche ↗";
@@ -2109,6 +2166,27 @@
           } else {
             froniusTileBadge = `<span class="fronius-tile-badge is-info">📡 ${trvCnt} TRV · ${sensCnt} Sens.</span>`;
           }
+        } else if (device.type === "ha_caretaker") {
+          if (extra.enabled === false) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-neutral">⏸ Pausiert</span>`;
+          } else if ((extra.critical_count || 0) > 0) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-error">🚨 ${extra.critical_count} Kritisch</span>`;
+          } else if ((extra.warning_count || 0) > 0) {
+            const wCnt = extra.warning_count;
+            froniusTileBadge = `<span class="fronius-tile-badge is-calibrating">⚠ ${wCnt} Warnung${wCnt === 1 ? "" : "en"}</span>`;
+          } else if ((extra.info_count || 0) > 0) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-info">ℹ️ ${extra.info_count} Hinweis${extra.info_count === 1 ? "" : "e"}</span>`;
+          } else {
+            froniusTileBadge = `<span class="fronius-tile-badge is-ok">✅ Alles OK</span>`;
+          }
+        } else if (
+          (device.type === "shelly_gen1" || device.type === "shelly_gen2") &&
+          extra.door_sensor_present
+        ) {
+          froniusTileBadge =
+            extra.door_open === true
+              ? `<span class="fronius-tile-badge is-error" title="Magnetsensor am Tor meldet OFFEN">🔓 OFFEN</span>`
+              : `<span class="fronius-tile-badge is-ok" title="Magnetsensor am Tor meldet Geschlossen">🔒 Geschlossen</span>`;
         } else if (device.type === "ha_climate" && extra.local_rpc) {
           froniusTileBadge = `<span class="fronius-tile-badge is-ok" title="Direkte lokale Offline-Steuerung über Shelly BLU Gateway">📡 Lokal</span>`;
         }
@@ -4197,6 +4275,15 @@
       } else if (msg.type === "device_update" && msg.device) {
         upsertDevice(msg.device);
         renderDevices();
+        if (
+          msg.device.type === "ha_caretaker" &&
+          elCaretakerBackdrop &&
+          !elCaretakerBackdrop.classList.contains("hidden") &&
+          caretakerTab !== "settings" &&
+          !caretakerDirty
+        ) {
+          loadCaretakerState({ preserveDraft: true }).catch(() => {});
+        }
       } else if (msg.type === "energy_update") {
         state.energy = msg.energy || null;
         renderEnergyBar();
@@ -5425,6 +5512,10 @@
 
   function openDetailModal(device) {
     if (!elDetailBackdrop || !device) return;
+    if (device.type === "ha_caretaker") {
+      openCaretakerModal();
+      return;
+    }
     activeDetailDeviceId = device.id;
     routerMeshOpen = false;
     routerMeshFilter = "all";
@@ -9318,7 +9409,10 @@
     const detailBtn = target.closest(".detail-btn");
     if (detailBtn) {
       const dev = state.devices.find((d) => d.id === detailBtn.dataset.detailId);
-      if (dev) openDetailModal(dev);
+      if (dev) {
+        if (dev.type === "ha_caretaker") openCaretakerModal();
+        else openDetailModal(dev);
+      }
       return;
     }
     const favBtn = target.closest(".fav-btn");
@@ -9341,7 +9435,9 @@
     const device = state.devices.find((d) => d.id === tile.dataset.deviceId);
     if (!device) return;
 
-    if (isCamera(device)) {
+    if (device.type === "ha_caretaker") {
+      openCaretakerModal();
+    } else if (isCamera(device)) {
       openCameraModal(device, { isDoorbell: false });
     } else if (opensDetailDirectly(device)) {
       openDetailModal(device);
@@ -10266,6 +10362,10 @@
       closeConfirmModal();
     } else if (elDetailBackdrop && !elDetailBackdrop.classList.contains("hidden")) {
       closeDetailModal();
+    } else if (elShellyFwBackdrop && !elShellyFwBackdrop.classList.contains("hidden")) {
+      closeShellyFwModal();
+    } else if (elCaretakerBackdrop && !elCaretakerBackdrop.classList.contains("hidden")) {
+      closeCaretakerModal();
     } else if (elNavDrawerBackdrop && !elNavDrawerBackdrop.classList.contains("hidden")) {
       closeNavDrawer();
     } else if (elRecordingsBackdrop && !elRecordingsBackdrop.classList.contains("hidden")) {
@@ -10357,6 +10457,10 @@
     }
     if (elShellyFwBackdrop && !elShellyFwBackdrop.classList.contains("hidden")) {
       closeShellyFwModal();
+      return true;
+    }
+    if (elCaretakerBackdrop && !elCaretakerBackdrop.classList.contains("hidden")) {
+      closeCaretakerModal();
       return true;
     }
     if (!elModalBackdrop.classList.contains("hidden")) {
@@ -10744,6 +10848,1165 @@
           : ""
       }
     `;
+  }
+
+  // =========================================================================
+  // Smartphone-Hausmeister (3-Tab Zentrale, Bearbeitungsmodus-gesperrte Konfig)
+  // =========================================================================
+  const CT_PARAM_META = {
+    inactivity_minutes: { label: "Kamera-Inaktivität (Min.)", type: "number", min: 1, max: 240, step: 1 },
+    evening_check_time: { label: "Abend-Check Uhrzeit", type: "time" },
+    max_open_min: { label: "Max. Offen-Dauer (Min.)", type: "number", min: 1, max: 360, step: 1 },
+    below_outdoor_c: { label: "Nur unter Außentemp. (°C)", type: "number", min: -25, max: 30, step: 0.5 },
+    min_battery_pct: { label: "Batterie-Warnschwelle (%)", type: "number", min: 1, max: 80, step: 1 },
+    min_ww_temp_c: { label: "Warmwasser-Min. (°C)", type: "number", min: 20, max: 65, step: 0.5 },
+    min_daily_cop: { label: "Tages-COP Minimum", type: "number", min: 1.0, max: 5.0, step: 0.1 },
+    min_heat_kwh: { label: "Ab Tageswärme (kWh)", type: "number", min: 0.5, max: 50, step: 0.5 },
+    min_outdoor_c: { label: "Ab Außentemperatur (°C)", type: "number", min: -25, max: 20, step: 0.5 },
+    zero_hours: { label: "Null-Ertrag Dauer (Std.)", type: "number", min: 1, max: 12, step: 1 },
+    min_forecast_kwh: { label: "Ab PV-Prognose (kWh)", type: "number", min: 1, max: 50, step: 0.5 },
+    max_cell_delta_mv: { label: "BYD Zelldrift max. (mV)", type: "number", min: 10, max: 500, step: 5 },
+    low_w_threshold: { label: "Leerlauf-Grenze (< W)", type: "number", min: 0.2, max: 30, step: 0.5 },
+    low_w_minutes: { label: "Stillstand-Dauer (Min.)", type: "number", min: 15, max: 480, step: 5 },
+    high_w_threshold: { label: "Dauerlauf-Grenze (> W)", type: "number", min: 40, max: 500, step: 5 },
+    high_w_minutes: { label: "Dauerlauf-Dauer (Min.)", type: "number", min: 30, max: 480, step: 5 },
+    max_pi_temp_c: { label: "Raspberry Pi Max-Temp. (°C)", type: "number", min: 45, max: 95, step: 1 },
+    min_ink_pct: { label: "Tinten-Warnschwelle (%)", type: "number", min: 1, max: 50, step: 1 },
+    idle_minutes: { label: "PV-Leerlauf Dauer (Min.)", type: "number", min: 10, max: 360, step: 5 },
+    min_surplus_w: { label: "Min. PV-Überschuss (W)", type: "number", min: 500, max: 10000, step: 100 },
+    max_on_minutes: { label: "Max. Einschaltdauer (Min.)", type: "number", min: 15, max: 720, step: 5 },
+    watch_schuhtrockner: { label: "Schuhtrockner überwachen", type: "bool" },
+    watch_raeucherkammer: { label: "Heizung Räucherkammer überwachen", type: "bool" },
+  };
+
+  function deepCloneJson(obj) {
+    try {
+      return JSON.parse(JSON.stringify(obj));
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function updateCaretakerBadge() {
+    if (!elCaretakerWarnBadge) return;
+    const tile = state.devices.find((d) => d.type === "ha_caretaker");
+    const ex = (tile && tile.extra) || {};
+    const crit = Number(ex.critical_count || 0);
+    const warn = Number(ex.warning_count || 0);
+    const count = crit + warn;
+    if (count > 0 && ex.enabled !== false) {
+      elCaretakerWarnBadge.textContent = String(count);
+      elCaretakerWarnBadge.classList.remove("hidden");
+      elCaretakerWarnBadge.classList.toggle("is-crit", crit > 0);
+      elCaretakerWarnBadge.classList.toggle("is-warn", crit === 0 && warn > 0);
+    } else {
+      elCaretakerWarnBadge.classList.add("hidden");
+      elCaretakerWarnBadge.classList.remove("is-crit", "is-warn");
+    }
+  }
+
+  function setCaretakerHelpOpen(open) {
+    caretakerHelpOpen = Boolean(open);
+    if (!elCaretakerHelpPanel || !elCaretakerHelpBtn) return;
+    elCaretakerHelpPanel.classList.toggle("hidden", !caretakerHelpOpen);
+    elCaretakerHelpBtn.classList.toggle("active", caretakerHelpOpen);
+    elCaretakerHelpBtn.setAttribute("aria-expanded", String(caretakerHelpOpen));
+    if (caretakerHelpOpen) {
+      elCaretakerHelpPanel.innerHTML = renderHelpPanelHtml(
+        {
+          title: "Hilfe: Smartphone-Hausmeister",
+          intro:
+            "Der Hausmeister überwacht rund um die Uhr 7 Fachbereiche deterministisch, schont im Abwesenheits-Modus Licht & Heizung und sendet auf Wunsch abends einen Tagesbericht.",
+          blocks: [
+            {
+              heading: "📊 Tab 1 · Live-Checks & Anwesenheit",
+              items: [
+                "<strong>Familien-Anwesenheit:</strong> Zeigt anhand der FRITZ!Box-Tracker (Ivonne S23, Marcus S24, Ralf Fold 8, opt. Simon A56), wer gerade daheim ist.",
+                "<strong>Live-Befunde:</strong> Kritische Meldungen, Warnungen und Hinweise lassen sich mit einem Tipp prüfen oder direkt zur betroffenen Kachel öffnen.",
+              ],
+            },
+            {
+              heading: "🛡️ Garagentor-Sicherheitskette (Nest Mini & Kamera)",
+              items: [
+                "<strong>Magnetsensoren:</strong> Beide Tore melden lokal über die Shelly-Add-ons <em>Geschlossen</em> oder <em>OFFEN</em>.",
+                "<strong>Vorwarnung & Kamera-Stopp:</strong> Ist <em>Push & Schließen</em> aktiv, warnt optional zuerst der Nest Mini / Flur Hub per Sprachansage; vor dem Impuls wird erneut die Garagen-Kamera auf Bewegung geprüft.",
+                "<strong>Reversierschutz:</strong> Nach dem Einzelimpuls wartet der Hausmeister die Nachprüfzeit (Standard 60 s) ab — steht das Tor wegen Hindernis weiter offen, erfolgt sofort ein Notfall-Push statt eines blinden 2. Impulses.",
+              ],
+            },
+            {
+              heading: "⚙️ Tab 3 · Strenger Bearbeitungsmodus & Ruhezeit",
+              items: [
+                "<strong>Bearbeitungs-Schutz:</strong> Alle Schwellenwerte, Push-Ziele, Lautsprecher und Aktions-Buttons sind strikt nur im entsperrten Bearbeitungsmodus sichtbar und bedienbar.",
+                "<strong>Ruhezeit (22:00–07:00):</strong> Normale Hinweise warten; nur echte Notfälle (Rauchalarm, Gefriertruhe, Garagentor, Shelly-Überlast/Hitze) durchbrechen die Ruhezeit.",
+              ],
+            },
+          ],
+          warning:
+            "Tipp: Falls ein Garagentor im geschlossenen Zustand fälschlich „OFFEN“ anzeigt, einfach im Tab ⚙️ Wächter & Parameter den Haken „Kontakt invertieren“ setzen.",
+        },
+        "caretaker"
+      );
+    }
+  }
+
+  function closeCaretakerModal() {
+    if (!elCaretakerBackdrop) return;
+    elCaretakerBackdrop.classList.add("hidden");
+    setCaretakerHelpOpen(false);
+    document.body.style.overflow = "";
+  }
+
+  async function openCaretakerModal() {
+    if (!elCaretakerBackdrop) return;
+    closeNavDrawer();
+    if (state.familyMode && caretakerTab === "settings") {
+      caretakerTab = "checks";
+    }
+    setCaretakerHelpOpen(false);
+    elCaretakerBackdrop.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    renderCaretakerModal();
+    await loadCaretakerState({ preserveDraft: caretakerDirty });
+  }
+
+  async function loadCaretakerState({ preserveDraft = false } = {}) {
+    if (caretakerLoading) return;
+    caretakerLoading = true;
+    renderCaretakerModal();
+    try {
+      const resp = await fetch("./api/caretaker", { cache: "no-store" });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      caretakerData = data;
+      if (!preserveDraft || !caretakerDraft) {
+        caretakerDraft = deepCloneJson(data.config || {});
+        caretakerDirty = false;
+      }
+      loadDevices().catch(() => {});
+    } catch (err) {
+      showToast(`Hausmeister-Daten konnten nicht geladen werden: ${err.message}`, "error");
+    } finally {
+      caretakerLoading = false;
+      renderCaretakerModal();
+    }
+  }
+
+  async function runCaretakerManualCheck() {
+    if (caretakerLoading) return;
+    caretakerLoading = true;
+    renderCaretakerModal();
+    try {
+      const resp = await fetch("./api/caretaker/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ allow_actions: false }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      caretakerData = data;
+      showToast("Live-Check aktualisiert", "success");
+      await loadDevices();
+    } catch (err) {
+      showToast(`Prüfung fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      caretakerLoading = false;
+      renderCaretakerModal();
+    }
+  }
+
+  async function runCaretakerReport(sendPush) {
+    if (state.familyMode) {
+      showToast("Nur im Bearbeitungsmodus möglich.", "info");
+      return;
+    }
+    if (caretakerSaving) return;
+    caretakerSaving = true;
+    renderCaretakerModal();
+    try {
+      const resp = await fetch("./api/caretaker/report", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ send_push: Boolean(sendPush) }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      if (data.caretaker) {
+        caretakerData = data.caretaker;
+      }
+      showToast(
+        sendPush ? "Tagesbericht erstellt & als Push gesendet" : "Tagesbericht aktualisiert",
+        "success"
+      );
+      await loadDevices();
+    } catch (err) {
+      showToast(`Tagesbericht fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      caretakerSaving = false;
+      renderCaretakerModal();
+    }
+  }
+
+  async function testCaretakerPush() {
+    if (state.familyMode) {
+      showToast("Nur im Bearbeitungsmodus möglich.", "info");
+      return;
+    }
+    try {
+      const resp = await fetch("./api/caretaker/test-push", { method: "POST" });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      if ((data.sent || 0) > 0) {
+        showToast(`Test-Push an ${data.sent} Smartphone(s) gesendet`, "success");
+      } else {
+        showToast(data.detail || "Kein aktives Push-Ziel in Home Assistant erreicht", "info");
+      }
+      await loadCaretakerState({ preserveDraft: true });
+    } catch (err) {
+      showToast(`Test-Push fehlgeschlagen: ${err.message}`, "error");
+    }
+  }
+
+  async function testCaretakerTts() {
+    if (state.familyMode) {
+      showToast("Nur im Bearbeitungsmodus möglich.", "info");
+      return;
+    }
+    const ga = (caretakerDraft && caretakerDraft.garage) || {};
+    const players = Array.isArray(ga.tts_players) ? ga.tts_players : [];
+    const rawMsg =
+      String(ga.tts_message || "Achtung! {door} schließt in wenigen Sekunden.").replace(
+        "{door}",
+        "Garagentor 1"
+      );
+    if (!players.length) {
+      showToast("Bitte zuerst mindestens einen Lautsprecher (z. B. Nest Mini) auswählen.", "info");
+      return;
+    }
+    try {
+      const resp = await fetch("./api/caretaker/test-tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: rawMsg, players }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      if ((data.spoken || 0) > 0) {
+        showToast(`Test-Durchsage auf ${data.spoken} Lautsprecher(n) gestartet`, "success");
+      } else {
+        showToast(data.detail || "Kein TTS-Lautsprecher konnte angesprochen werden", "info");
+      }
+      await loadCaretakerState({ preserveDraft: true });
+    } catch (err) {
+      showToast(`Test-Durchsage fehlgeschlagen: ${err.message}`, "error");
+    }
+  }
+
+  async function saveCaretakerDraft() {
+    if (state.familyMode) {
+      showToast("Nur im Bearbeitungsmodus speicherbar.", "info");
+      return;
+    }
+    if (!caretakerDraft || caretakerSaving) return;
+    caretakerSaving = true;
+    renderCaretakerModal();
+    try {
+      const resp = await fetch("./api/caretaker/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ config: caretakerDraft }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      caretakerData = data;
+      caretakerDraft = deepCloneJson(data.config || caretakerDraft);
+      caretakerDirty = false;
+      showToast("Hausmeister-Einstellungen gespeichert", "success");
+      await loadDevices();
+    } catch (err) {
+      showToast(`Speichern fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      caretakerSaving = false;
+      renderCaretakerModal();
+    }
+  }
+
+  function renderCaretakerTabChecks(data) {
+    const cfg = data.config || {};
+    const summary = data.summary || {};
+    const presence = data.presence || {};
+    const findings = Array.isArray(data.findings) ? data.findings : [];
+    const doors = Array.isArray(data.garage_doors) ? data.garage_doors : [];
+    const domLabels = data.domain_labels || {};
+
+    const overall = cfg.enabled === false ? "paused" : summary.overall_severity || "ok";
+    const heroIcon =
+      overall === "critical"
+        ? "🚨"
+        : overall === "warning"
+          ? "⚠️"
+          : overall === "info"
+            ? "ℹ️"
+            : overall === "paused"
+              ? "⏸"
+              : "✅";
+    const lastCheckStr = (data.eval && data.eval.local_time)
+      ? new Date(data.eval.local_time).toLocaleString("de-DE", {
+          day: "2-digit",
+          month: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : "Wird ermittelt…";
+
+    const trackers = Array.isArray(presence.trackers) ? presence.trackers : [];
+    const enabledTrackers = trackers.filter((t) => t.enabled);
+    const trackerCards = (enabledTrackers.length ? enabledTrackers : trackers)
+      .map((t) => {
+        const stCls =
+          t.state === "home" ? "is-home" : t.state === "away" ? "is-away" : "is-unknown";
+        const stLbl =
+          t.state === "home" ? "🏠 Daheim" : t.state === "away" ? "🚗 Weg" : "❓ Unbekannt";
+        return `
+          <div class="caretaker-presence-chip ${stCls}">
+            <span class="caretaker-presence-name">${escapeHtml(t.label || t.entity_id)}</span>
+            <span class="caretaker-presence-state">${stLbl}</span>
+          </div>
+        `;
+      })
+      .join("");
+
+    const awayNote = presence.all_away
+      ? `Alle abwesend seit ${Math.round(Number(presence.away_minutes || 0))} Min.${
+          presence.heating_setback_active ? " · 🌡️ Heizungs-Absenkung aktiv" : ""
+        }`
+      : `${presence.home_count || 0} von ${presence.total_enabled || 0} Personen daheim`;
+
+    const doorsHtml = doors.length
+      ? `<div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">🚪 Garagentore (Live-Magnetsensor)</span>
+            <span class="detail-section-val">${escapeHtml(((cfg.garage || {}).action_mode === "push_and_close") ? "Auto-Schließen aktiv" : ((cfg.garage || {}).action_mode === "off" ? "Aus" : "Nur Push"))}</span>
+          </div>
+          <div class="caretaker-door-grid">
+            ${doors
+              .map((door) => {
+                const badge = !door.door_sensor_present
+                  ? `<span class="caretaker-pill is-neutral">Kein Sensor</span>`
+                  : door.door_open
+                    ? `<span class="caretaker-pill is-crit">🔓 OFFEN</span>`
+                    : `<span class="caretaker-pill is-ok">🔒 Geschlossen</span>`;
+                return `
+                  <button type="button" class="caretaker-door-card" data-ct-open-device="${escapeHtml(door.id)}">
+                    <div>
+                      <div class="caretaker-door-name">${escapeHtml(door.name)}</div>
+                      <div class="caretaker-door-sub">${escapeHtml(door.ip || door.room || "")}</div>
+                    </div>
+                    ${badge}
+                  </button>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>`
+      : "";
+
+    const alertFindings = findings.filter((f) => f.severity !== "ok");
+    const okFindings = findings.filter((f) => f.severity === "ok");
+
+    const renderFindingCard = (f) => {
+      const sev = f.severity || "ok";
+      const ico = sev === "critical" ? "🚨" : sev === "warning" ? "⚠️" : sev === "info" ? "ℹ️" : "✅";
+      const domTxt = domLabels[f.domain] || f.domain || "";
+      const jumpBtn = f.device_id
+        ? `<button type="button" class="caretaker-jump-btn" data-ct-open-device="${escapeHtml(f.device_id)}">Öffnen ›</button>`
+        : "";
+      return `
+        <div class="caretaker-finding-card sev-${escapeHtml(sev)}">
+          <div class="caretaker-finding-top">
+            <div class="caretaker-finding-title">${ico} ${escapeHtml(f.title || f.watcher_id)}</div>
+            <div class="caretaker-finding-right">
+              <span class="caretaker-domain-tag">${escapeHtml(domTxt)}</span>
+              ${jumpBtn}
+            </div>
+          </div>
+          <div class="caretaker-finding-msg">${escapeHtml(f.message || "")}</div>
+        </div>
+      `;
+    };
+
+    return `
+      <div class="caretaker-hero sev-${escapeHtml(overall)}">
+        <div class="caretaker-hero-main">
+          <div class="caretaker-hero-title">${heroIcon} ${escapeHtml(summary.headline || "Bereit")}</div>
+          <div class="caretaker-hero-sub">
+            Letzter Check: ${escapeHtml(lastCheckStr)}
+            ${data.in_quiet_hours ? " · 🌙 Ruhezeit (nur Notfälle per Push)" : ""}
+          </div>
+        </div>
+        <button type="button" class="detail-pill" data-ct-action="check-now" ${caretakerLoading ? "disabled" : ""}>
+          ${caretakerLoading ? "⏳ Prüfe…" : "🔄 Jetzt prüfen"}
+        </button>
+      </div>
+
+      <div class="detail-section">
+        <div class="detail-section-head">
+          <span class="detail-section-title">🏠 Familien-Anwesenheit</span>
+          <span class="detail-section-val">${escapeHtml(awayNote)}</span>
+        </div>
+        <div class="caretaker-presence-grid">${trackerCards || `<div class="blu-empty">Keine Smartphone-Tracker konfiguriert.</div>`}</div>
+      </div>
+
+      ${doorsHtml}
+
+      <div class="detail-section">
+        <div class="detail-section-head">
+          <span class="detail-section-title">Aktive Hinweise &amp; Meldungen</span>
+          <span class="detail-section-val">${alertFindings.length}</span>
+        </div>
+        <div class="caretaker-findings-list">
+          ${
+            alertFindings.length
+              ? alertFindings.map(renderFindingCard).join("")
+              : `<div class="fw-all-ok">✅ Alle aktiven Wächter melden derzeit keine Störungen oder Auffälligkeiten.</div>`
+          }
+        </div>
+      </div>
+
+      ${
+        okFindings.length
+          ? `<div class="detail-section">
+              <details class="detail-collapsible" ${alertFindings.length === 0 ? "open" : ""}>
+                <summary class="detail-collapsible-summary">✅ Unauffällige Wächter (${okFindings.length})</summary>
+                <div class="detail-collapsible-body caretaker-findings-list">
+                  ${okFindings.map(renderFindingCard).join("")}
+                </div>
+              </details>
+            </div>`
+          : ""
+      }
+    `;
+  }
+
+  function renderCaretakerTabReports(data) {
+    const reports = Array.isArray(data.daily_reports) ? data.daily_reports : [];
+    const latest = reports[0] || null;
+    const older = reports.slice(1);
+    const logs = Array.isArray(data.event_log) ? data.event_log.slice(0, 40) : [];
+
+    const renderReportCard = (rep, isHero = false) => {
+      const kpis = rep.kpis || {};
+      const chipParts = [];
+      if (typeof kpis.pv_day_kwh === "number") chipParts.push(`☀️ ${kpis.pv_day_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh`);
+      if (typeof kpis.byd_soc_pct === "number") chipParts.push(`🔋 ${kpis.byd_soc_pct} %`);
+      if (typeof kpis.vitocal_heat_kwh === "number") chipParts.push(`🔥 ${kpis.vitocal_heat_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh`);
+      if (typeof kpis.vitocal_cop === "number") chipParts.push(`COP ${kpis.vitocal_cop.toLocaleString("de-DE", { maximumFractionDigits: 2 })}`);
+      if (typeof kpis.recordings_today === "number") chipParts.push(`📷 ${kpis.recordings_today} Clips`);
+      if (kpis.presence_text) chipParts.push(`🏠 ${kpis.presence_text}`);
+
+      const srcBadge = rep.source === "gemini"
+        ? `<span class="caretaker-pill is-info">🤖 Gemini</span>`
+        : `<span class="caretaker-pill is-neutral">📴 Offline</span>`;
+
+      return `
+        <div class="caretaker-report-card ${isHero ? "is-hero" : ""}">
+          <div class="caretaker-report-head">
+            <span class="caretaker-report-date">${escapeHtml(rep.label || rep.date || "Bericht")}</span>
+            ${srcBadge}
+          </div>
+          ${chipParts.length ? `<div class="caretaker-kpi-chips">${chipParts.map((c) => `<span>${escapeHtml(c)}</span>`).join("")}</div>` : ""}
+          <div class="caretaker-report-text">${escapeHtml(rep.text || "").replace(/\n/g, "<br>")}</div>
+        </div>
+      `;
+    };
+
+    const logsHtml = logs.length
+      ? logs
+          .map(
+            (ev) => `
+              <div class="caretaker-log-row sev-${escapeHtml(ev.severity || "info")}">
+                <span class="caretaker-log-time">${escapeHtml(ev.local || "")}</span>
+                <div class="caretaker-log-main">
+                  <div class="caretaker-log-title">${escapeHtml(ev.title || "")}</div>
+                  <div class="caretaker-log-msg">${escapeHtml(ev.message || "")}</div>
+                </div>
+              </div>
+            `
+          )
+          .join("")
+      : `<div class="blu-empty">Noch keine Hausmeister-Ereignisse protokolliert.</div>`;
+
+    return `
+      <div class="detail-section admin-only">
+        <div class="detail-section-head">
+          <span class="detail-section-title">Manuelle Aktionen (Bearbeitungsmodus)</span>
+        </div>
+        <div class="detail-pill-row">
+          <button type="button" class="detail-pill" data-ct-action="report-only" ${caretakerSaving ? "disabled" : ""}>
+            📝 Tagesbericht jetzt erstellen
+          </button>
+          <button type="button" class="detail-pill active" data-ct-action="report-push" ${caretakerSaving ? "disabled" : ""}>
+            📲 Erstellen &amp; per Push senden
+          </button>
+          <button type="button" class="detail-pill" data-ct-action="test-push">
+            🔔 Test-Push
+          </button>
+        </div>
+      </div>
+
+      <div class="detail-section">
+        <div class="detail-section-head">
+          <span class="detail-section-title">📋 Aktueller Tagesbericht</span>
+          <span class="detail-section-val">${escapeHtml((data.config || {}).daily_report_time || "20:00")} Uhr</span>
+        </div>
+        ${latest ? renderReportCard(latest, true) : `<div class="blu-empty">Noch kein Tagesbericht vorhanden. Täglich automatisch um ${escapeHtml((data.config || {}).daily_report_time || "20:00")} Uhr.</div>`}
+      </div>
+
+      ${
+        older.length
+          ? `<div class="detail-section">
+              <details class="detail-collapsible">
+                <summary class="detail-collapsible-summary">📅 Archiv (${older.length} weitere Berichte)</summary>
+                <div class="detail-collapsible-body caretaker-findings-list">
+                  ${older.map((r) => renderReportCard(r, false)).join("")}
+                </div>
+              </details>
+            </div>`
+          : ""
+      }
+
+      <div class="detail-section">
+        <div class="detail-section-head">
+          <span class="detail-section-title">📜 Ereignis- &amp; Aktionsprotokoll</span>
+          <span class="detail-section-val">${logs.length}</span>
+        </div>
+        <div class="caretaker-log-list">${logsHtml}</div>
+      </div>
+    `;
+  }
+
+  function renderCaretakerTabSettings(data) {
+    if (state.familyMode) return "";
+    const cfg = caretakerDraft || data.config || {};
+    const pr = cfg.presence || {};
+    const ga = cfg.garage || {};
+    const watchers = cfg.watchers || {};
+    const catalog = data.watcher_catalog || {};
+    const domLabels = data.domain_labels || {};
+
+    const notifySet = new Set(cfg.notify_services || []);
+    const allNotify = Array.from(new Set([...(data.notify_services || []), ...(cfg.notify_services || [])])).sort();
+    const mediaPlayers = Array.isArray(data.media_players) ? data.media_players : [];
+    const selectedPlayers = new Set(ga.tts_players || []);
+    const candTrackers = Array.isArray(data.candidate_trackers) ? data.candidate_trackers : [];
+    const activeTrackerMap = new Map((pr.trackers || []).map((t) => [t.entity_id, t]));
+    const candLights = Array.isArray(data.candidate_lights) ? data.candidate_lights : [];
+    const excludedLights = new Set(pr.lights_excluded_ids || []);
+    const doors = Array.isArray(data.garage_doors) ? data.garage_doors : [];
+
+    const domOrder = ["presence", "security", "heating", "pv", "appliances", "infra", "energy"];
+    const watcherSectionsHtml = domOrder
+      .map((domKey) => {
+        const wIds = Object.keys(catalog).filter((wid) => catalog[wid].domain === domKey);
+        if (!wIds.length) return "";
+        const rowsHtml = wIds
+          .map((wid) => {
+            const meta = catalog[wid] || {};
+            const w = watchers[wid] || meta;
+            const wParams = Object.assign({}, meta.params || {}, w.params || {});
+            const paramKeys = Object.keys(wParams);
+            const paramsHtml = paramKeys.length
+              ? `<div class="caretaker-params-grid">
+                  ${paramKeys
+                    .map((pkey) => {
+                      const pmeta = CT_PARAM_META[pkey] || { label: pkey, type: typeof wParams[pkey] === "boolean" ? "bool" : "number" };
+                      const pval = wParams[pkey];
+                      if (pmeta.type === "bool") {
+                        return `
+                          <label class="caretaker-check-row compact">
+                            <input type="checkbox" data-ct-wparam="${escapeHtml(wid)}|${escapeHtml(pkey)}" data-ptype="bool" ${pval ? "checked" : ""}>
+                            <span>${escapeHtml(pmeta.label)}</span>
+                          </label>
+                        `;
+                      }
+                      const inputType = pmeta.type === "time" ? "time" : "number";
+                      const attrs =
+                        inputType === "number"
+                          ? `min="${pmeta.min ?? ""}" max="${pmeta.max ?? ""}" step="${pmeta.step ?? "any"}"`
+                          : "";
+                      return `
+                        <label class="caretaker-field">
+                          <span>${escapeHtml(pmeta.label)}</span>
+                          <input type="${inputType}" ${attrs} value="${escapeHtml(String(pval ?? ""))}" data-ct-wparam="${escapeHtml(wid)}|${escapeHtml(pkey)}" data-ptype="${inputType}">
+                        </label>
+                      `;
+                    })
+                    .join("")}
+                </div>`
+              : "";
+
+            return `
+              <div class="caretaker-watcher-card ${w.enabled === false ? "is-disabled" : ""}">
+                <div class="caretaker-watcher-head">
+                  <label class="caretaker-switch-label">
+                    <input type="checkbox" data-ct-wfield="${escapeHtml(wid)}|enabled" ${w.enabled !== false ? "checked" : ""}>
+                    <strong>${escapeHtml(meta.title || wid)}</strong>
+                  </label>
+                  <label class="caretaker-emergency-tag" title="Durchbricht Ruhezeit nachts sofort">
+                    <input type="checkbox" data-ct-wfield="${escapeHtml(wid)}|emergency" ${w.emergency ? "checked" : ""}>
+                    <span>🚨 Notfall</span>
+                  </label>
+                </div>
+                <div class="caretaker-watcher-desc">${escapeHtml(meta.description || "")}</div>
+                <div class="caretaker-watcher-controls">
+                  <label class="caretaker-field">
+                    <span>Benachrichtigung</span>
+                    <select data-ct-wfield="${escapeHtml(wid)}|notify">
+                      <option value="push" ${w.notify === "push" ? "selected" : ""}>Sofort-Push</option>
+                      <option value="digest" ${w.notify === "digest" ? "selected" : ""}>Nur Tagesbericht</option>
+                      <option value="off" ${w.notify === "off" ? "selected" : ""}>Stumm / Aus</option>
+                    </select>
+                  </label>
+                  <label class="caretaker-field">
+                    <span>Cooldown (Min.)</span>
+                    <input type="number" min="5" max="1440" step="5" value="${escapeHtml(String(w.cooldown_min ?? 60))}" data-ct-wfield="${escapeHtml(wid)}|cooldown_min">
+                  </label>
+                </div>
+                ${paramsHtml}
+              </div>
+            `;
+          })
+          .join("");
+
+        return `
+          <details class="detail-collapsible" ${domKey === "security" || domKey === "pv" ? "open" : ""}>
+            <summary class="detail-collapsible-summary">${escapeHtml(domLabels[domKey] || domKey)} (${wIds.length})</summary>
+            <div class="detail-collapsible-body caretaker-findings-list">${rowsHtml}</div>
+          </details>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="caretaker-save-bar ${caretakerDirty ? "is-dirty" : ""}">
+        <span class="caretaker-save-hint">${caretakerDirty ? "● Ungespeicherte Änderungen" : "✓ Gespeichert"}</span>
+        <div class="caretaker-save-actions">
+          ${caretakerDirty ? `<button type="button" class="detail-pill" data-ct-action="discard-draft">↩ Verwerfen</button>` : ""}
+          <button type="button" class="detail-pill active" data-ct-action="save-config" ${caretakerSaving ? "disabled" : ""}>
+            ${caretakerSaving ? "⏳ Speichere…" : "💾 Speichern"}
+          </button>
+        </div>
+      </div>
+
+      <div class="detail-section">
+        <div class="detail-section-head">
+          <span class="detail-section-title">⚙️ Allgemein, Tagesbericht &amp; Ruhezeit</span>
+        </div>
+        <div class="caretaker-form-grid">
+          <label class="caretaker-check-row">
+            <input type="checkbox" data-ct-path="enabled" ${cfg.enabled !== false ? "checked" : ""}>
+            <span>Smartphone-Hausmeister aktiv</span>
+          </label>
+          <label class="caretaker-check-row">
+            <input type="checkbox" data-ct-path="daily_report_enabled" ${cfg.daily_report_enabled !== false ? "checked" : ""}>
+            <span>Täglicher Bericht aktiv</span>
+          </label>
+          <label class="caretaker-check-row">
+            <input type="checkbox" data-ct-path="quiet_hours_enabled" ${cfg.quiet_hours_enabled !== false ? "checked" : ""}>
+            <span>Nacht-Ruhezeit aktiv (nur Notfälle pushen)</span>
+          </label>
+          <label class="caretaker-check-row">
+            <input type="checkbox" data-ct-path="gemini_briefing_enabled" ${cfg.gemini_briefing_enabled !== false ? "checked" : ""} ${data.gemini_configured ? "" : "disabled"}>
+            <span>Gemini-Zusammenfassung für Bericht ${data.gemini_configured ? `(${escapeHtml(data.gemini_model || "Gemini")})` : "(nicht konfiguriert)"}</span>
+          </label>
+        </div>
+        <div class="caretaker-params-grid">
+          <label class="caretaker-field">
+            <span>Prüfintervall (Sek.)</span>
+            <input type="number" min="15" max="600" step="15" value="${escapeHtml(String(cfg.check_interval_s ?? 60))}" data-ct-num="check_interval_s">
+          </label>
+          <label class="caretaker-field">
+            <span>Tagesbericht Uhrzeit</span>
+            <input type="time" value="${escapeHtml(cfg.daily_report_time || "20:00")}" data-ct-str="daily_report_time">
+          </label>
+          <label class="caretaker-field">
+            <span>Ruhezeit Start</span>
+            <input type="time" value="${escapeHtml(cfg.quiet_start || "22:00")}" data-ct-str="quiet_start">
+          </label>
+          <label class="caretaker-field">
+            <span>Ruhezeit Ende</span>
+            <input type="time" value="${escapeHtml(cfg.quiet_end || "07:00")}" data-ct-str="quiet_end">
+          </label>
+        </div>
+        <div class="caretaker-subblock">
+          <div class="caretaker-subhead">
+            <span>📲 Push-Empfänger (Home Assistant)</span>
+            <button type="button" class="caretaker-mini-btn" data-ct-action="test-push">🔔 Test-Push</button>
+          </div>
+          <div class="caretaker-check-list">
+            ${
+              allNotify.length
+                ? allNotify
+                    .map(
+                      (svc) => `
+                        <label class="caretaker-check-row compact">
+                          <input type="checkbox" data-ct-notify="${escapeHtml(svc)}" ${notifySet.has(svc) ? "checked" : ""}>
+                          <span>notify.${escapeHtml(svc)}</span>
+                        </label>
+                      `
+                    )
+                    .join("")
+                : `<div class="blu-empty">Keine Mobile-App Push-Dienste gefunden.</div>`
+            }
+          </div>
+        </div>
+      </div>
+
+      <div class="detail-section">
+        <div class="detail-section-head">
+          <span class="detail-section-title">🏠 Anwesenheit, Licht &amp; Heizungs-Absenkung</span>
+        </div>
+        <div class="caretaker-subblock">
+          <div class="caretaker-subhead"><span>Überwachte Familien-Smartphones (FRITZ!Box Tracker)</span></div>
+          <div class="caretaker-check-list">
+            ${candTrackers
+              .map((tr) => {
+                const active = activeTrackerMap.get(tr.entity_id);
+                const checked = Boolean(active && active.enabled);
+                return `
+                  <label class="caretaker-check-row compact">
+                    <input type="checkbox" data-ct-tracker="${escapeHtml(tr.entity_id)}" data-tlabel="${escapeHtml(tr.name || tr.entity_id)}" ${checked ? "checked" : ""}>
+                    <span>${escapeHtml(tr.name || tr.entity_id)} <small>(${escapeHtml(tr.state || "unknown")})</small></span>
+                  </label>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
+        <div class="caretaker-params-grid">
+          <label class="caretaker-field">
+            <span>Lichter bei Abwesenheit</span>
+            <select data-ct-pr-str="lights_action_mode">
+              <option value="push_and_act" ${pr.lights_action_mode === "push_and_act" ? "selected" : ""}>Push &amp; Ausschalten</option>
+              <option value="push" ${pr.lights_action_mode === "push" ? "selected" : ""}>Nur Push-Hinweis</option>
+              <option value="off" ${pr.lights_action_mode === "off" ? "selected" : ""}>Aus</option>
+            </select>
+          </label>
+          <label class="caretaker-field">
+            <span>Lichter-Karenzzeit (Min.)</span>
+            <input type="number" min="1" max="180" step="1" value="${escapeHtml(String(pr.lights_away_minutes ?? 15))}" data-ct-pr-num="lights_away_minutes">
+          </label>
+          <label class="caretaker-field">
+            <span>Heizung bei Abwesenheit</span>
+            <select data-ct-pr-str="heating_action_mode">
+              <option value="push_and_act" ${pr.heating_action_mode === "push_and_act" ? "selected" : ""}>Push &amp; Absenken (Vitocal sleep)</option>
+              <option value="push" ${pr.heating_action_mode === "push" ? "selected" : ""}>Nur Push-Hinweis</option>
+              <option value="off" ${pr.heating_action_mode === "off" ? "selected" : ""}>Aus</option>
+            </select>
+          </label>
+          <label class="caretaker-field">
+            <span>Heizung-Karenzzeit (Min.)</span>
+            <input type="number" min="10" max="480" step="5" value="${escapeHtml(String(pr.heating_away_minutes ?? 60))}" data-ct-pr-num="heating_away_minutes">
+          </label>
+          <label class="caretaker-field">
+            <span>BLU TRV Absenk-Ziel (°C)</span>
+            <input type="number" min="8" max="22" step="0.5" value="${escapeHtml(String(pr.trv_away_temp_c ?? 16))}" data-ct-pr-float="trv_away_temp_c">
+          </label>
+        </div>
+        <div class="caretaker-form-grid">
+          <label class="caretaker-check-row compact">
+            <input type="checkbox" data-ct-pr-bool="heating_include_trvs" ${pr.heating_include_trvs !== false ? "checked" : ""}>
+            <span>Shelly BLU TRVs ebenfalls absenken</span>
+          </label>
+          <label class="caretaker-check-row compact">
+            <input type="checkbox" data-ct-pr-bool="heating_restore_on_return" ${pr.heating_restore_on_return !== false ? "checked" : ""}>
+            <span>Bei Rückkehr sofort wiederherstellen</span>
+          </label>
+        </div>
+        ${
+          candLights.length
+            ? `<details class="detail-collapsible" style="margin-top:8px">
+                <summary class="detail-collapsible-summary">💡 Ausnahmen vom Licht-Auto-Aus (${excludedLights.size} gewählt)</summary>
+                <div class="detail-collapsible-body caretaker-check-list">
+                  ${candLights
+                    .map(
+                      (ld) => `
+                        <label class="caretaker-check-row compact">
+                          <input type="checkbox" data-ct-light-excl="${escapeHtml(ld.id)}" ${excludedLights.has(ld.id) ? "checked" : ""}>
+                          <span>${escapeHtml(ld.name)}${ld.room ? ` <small>· ${escapeHtml(ld.room)}</small>` : ""}</span>
+                        </label>
+                      `
+                    )
+                    .join("")}
+                </div>
+              </details>`
+            : ""
+        }
+      </div>
+
+      <div class="detail-section">
+        <div class="detail-section-head">
+          <span class="detail-section-title">🚪 Garagentore &amp; Nest Mini Sprach-Vorwarnung</span>
+        </div>
+        <div class="caretaker-params-grid">
+          <label class="caretaker-field">
+            <span>Verhalten bei offenem Tor</span>
+            <select data-ct-ga-str="action_mode">
+              <option value="push" ${ga.action_mode === "push" ? "selected" : ""}>Nur Push-Warnung (Standard)</option>
+              <option value="push_and_close" ${ga.action_mode === "push_and_close" ? "selected" : ""}>Push &amp; Automatisch schließen</option>
+              <option value="off" ${ga.action_mode === "off" ? "selected" : ""}>Aus</option>
+            </select>
+          </label>
+          <label class="caretaker-field">
+            <span>Kamera-Inaktivität (Min.)</span>
+            <input type="number" min="5" max="240" step="1" value="${escapeHtml(String(ga.inactivity_minutes ?? 20))}" data-ct-ga-num="inactivity_minutes">
+          </label>
+          <label class="caretaker-field">
+            <span>Abend-Check Uhrzeit</span>
+            <input type="time" value="${escapeHtml(ga.evening_check_time || "21:00")}" data-ct-ga-str="evening_check_time">
+          </label>
+          <label class="caretaker-field">
+            <span>Nachprüfzeit (Sek.)</span>
+            <input type="number" min="25" max="180" step="5" value="${escapeHtml(String(ga.verify_delay_s ?? 60))}" data-ct-ga-num="verify_delay_s">
+          </label>
+        </div>
+
+        ${
+          doors.length
+            ? `<div class="caretaker-subblock">
+                <div class="caretaker-subhead"><span>Magnetsensoren &amp; Kontakt-Polarität</span></div>
+                <div class="caretaker-check-list">
+                  ${doors
+                    .map((d) => {
+                      const inv = Boolean((ga.door_invert || {})[d.id]);
+                      const stateTxt = !d.door_sensor_present
+                        ? "Kein Add-on-Kontakt erkannt"
+                        : d.door_open
+                          ? `OFFEN (roh: ${String(d.door_sensor_raw)})`
+                          : `Geschlossen (roh: ${String(d.door_sensor_raw)})`;
+                      return `
+                        <label class="caretaker-check-row compact">
+                          <input type="checkbox" data-ct-door-inv="${escapeHtml(d.id)}" ${inv ? "checked" : ""}>
+                          <span>${escapeHtml(d.name)} invertieren <small>· ${escapeHtml(stateTxt)}</small></span>
+                        </label>
+                      `;
+                    })
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
+
+        <div class="caretaker-subblock">
+          <div class="caretaker-subhead">
+            <label class="caretaker-switch-label">
+              <input type="checkbox" data-ct-ga-bool="tts_enabled" ${ga.tts_enabled !== false ? "checked" : ""}>
+              <span>🔊 Sprach-Vorwarnung vor Schließimpuls</span>
+            </label>
+            <button type="button" class="caretaker-mini-btn" data-ct-action="test-tts">🔊 Test-Ansage</button>
+          </div>
+          <div class="caretaker-check-list">
+            ${
+              mediaPlayers.length
+                ? mediaPlayers
+                    .map(
+                      (mp) => `
+                        <label class="caretaker-check-row compact">
+                          <input type="checkbox" data-ct-tts-player="${escapeHtml(mp.entity_id)}" ${selectedPlayers.has(mp.entity_id) ? "checked" : ""}>
+                          <span>${escapeHtml(mp.name)} <small>(${escapeHtml(mp.entity_id)})</small></span>
+                        </label>
+                      `
+                    )
+                    .join("")
+                : `<div class="blu-empty">Keine Home Assistant Mediaplayer (z. B. Nest Mini) gefunden.</div>`
+            }
+          </div>
+          <div class="caretaker-params-grid" style="margin-top:8px">
+            <label class="caretaker-field">
+              <span>Vorwarn-Wartezeit (Sek.)</span>
+              <input type="number" min="3" max="30" step="1" value="${escapeHtml(String(ga.tts_delay_s ?? 8))}" data-ct-ga-num="tts_delay_s">
+            </label>
+            <label class="caretaker-field caretaker-field-wide">
+              <span>Ansagetext ({door} = Torname)</span>
+              <input type="text" value="${escapeHtml(ga.tts_message || "Achtung! {door} schließt in wenigen Sekunden. Bitte Torbereich freihalten.")}" data-ct-ga-str="tts_message">
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="detail-section">
+        <div class="detail-section-head">
+          <span class="detail-section-title">🎛️ Alle 18 Wächter einzeln parametrierbar</span>
+        </div>
+        ${watcherSectionsHtml}
+      </div>
+    `;
+  }
+
+  function renderCaretakerModal() {
+    if (!elCaretakerBody || !elCaretakerBackdrop || elCaretakerBackdrop.classList.contains("hidden")) {
+      return;
+    }
+    if (state.familyMode && caretakerTab === "settings") {
+      caretakerTab = "checks";
+    }
+    const data = caretakerData;
+    if (!data && caretakerLoading) {
+      elCaretakerBody.innerHTML = `<div class="detail-loading">⏳ Lade Hausmeister-Status…</div>`;
+      return;
+    }
+    if (!data) {
+      elCaretakerBody.innerHTML = `<div class="detail-loading">Keine Hausmeister-Daten verfügbar.</div>`;
+      return;
+    }
+
+    if (elCaretakerSubtitle) {
+      const total = (data.summary && data.summary.total) || 18;
+      elCaretakerSubtitle.textContent = state.familyMode
+        ? `${total} Wächter · Leseansicht (Familienmodus)`
+        : `${total} Wächter · Bearbeitungsmodus entsperrt`;
+    }
+
+    const tabsHtml = `
+      <div class="caretaker-tabs" role="tablist">
+        <button type="button" role="tab" class="caretaker-tab-btn ${caretakerTab === "checks" ? "active" : ""}" data-ct-tab="checks" aria-selected="${caretakerTab === "checks"}">
+          📊 Live-Checks
+        </button>
+        <button type="button" role="tab" class="caretaker-tab-btn ${caretakerTab === "reports" ? "active" : ""}" data-ct-tab="reports" aria-selected="${caretakerTab === "reports"}">
+          📋 Berichte &amp; Log
+        </button>
+        <button type="button" role="tab" class="caretaker-tab-btn admin-only ${caretakerTab === "settings" ? "active" : ""}" data-ct-tab="settings" aria-selected="${caretakerTab === "settings"}">
+          ⚙️ Wächter &amp; Parameter
+        </button>
+      </div>
+    `;
+
+    let bodyHtml = "";
+    if (caretakerTab === "reports") {
+      bodyHtml = renderCaretakerTabReports(data);
+    } else if (caretakerTab === "settings" && !state.familyMode) {
+      bodyHtml = renderCaretakerTabSettings(data);
+    } else {
+      bodyHtml = renderCaretakerTabChecks(data);
+    }
+
+    elCaretakerBody.innerHTML = `${tabsHtml}<div class="caretaker-tab-pane">${bodyHtml}</div>`;
+  }
+
+  if (elCaretakerOpenBtn) {
+    elCaretakerOpenBtn.addEventListener("click", () => openCaretakerModal());
+  }
+  if (elCaretakerCloseBtn) {
+    elCaretakerCloseBtn.addEventListener("click", closeCaretakerModal);
+  }
+  if (elCaretakerBackdrop) {
+    elCaretakerBackdrop.addEventListener("click", (event) => {
+      if (event.target === elCaretakerBackdrop) closeCaretakerModal();
+    });
+  }
+  if (elCaretakerHelpBtn) {
+    elCaretakerHelpBtn.addEventListener("click", () => {
+      setCaretakerHelpOpen(!caretakerHelpOpen);
+    });
+  }
+  if (elCaretakerHelpPanel) {
+    elCaretakerHelpPanel.addEventListener("click", (event) => {
+      if (event.target.closest("[data-help-close]")) {
+        setCaretakerHelpOpen(false);
+      }
+    });
+  }
+  if (elCaretakerBody) {
+    elCaretakerBody.addEventListener("click", (event) => {
+      const tabBtn = event.target.closest("[data-ct-tab]");
+      if (tabBtn) {
+        const nextTab = tabBtn.dataset.ctTab;
+        if (nextTab === "settings" && state.familyMode) {
+          showToast("Einstellungen sind nur im Bearbeitungsmodus sichtbar.", "info");
+          return;
+        }
+        caretakerTab = nextTab;
+        renderCaretakerModal();
+        return;
+      }
+
+      const openDevBtn = event.target.closest("[data-ct-open-device]");
+      if (openDevBtn) {
+        const targetDev = state.devices.find((d) => d.id === openDevBtn.dataset.ctOpenDevice);
+        if (targetDev) {
+          closeCaretakerModal();
+          if (isCamera(targetDev)) openCameraModal(targetDev, { isDoorbell: false });
+          else openDetailModal(targetDev);
+        }
+        return;
+      }
+
+      const actBtn = event.target.closest("[data-ct-action]");
+      if (!actBtn) return;
+      const act = actBtn.dataset.ctAction;
+      if (act === "check-now") {
+        runCaretakerManualCheck();
+      } else if (act === "report-only") {
+        runCaretakerReport(false);
+      } else if (act === "report-push") {
+        runCaretakerReport(true);
+      } else if (act === "test-push") {
+        testCaretakerPush();
+      } else if (act === "test-tts") {
+        testCaretakerTts();
+      } else if (act === "save-config") {
+        saveCaretakerDraft();
+      } else if (act === "discard-draft") {
+        if (state.familyMode) return;
+        caretakerDraft = deepCloneJson((caretakerData && caretakerData.config) || {});
+        caretakerDirty = false;
+        renderCaretakerModal();
+        showToast("Änderungen verworfen", "info");
+      }
+    });
+
+    const handleCaretakerDraftEdit = (target) => {
+      if (state.familyMode || !caretakerDraft) return;
+      let modified = false;
+
+      if (target.dataset.ctPath) {
+        caretakerDraft[target.dataset.ctPath] = Boolean(target.checked);
+        modified = true;
+      } else if (target.dataset.ctNum) {
+        const n = Number(target.value);
+        if (!Number.isNaN(n)) {
+          caretakerDraft[target.dataset.ctNum] = n;
+          modified = true;
+        }
+      } else if (target.dataset.ctStr) {
+        caretakerDraft[target.dataset.ctStr] = String(target.value || "");
+        modified = true;
+      } else if (target.dataset.ctNotify) {
+        const svc = target.dataset.ctNotify;
+        const arr = Array.isArray(caretakerDraft.notify_services)
+          ? [...caretakerDraft.notify_services]
+          : [];
+        if (target.checked && !arr.includes(svc)) arr.push(svc);
+        if (!target.checked) caretakerDraft.notify_services = arr.filter((s) => s !== svc);
+        else caretakerDraft.notify_services = arr;
+        modified = true;
+      } else if (target.dataset.ctTracker) {
+        const eid = target.dataset.ctTracker;
+        const label = target.dataset.tlabel || eid;
+        const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
+        const list = Array.isArray(pr.trackers) ? [...pr.trackers] : [];
+        const existing = list.find((t) => t.entity_id === eid);
+        if (existing) {
+          existing.enabled = Boolean(target.checked);
+        } else if (target.checked) {
+          list.push({ entity_id: eid, label, enabled: true });
+        }
+        pr.trackers = list;
+        modified = true;
+      } else if (target.dataset.ctLightExcl) {
+        const did = target.dataset.ctLightExcl;
+        const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
+        const setEx = new Set(pr.lights_excluded_ids || []);
+        if (target.checked) setEx.add(did);
+        else setEx.delete(did);
+        pr.lights_excluded_ids = Array.from(setEx);
+        modified = true;
+      } else if (target.dataset.ctPrStr) {
+        const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
+        pr[target.dataset.ctPrStr] = String(target.value || "");
+        modified = true;
+      } else if (target.dataset.ctPrNum) {
+        const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
+        const n = Number(target.value);
+        if (!Number.isNaN(n)) {
+          pr[target.dataset.ctPrNum] = Math.round(n);
+          modified = true;
+        }
+      } else if (target.dataset.ctPrFloat) {
+        const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
+        const n = Number(target.value);
+        if (!Number.isNaN(n)) {
+          pr[target.dataset.ctPrFloat] = n;
+          modified = true;
+        }
+      } else if (target.dataset.ctPrBool) {
+        const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
+        pr[target.dataset.ctPrBool] = Boolean(target.checked);
+        modified = true;
+      } else if (target.dataset.ctGaStr) {
+        const ga = (caretakerDraft.garage = caretakerDraft.garage || {});
+        ga[target.dataset.ctGaStr] = String(target.value || "");
+        modified = true;
+      } else if (target.dataset.ctGaNum) {
+        const ga = (caretakerDraft.garage = caretakerDraft.garage || {});
+        const n = Number(target.value);
+        if (!Number.isNaN(n)) {
+          ga[target.dataset.ctGaNum] = Math.round(n);
+          modified = true;
+        }
+      } else if (target.dataset.ctGaBool) {
+        const ga = (caretakerDraft.garage = caretakerDraft.garage || {});
+        ga[target.dataset.ctGaBool] = Boolean(target.checked);
+        modified = true;
+      } else if (target.dataset.ctDoorInv) {
+        const ga = (caretakerDraft.garage = caretakerDraft.garage || {});
+        ga.door_invert = ga.door_invert || {};
+        ga.door_invert[target.dataset.ctDoorInv] = Boolean(target.checked);
+        modified = true;
+      } else if (target.dataset.ctTtsPlayer) {
+        const mp = target.dataset.ctTtsPlayer;
+        const ga = (caretakerDraft.garage = caretakerDraft.garage || {});
+        const arr = Array.isArray(ga.tts_players) ? [...ga.tts_players] : [];
+        if (target.checked && !arr.includes(mp)) arr.push(mp);
+        ga.tts_players = target.checked ? arr : arr.filter((x) => x !== mp);
+        modified = true;
+      } else if (target.dataset.ctWfield) {
+        const [wid, field] = target.dataset.ctWfield.split("|");
+        caretakerDraft.watchers = caretakerDraft.watchers || {};
+        const w = (caretakerDraft.watchers[wid] = caretakerDraft.watchers[wid] || {});
+        if (field === "enabled" || field === "emergency") {
+          w[field] = Boolean(target.checked);
+        } else if (field === "cooldown_min") {
+          const n = Number(target.value);
+          if (!Number.isNaN(n)) w[field] = Math.round(n);
+        } else {
+          w[field] = String(target.value || "push");
+        }
+        modified = true;
+      } else if (target.dataset.ctWparam) {
+        const [wid, pkey] = target.dataset.ctWparam.split("|");
+        caretakerDraft.watchers = caretakerDraft.watchers || {};
+        const w = (caretakerDraft.watchers[wid] = caretakerDraft.watchers[wid] || {});
+        w.params = w.params || {};
+        if (target.dataset.ptype === "bool") {
+          w.params[pkey] = Boolean(target.checked);
+        } else if (target.dataset.ptype === "time") {
+          w.params[pkey] = String(target.value || "21:00");
+        } else {
+          const n = Number(target.value);
+          if (!Number.isNaN(n)) w.params[pkey] = n;
+        }
+        modified = true;
+      }
+
+      if (modified) {
+        caretakerDirty = true;
+        const saveBar = elCaretakerBody.querySelector(".caretaker-save-bar");
+        if (saveBar) {
+          saveBar.classList.add("is-dirty");
+          const hint = saveBar.querySelector(".caretaker-save-hint");
+          if (hint) hint.textContent = "● Ungespeicherte Änderungen";
+        }
+      }
+    };
+
+    elCaretakerBody.addEventListener("change", (event) => handleCaretakerDraftEdit(event.target));
+    elCaretakerBody.addEventListener("input", (event) => {
+      if (event.target && event.target.type !== "checkbox" && event.target.tagName !== "SELECT") {
+        handleCaretakerDraftEdit(event.target);
+      }
+    });
   }
 
   if (elShellyFwOpenBtn) {

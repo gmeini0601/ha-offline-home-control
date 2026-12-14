@@ -6725,10 +6725,476 @@ def test_byd_balancing_nachlauf_countdown() -> None:
         assert css_token in styles_css
 
 
+@pytest.mark.asyncio
+async def test_shelly_garage_door_addon_sensors(tmp_path: Path) -> None:
+    from app.caretaker import compute_door_open
+    from app.controllers import (
+        _enrich_door_sensor_extra,
+        extract_shelly_gen1_rich,
+        extract_shelly_gen2_rich,
+    )
+    from app.storage import Device, DeviceStore
+
+    # Gen1 Add-On ext_switch (raw=False -> door closed, raw=True -> door open)
+    caps1, ex1 = extract_shelly_gen1_rich(
+        {"ext_switch": {"0": {"input": 0}}}, model="SHSW-1", switch_id=0
+    )
+    assert "door_sensor" in caps1
+    assert ex1["door_sensor_present"] is True
+    assert ex1["door_sensor_raw"] is False
+
+    # Gen2 Plus Add-On input:100
+    caps2, ex2 = extract_shelly_gen2_rich(
+        {"input:100": {"id": 100, "state": True}}, switch_id=0
+    )
+    assert "door_sensor" in caps2
+    assert ex2["door_sensor_present"] is True
+    assert ex2["door_sensor_raw"] is True
+
+    assert compute_door_open(True, invert=False) is False
+    assert compute_door_open(False, invert=False) is True
+    assert compute_door_open(True, invert=True) is True
+    assert compute_door_open(False, invert=True) is False
+
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    door = Device(
+        id="tor-1",
+        ip="192.168.178.123",
+        type="shelly_gen1",
+        name="Garagentor 1",
+        room="Garage",
+        visible=True,
+        extra={"door_sensor_present": True, "door_open": False, "door_state_changed_at": "2026-12-14T10:00:00Z"},
+    )
+    await store.merge_scan_results([door])
+
+    patch_same = {"door_sensor_present": True, "door_sensor_raw": True}
+    await _enrich_door_sensor_extra(store, "tor-1", patch_same, lambda _did: False)
+    assert patch_same["door_open"] is False
+    assert "door_state_changed_at" not in patch_same
+
+    patch_flipped = {"door_sensor_present": True, "door_sensor_raw": True}
+    await _enrich_door_sensor_extra(store, "tor-1", patch_flipped, lambda _did: True)
+    assert patch_flipped["door_open"] is True
+    assert "door_state_changed_at" in patch_flipped
 
 
+@pytest.mark.asyncio
+async def test_caretaker_presence_lights_and_heating_restore(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+    from app.caretaker import CaretakerEngine
+    from app.storage import Device, DeviceControlRequest, DeviceStore
+
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+
+    light_wz = Device(
+        id="light-wz",
+        ip="192.168.178.51",
+        type="shelly_gen2",
+        name="Licht Wohnzimmer",
+        room="Wohnzimmer",
+        visible=True,
+        online=True,
+        is_on=True,
+    )
+    light_excl = Device(
+        id="light-kueche",
+        ip="192.168.178.52",
+        type="shelly_gen2",
+        name="Licht Küche",
+        room="Küche",
+        visible=True,
+        online=True,
+        is_on=True,
+    )
+    freezer = Device(
+        id="plug-freezer",
+        ip="192.168.178.53",
+        type="shelly_gen2",
+        name="Gefriertruhe",
+        room="Keller",
+        visible=True,
+        online=True,
+        is_on=True,
+        power_w=45.0,
+    )
+    trv = Device(
+        id="ha_climate_blutrv_1",
+        ip="",
+        type="ha_climate",
+        name="Heizkörper Partykeller",
+        room="Partykeller",
+        model="Shelly BLU TRV",
+        ha_entity_id="climate.shellyblutrv_partykeller",
+        visible=True,
+        online=True,
+        extra={"is_blu_trv": True, "target_temp": 21.5, "blu_trv_id": 200},
+    )
+    await store.merge_scan_results([light_wz, light_excl, freezer, trv])
+
+    ha_calls: list[tuple[str, str, dict]] = []
+    dev_calls: list[tuple[str, DeviceControlRequest]] = []
+    trv_calls: list[tuple[str, float]] = []
+
+    class _FakeHa:
+        enabled = True
+
+        async def call_service(self, session, domain, service, data, *, timeout=5.0):
+            ha_calls.append((domain, service, data))
+            return True
+
+    async def _fake_ctrl(dev: Device, req: DeviceControlRequest) -> Device:
+        dev_calls.append((dev.id, req))
+        if req.action == "turn":
+            updated, _ = await store.update_runtime_state(dev.id, is_on=req.on, persist=True)
+            return updated or dev
+        return dev
+
+    async def _fake_trv(dev: Device, *, target_temp: float) -> Device:
+        trv_calls.append((dev.id, target_temp))
+        updated, _ = await store.update_runtime_state(
+            dev.id, extra={"target_temp": target_temp}, persist=True
+        )
+        return updated or dev
+
+    engine = CaretakerEngine(
+        store_path=tmp_path / "caretaker.json",
+        device_store=store,
+        ha_client=_FakeHa(),
+        control_device_fn=_fake_ctrl,
+        control_blu_trv_fn=_fake_trv,
+    )
+    engine.persistence.config["quiet_hours_enabled"] = False
+    engine.persistence.config["presence"]["lights_excluded_ids"] = ["light-kueche"]
+
+    away_20m = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
+    engine.persistence.runtime["all_away_since"] = away_20m
+
+    ha_away = {
+        "device_tracker.s23_von_ivonne": {"entity_id": "device_tracker.s23_von_ivonne", "state": "not_home"},
+        "device_tracker.galaxy_s24": {"entity_id": "device_tracker.galaxy_s24", "state": "not_home"},
+        "device_tracker.galaxy_z_fold8": {"entity_id": "device_tracker.galaxy_z_fold8", "state": "not_home"},
+        "device_tracker.a56_von_simon_2": {"entity_id": "device_tracker.a56_von_simon_2", "state": "home"},
+        "climate.e3_vitocal_heizung": {
+            "entity_id": "climate.e3_vitocal_heizung",
+            "state": "heat",
+            "attributes": {"preset_mode": "comfort"},
+        },
+    }
+
+    await engine.run_check(allow_actions=True, ha_states=ha_away)
+    assert any(d == "light-wz" and r.action == "turn" and r.on is False for d, r in dev_calls)
+    assert not any(d == "light-kueche" for d, _ in dev_calls)
+    assert not any(d == "plug-freezer" for d, _ in dev_calls)
+    assert engine.persistence.runtime["heating_away_acted"] is False
+
+    # Now advance away duration past 60 min -> heating setback triggers
+    engine.persistence.runtime["all_away_since"] = (
+        datetime.now(timezone.utc) - timedelta(minutes=65)
+    ).isoformat()
+    await engine.run_check(allow_actions=True, ha_states=ha_away)
+    assert engine.persistence.runtime["heating_away_acted"] is True
+    assert ("climate", "set_preset_mode", {"entity_id": "climate.e3_vitocal_heizung", "preset_mode": "sleep"}) in ha_calls
+    assert ("ha_climate_blutrv_1", 16.0) in trv_calls
+
+    # Family member returns home -> immediate restore of Vitocal & BLU TRV
+    ha_home = dict(ha_away)
+    ha_home["device_tracker.galaxy_z_fold8"] = {"entity_id": "device_tracker.galaxy_z_fold8", "state": "home"}
+    await engine.run_check(allow_actions=True, ha_states=ha_home)
+    assert engine.persistence.runtime["heating_away_acted"] is False
+    assert ("climate", "set_preset_mode", {"entity_id": "climate.e3_vitocal_heizung", "preset_mode": "comfort"}) in ha_calls
+    assert ("ha_climate_blutrv_1", 21.5) in trv_calls
 
 
+@pytest.mark.asyncio
+async def test_caretaker_garage_door_auto_close_tts_and_obstacle_verify(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import asyncio
+    import json
+    from datetime import datetime, timedelta, timezone
+    from app import caretaker as ct_mod
+    from app.caretaker import CaretakerEngine
+    from app.storage import Device, DeviceControlRequest, DeviceStore
+
+    orig_sleep = asyncio.sleep
+
+    async def _fast_sleep(_secs: float) -> None:
+        await orig_sleep(0)
+
+    monkeypatch.setattr(ct_mod.asyncio, "sleep", _fast_sleep)
+
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    open_since = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+    door1 = Device(
+        id="tor-1",
+        ip="192.168.178.123",
+        type="shelly_gen1",
+        name="Garagentor 1",
+        room="Garage",
+        visible=True,
+        online=True,
+        is_on=False,
+        extra={
+            "door_sensor_present": True,
+            "door_sensor_raw": True,
+            "door_open": True,
+            "door_state_changed_at": open_since,
+        },
+    )
+    await store.merge_scan_results([door1])
+
+    calls_ctrl: list[DeviceControlRequest] = []
+    calls_svc: list[tuple[str, str, dict]] = []
+    cam_motion_reply = {"state": "2026-12-14T18:00:00Z"}
+
+    class _FakeHa:
+        enabled = True
+
+        async def call_service(self, session, domain, service, data, *, timeout=5.0):
+            calls_svc.append((domain, service, data))
+            return True
+
+        async def _request(self, session, method, path, *, timeout=5.0):
+            if "event.garage_garage_camera_bewegung" in path:
+                return (200, json.dumps(cam_motion_reply))
+            return (404, "{}")
+
+    async def _fake_ctrl(dev: Device, req: DeviceControlRequest) -> Device:
+        calls_ctrl.append(req)
+        return dev
+
+    engine = CaretakerEngine(
+        store_path=tmp_path / "caretaker.json",
+        device_store=store,
+        ha_client=_FakeHa(),
+        control_device_fn=_fake_ctrl,
+    )
+    engine.persistence.config["garage"].update(
+        {
+            "action_mode": "push_and_close",
+            "inactivity_minutes": 20,
+            "tts_enabled": True,
+            "tts_players": ["media_player.nestmini6152"],
+            "tts_delay_s": 8,
+            "verify_delay_s": 60,
+        }
+    )
+
+    # Case 1: Motion arrives during TTS pre-warning -> close MUST abort
+    ha_states = {
+        "event.garage_garage_camera_bewegung": {
+            "entity_id": "event.garage_garage_camera_bewegung",
+            "state": "2026-12-14T17:00:00Z",
+            "last_changed": open_since,
+        },
+        "tts.google_translate_de_de": {"entity_id": "tts.google_translate_de_de", "state": "ok"},
+    }
+    await engine.run_check(allow_actions=True, ha_states=ha_states)
+    assert any(d == "tts" and s == "speak" for d, s, _ in calls_svc)
+    assert len(calls_ctrl) == 0
+    assert any("abgebrochen" in e["message"].lower() for e in engine.persistence.event_log)
+
+    # Case 2: No new motion -> sends single turn/on impulse, then verifies still open -> obstacle emergency
+    engine.persistence.runtime["garage_close_attempted"] = {}
+    cam_motion_reply["state"] = "2026-12-14T17:00:00Z"
+    calls_svc.clear()
+    await engine.run_check(allow_actions=True, ha_states=ha_states)
+    assert len(calls_ctrl) == 1
+    assert calls_ctrl[0].action == "turn" and calls_ctrl[0].on is True
+
+    # Drain background verification task
+    for t in list(engine._verify_tasks):
+        await t
+    assert len(calls_ctrl) == 1  # Never sends blind 2nd impulse
+    assert any("hindernis" in e["message"].lower() for e in engine.persistence.event_log)
 
 
+@pytest.mark.asyncio
+async def test_caretaker_all_watchers_byd_120mv_quiet_hours_and_report(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+    from app.caretaker import (
+        WATCHER_CATALOG,
+        CaretakerEngine,
+        default_caretaker_config,
+        default_caretaker_runtime,
+        evaluate_caretaker_snapshot,
+        is_in_quiet_hours,
+    )
+    from app.storage import Device, DeviceControlRequest, DeviceStore
 
+    cfg = default_caretaker_config()
+    rt = default_caretaker_runtime()
+
+    # Quiet hours check (22:00 - 07:00)
+    assert is_in_quiet_hours(datetime(2026, 12, 14, 23, 30, tzinfo=ZoneInfo("Europe/Berlin")), "22:00", "07:00") is True
+    assert is_in_quiet_hours(datetime(2026, 12, 14, 12, 0, tzinfo=ZoneInfo("Europe/Berlin")), "22:00", "07:00") is False
+
+    gen24_12mv = Device(
+        id="gen24-1",
+        ip="192.168.178.10",
+        type="fronius",
+        name="Fronius GEN24",
+        visible=True,
+        online=True,
+        extra={
+            "battery_soc": 55,
+            "day_kwh": 14.2,
+            "byd": {"error_number": 0, "towers": [{"tower": 1, "cell_delta_mv": 12}]},
+        },
+    )
+    ha_base = {
+        "sensor.vitocal_tages_cop": {"entity_id": "sensor.vitocal_tages_cop", "state": "3.4"},
+        "sensor.heizungskeller_e3_vitocal_16_vitocal_waerme_tag_lokal": {"entity_id": "sensor.heizungskeller_e3_vitocal_16_vitocal_waerme_tag_lokal", "state": "18.5"},
+        "sensor.heizungskeller_e3_vitocal_16_vitocal_strom_tag_lokal": {"entity_id": "sensor.heizungskeller_e3_vitocal_16_vitocal_strom_tag_lokal", "state": "5.4"},
+    }
+    res_12mv = evaluate_caretaker_snapshot(
+        config=cfg,
+        runtime_state=rt,
+        devices=[gen24_12mv],
+        ha_states=ha_base,
+        now_utc=datetime(2026, 12, 14, 23, 0, tzinfo=timezone.utc),
+    )
+    assert len(res_12mv["findings"]) == len(WATCHER_CATALOG) == 18
+    byd_ok = next(f for f in res_12mv["findings"] if f["watcher_id"] == "byd_health")
+    assert byd_ok["severity"] == "ok"
+
+    # Now simulate 150 mV drift persisted > 5 min -> triggers warning
+    rt2 = default_caretaker_runtime()
+    rt2["condition_since"]["byd_drift"] = (datetime.now(timezone.utc) - timedelta(minutes=8)).isoformat()
+    gen24_150mv = gen24_12mv.model_copy(
+        update={"extra": {"battery_soc": 55, "day_kwh": 14.2, "byd": {"error_number": 0, "towers": [{"tower": 1, "cell_delta_mv": 150}]}}}
+    )
+    smoke_alarm = Device(
+        id="smoke-grp",
+        ip="",
+        type="ha_smoke",
+        name="Rauchmelder",
+        visible=True,
+        online=True,
+        extra={"total_count": 6, "alarm_count": 1, "min_battery_pct": 90},
+    )
+    res_warn = evaluate_caretaker_snapshot(
+        config=cfg,
+        runtime_state=rt2,
+        devices=[gen24_150mv, smoke_alarm],
+        ha_states=ha_base,
+        now_utc=datetime(2026, 12, 14, 23, 0, tzinfo=timezone.utc),
+    )
+    assert next(f for f in res_warn["findings"] if f["watcher_id"] == "byd_health")["severity"] == "warning"
+    assert next(f for f in res_warn["findings"] if f["watcher_id"] == "smoke_detectors")["severity"] == "critical"
+
+    # Quiet hours push dispatch: skips BYD non-emergency, sends Smoke emergency with high priority
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    await store.merge_scan_results([gen24_150mv, smoke_alarm])
+    pushed: list[dict] = []
+
+    class _FakeHa:
+        enabled = True
+
+        async def call_service(self, session, domain, service, data, *, timeout=5.0):
+            if domain == "notify":
+                pushed.append(data)
+            return True
+
+    async def _noop_ctrl(dev: Device, req: DeviceControlRequest) -> Device:
+        return dev
+
+    engine = CaretakerEngine(
+        store_path=tmp_path / "caretaker.json",
+        device_store=store,
+        ha_client=_FakeHa(),
+        control_device_fn=_noop_ctrl,
+    )
+    engine.persistence.runtime["condition_since"]["byd_drift"] = (
+        datetime.now(timezone.utc) - timedelta(minutes=8)
+    ).isoformat()
+    res_warn["in_quiet_hours"] = True
+    async with __import__("aiohttp").ClientSession() as sess:
+        await engine._dispatch_notifications(sess, res_warn)
+
+    assert len(pushed) == 1
+    assert pushed[0]["data"]["tag"] == "hausmeister_smoke_detectors"
+    assert pushed[0]["data"]["importance"] == "high"
+
+    # Deterministic daily report generation
+    rep = await engine.generate_daily_report(send_push=False, ha_states=ha_base)
+    assert rep["source"] == "offline"
+    assert rep["kpis"]["pv_day_kwh"] == 14.2
+    assert rep["kpis"]["byd_soc_pct"] == 55
+    assert rep["kpis"]["vitocal_cop"] == 3.4
+
+
+@pytest.mark.asyncio
+async def test_caretaker_api_and_admin_only_ui_markers(tmp_path: Path) -> None:
+    from app.config import AppSettings
+    from app.main import create_app
+
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://127.0.0.1:1/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+
+    with TestClient(app) as client:
+        r_get = client.get("/api/caretaker")
+        assert r_get.status_code == 200
+        body = r_get.json()
+        assert body["status"] == "ok"
+        assert len(body["findings"]) == 18
+        assert body["config"]["watchers"]["byd_health"]["params"]["max_cell_delta_mv"] == 120
+
+        r_put = client.put(
+            "/api/caretaker/config",
+            json={
+                "config": {
+                    "garage": {"door_invert": {"tor-1": True}, "action_mode": "push"},
+                    "watchers": {"byd_health": {"params": {"max_cell_delta_mv": 135}}},
+                }
+            },
+        )
+        assert r_put.status_code == 200
+        upd = r_put.json()
+        assert upd["config"]["watchers"]["byd_health"]["params"]["max_cell_delta_mv"] == 135
+        assert upd["config"]["garage"]["door_invert"]["tor-1"] is True
+
+        r_chk = client.post("/api/caretaker/check", json={"allow_actions": False})
+        assert r_chk.status_code == 200
+
+        r_rep = client.post("/api/caretaker/report", json={"send_push": False})
+        assert r_rep.status_code == 200
+        assert r_rep.json()["report"]["text"]
+
+        r_tp = client.post("/api/caretaker/test-push")
+        assert r_tp.status_code == 200 and r_tp.json()["sent"] == 0
+
+        r_tts = client.post("/api/caretaker/test-tts", json={"message": "Test", "players": ["media_player.nestmini6152"]})
+        assert r_tts.status_code == 200 and r_tts.json()["spoken"] == 0
+
+    static_dir = Path(__file__).resolve().parent.parent / "app" / "static"
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+    assert 'id="caretaker-open-btn"' in index_html
+    assert 'id="caretaker-modal-backdrop"' in index_html
+    assert 'id="caretaker-help-panel"' in index_html
+    assert 'data-ct-tab="settings"' in app_js and "caretaker-tab-btn admin-only" in app_js
+    assert "state.familyMode" in app_js and "Nur im Bearbeitungsmodus" in app_js
+    assert 'data-ct-action="test-tts"' in app_js
+    assert ".device-tile.type-caretaker" in styles_css
+    assert ".device-tile.is-door-open" in styles_css
+    assert 'html[data-theme="light"] .device-tile.type-caretaker' in styles_css

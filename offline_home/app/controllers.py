@@ -8,7 +8,7 @@ import json
 import logging
 import socket
 import time
-from typing import Any
+from typing import Any, Callable
 
 import aiohttp
 import websockets
@@ -62,6 +62,7 @@ from .shelly_ota import (
     is_updatable_shelly,
     trigger_shelly_update,
 )
+from .caretaker import CaretakerEngine, compute_door_open
 from .storage import Device, DeviceControlRequest, DeviceStore, utc_now_iso
 from .vitocal_history import (
     VitocalHistoryStore,
@@ -70,6 +71,25 @@ from .vitocal_history import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+async def _enrich_door_sensor_extra(
+    store: DeviceStore,
+    device_id: str,
+    extra: dict[str, Any],
+    door_invert_fn: Callable[[str], bool] | None = None,
+) -> None:
+    """Compute normalized door_open state and transition timestamp when door_sensor_raw is present."""
+    if not extra.get("door_sensor_present") or "door_sensor_raw" not in extra:
+        return
+    inv = bool(door_invert_fn(device_id)) if door_invert_fn else False
+    door_open = compute_door_open(bool(extra["door_sensor_raw"]), invert=inv)
+    extra["door_open"] = door_open
+    existing = await store.get_device(device_id)
+    prev_ex = (existing.extra or {}) if existing else {}
+    if prev_ex.get("door_open") != door_open or not prev_ex.get("door_state_changed_at"):
+        extra["door_state_changed_at"] = utc_now_iso()
+
 
 
 def send_wol_magic_packet(mac: str, broadcast_ip: str = "255.255.255.255", port: int = 9) -> bool:
@@ -634,6 +654,24 @@ def extract_shelly_gen1_rich(
         except (TypeError, ValueError):
             pass
 
+    # Shelly Gen1 Add-On external switch / reed contact (ext_switch: {"0": {"input": 0|1}})
+    ext_switches = payload.get("ext_switch")
+    if isinstance(ext_switches, dict):
+        for key in sorted(ext_switches.keys(), key=lambda x: (len(str(x)), str(x))):
+            entry = ext_switches.get(key)
+            if not isinstance(entry, dict):
+                continue
+            val = entry.get("input") if entry.get("input") is not None else entry.get("state")
+            if val is not None:
+                try:
+                    raw_val = val if isinstance(val, bool) else bool(int(val))
+                    extra["door_sensor_raw"] = raw_val
+                    extra["door_sensor_present"] = True
+                    caps.add("door_sensor")
+                    break
+                except (TypeError, ValueError):
+                    pass
+
     return sorted(caps), extra
 
 
@@ -752,6 +790,28 @@ def extract_shelly_gen2_rich(
             except (TypeError, ValueError):
                 pass
 
+    # Shelly Gen2/3/4 Plus Add-On digital inputs (input:100, input:101, ... -> magnetic reed contact)
+    addon_input_keys = sorted(
+        (
+            k
+            for k in payload.keys()
+            if isinstance(k, str)
+            and k.startswith("input:")
+            and k.split(":", 1)[1].isdigit()
+            and int(k.split(":", 1)[1]) >= 100
+        ),
+        key=lambda k: int(k.split(":", 1)[1]),
+    )
+    for ikey in addon_input_keys:
+        iblock = payload.get(ikey)
+        if not isinstance(iblock, dict) or iblock.get("errors"):
+            continue
+        if isinstance(iblock.get("state"), bool):
+            extra["door_sensor_raw"] = bool(iblock["state"])
+            extra["door_sensor_present"] = True
+            caps.add("door_sensor")
+            break
+
     wifi = payload.get("wifi")
     if isinstance(wifi, dict) and wifi.get("rssi") is not None:
         try:
@@ -808,12 +868,15 @@ class _ShellyGen2Connection:
         switch_id: int,
         store: DeviceStore,
         ws_bridge: ClientWSManager,
+        *,
+        door_invert_fn: Callable[[str], bool] | None = None,
     ) -> None:
         self.device_id = device_id
         self.ip = ip
         self.switch_id = switch_id
         self.store = store
         self.ws_bridge = ws_bridge
+        self.door_invert_fn = door_invert_fn
         self.component = "Switch"
         self._ws: Any = None
         self._req_id = 1
@@ -1000,6 +1063,12 @@ class _ShellyGen2Connection:
                 telemetry_block, self.switch_id
             )
             caps, extra = extract_shelly_gen2_rich(telemetry_block, self.switch_id)
+            await _enrich_door_sensor_extra(
+                self.store,
+                self.device_id,
+                extra,
+                self.door_invert_fn,
+            )
             if is_on is not None or power_w is not None or extra:
                 dev, changed = await self.store.update_runtime_state(
                     self.device_id,
@@ -1032,6 +1101,8 @@ class DeviceControllerManager:
         fronius_web_password: str = "",
         shelly_cloud_server: str = "",
         shelly_cloud_key: str = "",
+        gemini_api_key: str = "",
+        gemini_model: str = "gemini-3.5-flash-lite",
     ) -> None:
         self.store = store
         self.ws_bridge = ws_bridge
@@ -1081,8 +1152,19 @@ class DeviceControllerManager:
         self._govee_task: asyncio.Task[None] | None = None
         self._blu_task: asyncio.Task[None] | None = None
         self._ha_rich_task: asyncio.Task[None] | None = None
+        self._caretaker_task: asyncio.Task[None] | None = None
         self._running = False
         self.latest_energy: dict[str, Any] | None = None
+        self.caretaker = CaretakerEngine(
+            store_path=self.store.path.parent / "caretaker.json",
+            device_store=self.store,
+            ha_client=self.ha_client,
+            control_device_fn=self.control_device,
+            control_blu_trv_fn=self._control_blu_trv_target_temp,
+            gemini_api_key=gemini_api_key,
+            gemini_model=gemini_model,
+            broadcast_fn=self.ws_bridge.broadcast,
+        )
 
     @property
     def shelly_updates_available_count(self) -> int:
@@ -1114,6 +1196,9 @@ class DeviceControllerManager:
             self._ha_rich_task = asyncio.create_task(
                 self._ha_rich_poll_loop(), name="ha-rich-poller"
             )
+        self._caretaker_task = asyncio.create_task(
+            self._caretaker_loop(), name="caretaker-loop"
+        )
 
     async def stop(self) -> None:
         self._running = False
@@ -1123,6 +1208,7 @@ class DeviceControllerManager:
             self._govee_task,
             self._blu_task,
             self._ha_rich_task,
+            self._caretaker_task,
             *list(self._pending_ha_tasks.values()),
         ):
             if task is not None and not task.done():
@@ -1139,6 +1225,8 @@ class DeviceControllerManager:
         self._govee_task = None
         self._blu_task = None
         self._ha_rich_task = None
+        self._caretaker_task = None
+        await self.caretaker.stop_background_tasks()
 
         await asyncio.gather(
             *(conn.stop() for conn in self._gen2_conns.values()),
@@ -1178,6 +1266,7 @@ class DeviceControllerManager:
                     switch_id=dev.switch_id,
                     store=self.store,
                     ws_bridge=self.ws_bridge,
+                    door_invert_fn=self.caretaker.is_door_inverted,
                 )
                 self._gen2_conns[dev_id] = conn
                 conn.start()
@@ -1219,6 +1308,12 @@ class DeviceControllerManager:
                 is_on, power_w = extract_shelly_gen1_telemetry(data, device.switch_id)
                 caps, extra = extract_shelly_gen1_rich(
                     data, model=device.model, switch_id=device.switch_id
+                )
+                await _enrich_door_sensor_extra(
+                    self.store,
+                    device.id,
+                    extra,
+                    self.caretaker.is_door_inverted,
                 )
                 updated, changed = await self.store.update_runtime_state(
                     device.id,
@@ -4086,8 +4181,57 @@ class DeviceControllerManager:
             if owns:
                 await sess.close()
 
+    async def _control_blu_trv_target_temp(
+        self, device: Device, *, target_temp: float
+    ) -> Device | None:
+        return await self.control_device(
+            device,
+            DeviceControlRequest(action="climate_temperature", temperature=float(target_temp)),
+        )
 
+    def set_recorder(self, recorder: Any) -> None:
+        """Attach CameraRecorderManager so Caretaker can inspect garage recording timestamps."""
+        self.caretaker.recorder = recorder
 
+    async def recompute_door_polarities(self) -> None:
+        """Re-apply configured magnet contact inversion to cached garage door sensors immediately."""
+        devices = await self.store.list_devices()
+        for dev in devices:
+            ex = dev.extra or {}
+            if ex.get("door_sensor_present") and "door_sensor_raw" in ex:
+                raw_val = bool(ex["door_sensor_raw"])
+                door_open = compute_door_open(
+                    raw_val, invert=self.caretaker.is_door_inverted(dev.id)
+                )
+                patch: dict[str, Any] = {"door_open": door_open}
+                if ex.get("door_open") != door_open or not ex.get("door_state_changed_at"):
+                    patch["door_state_changed_at"] = utc_now_iso()
+                updated, changed = await self.store.update_runtime_state(
+                    dev.id, extra=patch, persist=True
+                )
+                if updated and changed:
+                    await self.ws_bridge.broadcast(
+                        {"type": "device_update", "device": updated.model_dump(mode="json")}
+                    )
 
-
+    async def _caretaker_loop(self) -> None:
+        """Periodic deterministic house watchdog and daily report scheduler."""
+        await asyncio.sleep(8.0)
+        while self._running:
+            try:
+                await self.caretaker.run_check(
+                    session=self._http_session,
+                    allow_actions=True,
+                    ha_states=self._last_ha_states or None,
+                    shelly_firmware=self.latest_shelly_firmware,
+                    energy=self.latest_energy,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Hausmeister-Loop Fehler: %s", exc)
+            interval_s = int(
+                (self.caretaker.persistence.config or {}).get("check_interval_s", 60)
+            )
+            await asyncio.sleep(max(30, min(600, interval_s)))
 

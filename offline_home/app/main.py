@@ -8,16 +8,25 @@ import hmac
 import json
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import aiohttp
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .caretaker import (
+    DOMAIN_LABELS,
+    WATCHER_CATALOG,
+    is_caretaker_light_device,
+    is_in_quiet_hours,
+    sanitize_caretaker_config,
+)
 from .config import AppSettings, load_settings
 from .controllers import ClientWSManager, DeviceControllerManager
 from .ha_client import HomeAssistantClient
@@ -93,6 +102,19 @@ class ShellyBatchUpdateRequest(BaseModel):
     device_ids: list[str] = Field(default_factory=list)
 
 
+class CaretakerCheckRequest(BaseModel):
+    allow_actions: bool = False
+
+
+class CaretakerReportRequest(BaseModel):
+    send_push: bool = False
+
+
+class CaretakerTestTtsRequest(BaseModel):
+    message: str = "Achtung! Test-Durchsage vom Offline Home Hausmeister."
+    players: list[str] | None = None
+
+
 class AppRuntime:
     """Container holding runtime services so tests can cleanly instantiate isolated apps."""
 
@@ -114,6 +136,8 @@ class AppRuntime:
             fronius_web_password=settings.fronius_web_password,
             shelly_cloud_server=settings.shelly_cloud_server,
             shelly_cloud_key=settings.shelly_cloud_key,
+            gemini_api_key=settings.gemini_api_key,
+            gemini_model=settings.gemini_model,
         )
         recordings_dir = settings.recordings_dir or (settings.data_dir / "recordings")
         self.recorder = CameraRecorderManager(
@@ -128,6 +152,7 @@ class AppRuntime:
             cooldown_seconds=settings.recording_cooldown_seconds,
             trigger_mode=settings.recording_triggers,
         )
+        self.controllers.set_recorder(self.recorder)
         self.ha_events = HAEventMonitor(
             token=settings.supervisor_token,
             api_base=settings.supervisor_api_base,
@@ -386,6 +411,236 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 status_code=400, detail="Bitte mindestens einen Shelly auswählen."
             )
         return await runtime.controllers.run_batch_shelly_updates(body.device_ids)
+
+    async def _build_caretaker_payload() -> dict[str, Any]:
+        engine = runtime.controllers.caretaker
+        ha_states = dict(runtime.controllers._last_ha_states or {})
+        notify_set: set[str] = set(engine.persistence.config.get("notify_services") or [])
+        if runtime.ha_client.enabled:
+            async with aiohttp.ClientSession() as sess:
+                if not ha_states:
+                    ha_states = await runtime.ha_client.fetch_all_states(sess, timeout=5.0) or {}
+                    runtime.controllers._last_ha_states = ha_states
+                svcs = await runtime.ha_client.fetch_services(sess, timeout=5.0)
+                for nsvc in svcs.get("notify") or ():
+                    if nsvc.startswith("mobile_app_") or nsvc in notify_set:
+                        notify_set.add(nsvc)
+
+        if not engine.latest_eval.get("checked_at"):
+            await engine.run_check(
+                allow_actions=False,
+                ha_states=ha_states or None,
+                shelly_firmware=runtime.controllers.latest_shelly_firmware,
+                energy=runtime.controllers.latest_energy,
+            )
+
+        cfg = engine.persistence.config
+        eval_res = engine.latest_eval
+        devices = await runtime.store.list_devices()
+        excluded_lights = set((cfg.get("presence") or {}).get("lights_excluded_ids") or [])
+
+        media_players: list[dict[str, Any]] = []
+        trackers_map: dict[str, dict[str, Any]] = {}
+        for tr in (cfg.get("presence") or {}).get("trackers") or []:
+            eid = str((tr or {}).get("entity_id") or "").strip()
+            if eid:
+                trackers_map[eid] = {
+                    "entity_id": eid,
+                    "name": str((tr or {}).get("label") or eid),
+                    "state": "unknown",
+                    "configured": True,
+                }
+        for eid, st in ha_states.items():
+            attrs = (st or {}).get("attributes") or {}
+            if eid.startswith("media_player."):
+                media_players.append(
+                    {
+                        "entity_id": eid,
+                        "name": str(attrs.get("friendly_name") or eid),
+                        "state": str((st or {}).get("state") or "unknown"),
+                    }
+                )
+            elif eid.startswith("device_tracker."):
+                prev = trackers_map.get(eid)
+                trackers_map[eid] = {
+                    "entity_id": eid,
+                    "name": str(
+                        (prev or {}).get("name")
+                        or attrs.get("friendly_name")
+                        or eid
+                    ),
+                    "state": str((st or {}).get("state") or "unknown"),
+                    "configured": bool((prev or {}).get("configured", False)),
+                }
+
+        media_players.sort(key=lambda m: m["name"].lower())
+        candidate_trackers = sorted(
+            trackers_map.values(),
+            key=lambda t: (0 if t.get("configured") else 1, t["name"].lower()),
+        )
+        candidate_lights = [
+            {
+                "id": d.id,
+                "name": d.name,
+                "room": d.room or "",
+                "is_on": bool(d.is_on),
+                "excluded": d.id in excluded_lights,
+            }
+            for d in devices
+            if d.visible
+            and (is_caretaker_light_device(d, set()) or d.id in excluded_lights)
+        ]
+        garage_doors = [
+            {
+                "id": d.id,
+                "name": d.name,
+                "ip": d.ip,
+                "room": d.room or "",
+                "door_sensor_present": bool((d.extra or {}).get("door_sensor_present")),
+                "door_open": (d.extra or {}).get("door_open"),
+                "door_sensor_raw": (d.extra or {}).get("door_sensor_raw"),
+                "inverted": engine.is_door_inverted(d.id),
+                "door_state_changed_at": (d.extra or {}).get("door_state_changed_at"),
+            }
+            for d in devices
+            if d.visible
+            and (
+                "garagentor" in (d.name or "").lower()
+                or bool((d.extra or {}).get("door_sensor_present"))
+            )
+        ]
+        now_local = datetime.now(ZoneInfo("Europe/Berlin"))
+        in_quiet = bool(
+            cfg.get("quiet_hours_enabled", True)
+            and is_in_quiet_hours(
+                now_local,
+                cfg.get("quiet_start", "22:00"),
+                cfg.get("quiet_end", "07:00"),
+            )
+        )
+        return {
+            "status": "ok",
+            "config": cfg,
+            "watcher_catalog": WATCHER_CATALOG,
+            "domain_labels": DOMAIN_LABELS,
+            "eval": eval_res,
+            "presence": eval_res.get("presence") or {},
+            "findings": eval_res.get("findings") or [],
+            "summary": eval_res.get("summary") or {},
+            "in_quiet_hours": in_quiet,
+            "event_log": engine.persistence.event_log,
+            "daily_reports": engine.persistence.daily_reports,
+            "gemini_configured": bool(engine.gemini_api_key),
+            "gemini_model": engine.gemini_model,
+            "notify_services": sorted(notify_set),
+            "media_players": media_players,
+            "candidate_trackers": candidate_trackers,
+            "candidate_lights": candidate_lights,
+            "garage_doors": garage_doors,
+        }
+
+    @application.get("/api/caretaker")
+    async def get_caretaker_state() -> dict[str, Any]:
+        return await _build_caretaker_payload()
+
+    @application.put("/api/caretaker/config")
+    async def update_caretaker_config(payload: dict[str, Any]) -> dict[str, Any]:
+        engine = runtime.controllers.caretaker
+        cfg_in = payload.get("config") if isinstance(payload.get("config"), dict) else payload
+        engine.persistence.config = sanitize_caretaker_config(
+            cfg_in, base=engine.persistence.config
+        )
+        engine.persistence.save_sync()
+        await runtime.controllers.recompute_door_polarities()
+        await engine.run_check(
+            allow_actions=False,
+            ha_states=runtime.controllers._last_ha_states or None,
+            shelly_firmware=runtime.controllers.latest_shelly_firmware,
+            energy=runtime.controllers.latest_energy,
+        )
+        return await _build_caretaker_payload()
+
+    @application.post("/api/caretaker/check")
+    async def run_caretaker_check_api(
+        body: CaretakerCheckRequest = Body(default_factory=CaretakerCheckRequest),
+    ) -> dict[str, Any]:
+        await runtime.controllers.caretaker.run_check(
+            allow_actions=bool(body.allow_actions),
+            ha_states=runtime.controllers._last_ha_states or None,
+            shelly_firmware=runtime.controllers.latest_shelly_firmware,
+            energy=runtime.controllers.latest_energy,
+        )
+        return await _build_caretaker_payload()
+
+    @application.post("/api/caretaker/report")
+    async def run_caretaker_report_api(
+        body: CaretakerReportRequest = Body(default_factory=CaretakerReportRequest),
+    ) -> dict[str, Any]:
+        report = await runtime.controllers.caretaker.generate_daily_report(
+            send_push=bool(body.send_push),
+            ha_states=runtime.controllers._last_ha_states or None,
+        )
+        return {
+            "status": "ok",
+            "report": report,
+            "caretaker": await _build_caretaker_payload(),
+        }
+
+    @application.post("/api/caretaker/test-push")
+    async def test_caretaker_push_api() -> dict[str, Any]:
+        engine = runtime.controllers.caretaker
+        if not runtime.ha_client.enabled:
+            return {
+                "status": "ok",
+                "sent": 0,
+                "detail": "Home Assistant API im Standalone-Modus nicht verbunden.",
+            }
+        async with aiohttp.ClientSession() as sess:
+            sent = await engine.send_push(
+                sess,
+                title="🧑‍🔧 Offline Home Hausmeister · Test",
+                message="Test-Benachrichtigung erfolgreich zugestellt ✅",
+                emergency=False,
+                tag="hausmeister_test",
+            )
+        engine.append_event(
+            "notify",
+            "Test-Push gesendet",
+            f"{sent} Push-Ziel(e) ausgelöst",
+            severity="info" if sent > 0 else "warning",
+        )
+        engine.persistence.save_sync()
+        return {"status": "ok", "sent": sent}
+
+    @application.post("/api/caretaker/test-tts")
+    async def test_caretaker_tts_api(
+        body: CaretakerTestTtsRequest = Body(default_factory=CaretakerTestTtsRequest),
+    ) -> dict[str, Any]:
+        engine = runtime.controllers.caretaker
+        if not runtime.ha_client.enabled:
+            return {
+                "status": "ok",
+                "spoken": 0,
+                "detail": "Home Assistant API im Standalone-Modus nicht verbunden.",
+            }
+        async with aiohttp.ClientSession() as sess:
+            ha_states = dict(runtime.controllers._last_ha_states or {})
+            if not ha_states:
+                ha_states = await runtime.ha_client.fetch_all_states(sess, timeout=5.0) or {}
+            spoken = await engine.speak_tts_warning(
+                sess,
+                ha_states,
+                message=body.message,
+                players=body.players,
+            )
+        engine.append_event(
+            "tts",
+            "Test-Sprachansage",
+            f"{spoken} Lautsprecher angesprochen",
+            severity="info" if spoken > 0 else "warning",
+        )
+        engine.persistence.save_sync()
+        return {"status": "ok", "spoken": spoken}
 
     @application.get("/api/devices")
     async def get_devices() -> dict[str, Any]:

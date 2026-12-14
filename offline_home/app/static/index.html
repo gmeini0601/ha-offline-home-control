@@ -252,6 +252,19 @@
           </div>
         </nav>
 
+        <div class="drawer-caretaker-wrap">
+          <button
+            type="button"
+            id="caretaker-open-btn"
+            class="drawer-app-btn drawer-caretaker-btn"
+            title="Smartphone-Hausmeister: Live-Checks, Berichte &amp; Wächter-Einstellungen"
+          >
+            <span aria-hidden="true">🧑‍🔧</span>
+            <span>Smartphone-Hausmeister</span>
+            <span class="drawer-fw-badge hidden" id="caretaker-warn-badge">0</span>
+          </button>
+        </div>
+
         <div class="drawer-settings" id="drawer-settings">
           <button
             type="button"
@@ -952,6 +965,39 @@
         </button>
       </div>
       <div class="detail-modal-body" id="shelly-fw-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Smartphone-Hausmeister 3-Tab Zentrale -->
+  <div class="modal-backdrop hidden" id="caretaker-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="caretaker-modal-title">
+    <div class="modal-sheet detail-sheet caretaker-sheet">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <div>
+          <h2 id="caretaker-modal-title">🧑‍🔧 Smartphone-Hausmeister</h2>
+          <p class="modal-subtitle" id="caretaker-modal-subtitle">7 Fachbereiche · Anwesenheit · Tagesbericht</p>
+        </div>
+        <div class="modal-header-actions">
+          <button
+            type="button"
+            class="icon-close-btn modal-help-btn"
+            id="caretaker-help-btn"
+            aria-expanded="false"
+            aria-controls="caretaker-help-panel"
+            aria-label="Hilfe zum Smartphone-Hausmeister"
+            title="Hilfe &amp; Anleitung"
+          >
+            ?
+          </button>
+          <button type="button" class="icon-close-btn" id="caretaker-close-btn" aria-label="Schließen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <section class="detail-help-panel hidden" id="caretaker-help-panel" aria-label="Hilfe zum Hausmeister"></section>
+      <div class="detail-modal-body" id="caretaker-modal-body"></div>
     </div>
   </div>
 

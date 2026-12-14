@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.21.0
+
+- **🧑‍🔧 Offline Home „Smartphone-Hausmeister“ (`caretaker.py`, `controllers.py`, `main.py`, `index.html`, `app.js`, `styles.css`):**
+  - **7 Fachbereiche & 18 konfigurierbare Wächter:** Deterministische Überwachung von *Anwesenheit & Schutz*, *Garagen & Sicherheit*, *Heizung & Klima* (Vitocal 16 & BLU TRVs), *PV & BYD-Speicher* (BYD-Zelldrift Standard `120 mV`), *Gefriertruhe & Geräte* (Notfall-Wächter & Shelly Überhitzung/Überlast), *Updates & Infrastruktur* (Shelly/HA/FRITZ!Box/Pi/Drucker) sowie *Energie-Spürhund* (Wattpilot PV-Leerlauf, Schuhtrockner & Räucherkammer).
+  - **Garagentor-Magnetsensoren & sichere Automatik:** Lokale Auswertung von `Garagentor 1` (Gen1 `ext_switch`) und `Garagentor 2` (Gen2 Add-On `input:100`) direkt auf den Kacheln (`🔒 Geschlossen` / `🔓 OFFEN`). Optionales Schließen (*Aus* / *Nur Push* / *Push & Schließen*) mit **Nest Mini / Home-Assistant-TTS-Vorwarnung**, erneuter **Garagen-Kamera-Bewegungsprüfung** und **60-s-Nachprüfung** ohne blinden zweiten Impuls.
+  - **Familien-Anwesenheit & automatische Schonung:** Prüft konfigurierbare FRITZ!Box Smartphone-Tracker (*Ivonne S23*, *Marcus S24*, *Ralf Fold 8*, opt. *Simon A56*), schaltet vergessene Lichter nach Abwesenheits-Karenzzeit (15 Min.) ab und senkt *Vitocal 16* (`sleep` / 18 °C) + *BLU TRVs* ab 60 Min. Abwesenheit ab — inklusive sofortiger Wiederherstellung beim Heimkommen.
+  - **3-Tab-Zentrale mit strengem Bearbeitungsmodus:** Übersichtliche Favoriten-Kachel & Menü-Eintrag mit Tabs für *Live-Checks*, *Berichte & Log* (Tagesbericht um 20:00 Uhr + 14-Tage-Archiv + optionales Gemini-Briefing) und *Wächter & Parameter* (strikt nur im Bearbeitungsmodus sichtbar und bedienbar; Nacht-Ruhezeit 22:00–07:00 mit Notfall-Ausnahme).
+
 ## 1.20.1
 
 - **⚖ BYD Balancing-Nachlauf & Entladesperre-Countdown (`ha_rich.py`, `app.js`, `styles.css`):**

@@ -1,0 +1,2517 @@
+"""Offline Home 'Smartphone-Hausmeister' — deterministic 7-domain watchdog, actions & daily briefing."""
+
+from __future__ import annotations
+
+import asyncio
+from copy import deepcopy
+from datetime import datetime, timezone
+import inspect
+import json
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+from zoneinfo import ZoneInfo
+
+import aiohttp
+
+from .shelly_blu import is_blu_gateway_device, is_blu_trv_device
+from .storage import Device, DeviceControlRequest, DeviceStore, utc_now_iso
+from .voice import _gemini_generate_content
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_TZ = "Europe/Berlin"
+CARETAKER_DEVICE_ID = "caretaker_main"
+
+DOMAIN_LABELS: dict[str, str] = {
+    "presence": "🏠 Anwesenheit & Schutz",
+    "security": "🛡️ Garagen & Sicherheit",
+    "heating": "🔥 Heizung & Klima",
+    "pv": "☀️ PV & BYD-Speicher",
+    "appliances": "❄️ Gefriertruhe & Geräte",
+    "infra": "🌐 Updates & Infrastruktur",
+    "energy": "⚡ Energie-Spürhund",
+}
+
+_FORBIDDEN_LIGHT_KEYWORDS = (
+    "gefrier",
+    "truhe",
+    "garagentor",
+    "haustür",
+    "haustur",
+    "räucher",
+    "raucher",
+    "schuhtrockner",
+    "gateway",
+    "lichtschalter",
+)
+_LIGHT_NAME_KEYWORDS = (
+    "licht",
+    "led",
+    "lampe",
+    "bar",
+    "gu10",
+    "bulb",
+    "beleuchtung",
+    "rgb",
+    "decken",
+    "wand",
+)
+
+
+def _local_now(now_utc: datetime | None = None) -> datetime:
+    tz_name = (os.environ.get("TZ") or DEFAULT_TZ).strip() or DEFAULT_TZ
+    base = now_utc or datetime.now(timezone.utc)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=timezone.utc)
+    try:
+        return base.astimezone(ZoneInfo(tz_name))
+    except Exception:  # noqa: BLE001
+        return base.astimezone()
+
+
+def _parse_iso_ts(val: Any) -> float | None:
+    if not val or val in ("unknown", "unavailable", "none", ""):
+        return None
+    try:
+        s = str(val).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        return datetime.fromisoformat(s).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_float(val: Any) -> float | None:
+    if val is None or val in ("unknown", "unavailable", "none", ""):
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_int(val: Any) -> int | None:
+    f = _safe_float(val)
+    return int(round(f)) if f is not None else None
+
+
+def _parse_hhmm(raw: Any, default: tuple[int, int]) -> tuple[int, int]:
+    try:
+        text = str(raw or "").strip()
+        m = re.match(r"^(\d{1,2}):(\d{2})$", text)
+        if not m:
+            return default
+        h = max(0, min(23, int(m.group(1))))
+        mi = max(0, min(59, int(m.group(2))))
+        return (h, mi)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def is_in_quiet_hours(now_local: datetime, start_hhmm: str, end_hhmm: str) -> bool:
+    """Return True if local time falls inside [start_hhmm, end_hhmm), handling overnight wrap."""
+    sh, sm = _parse_hhmm(start_hhmm, (22, 0))
+    eh, em = _parse_hhmm(end_hhmm, (7, 0))
+    cur = now_local.hour * 60 + now_local.minute
+    start = sh * 60 + sm
+    end = eh * 60 + em
+    if start == end:
+        return False
+    if start < end:
+        return start <= cur < end
+    return cur >= start or cur < end
+
+
+def is_caretaker_light_device(
+    device: Device, excluded_ids: set[str] | list[str] | None = None
+) -> bool:
+    """Strictly determine whether Caretaker may switch off `device` as a light."""
+    excl = set(excluded_ids or ())
+    if device.id in excl:
+        return False
+    if (device.safety_mode or "normal") == "readonly":
+        return False
+    if device.type not in ("shelly_gen1", "shelly_gen2", "govee_lan"):
+        return False
+    if is_blu_gateway_device(device):
+        return False
+    name_low = (device.name or "").strip().lower()
+    if any(bad in name_low for bad in _FORBIDDEN_LIGHT_KEYWORDS):
+        return False
+    if (device.extra or {}).get("door_sensor_present"):
+        return False
+    if device.type == "govee_lan" or device.category == "light":
+        return True
+    caps = set(device.capabilities or ())
+    if caps & {"rgb", "brightness", "color_temp", "white_channel"}:
+        return True
+    return any(kw in name_low for kw in _LIGHT_NAME_KEYWORDS)
+
+
+def compute_door_open(raw_val: bool, *, invert: bool = False) -> bool:
+    """Convert Shelly Add-on raw digital input boolean to door_open boolean."""
+    # Default: raw_val True (closed magnetic circuit) -> door_open False; raw False -> door_open True
+    open_state = not bool(raw_val)
+    return (not open_state) if invert else open_state
+
+
+WATCHER_CATALOG: dict[str, dict[str, Any]] = {
+    "presence_lights": {
+        "domain": "presence",
+        "title": "Vergessene Lichter (Abwesenheit)",
+        "description": "Erkennt eingeschaltete Lichter, wenn niemand daheim ist, und schaltet sie optional nach Karenzzeit aus.",
+        "enabled": True,
+        "notify": "push",
+        "emergency": False,
+        "cooldown_min": 30,
+        "params": {},
+    },
+    "presence_heating": {
+        "domain": "presence",
+        "title": "Heizungs-Absenkung (Abwesenheit)",
+        "description": "Senkt Vitocal 16 (sleep / 18 °C) und BLU TRVs bei langer Abwesenheit ab und stellt beim Heimkommen wieder her.",
+        "enabled": True,
+        "notify": "push",
+        "emergency": False,
+        "cooldown_min": 60,
+        "params": {},
+    },
+    "garage_doors": {
+        "domain": "security",
+        "title": "Garagentor 1 & 2",
+        "description": "Prüft Add-on-Magnetsensoren inkl. Garagen-Kamera-Inaktivität & Abend-Check (mit optionaler TTS-Vorwarnung & 60s-Prüfung).",
+        "enabled": True,
+        "notify": "push",
+        "emergency": True,
+        "cooldown_min": 20,
+        "params": {"inactivity_minutes": 20, "evening_check_time": "21:00"},
+    },
+    "window_wc_open": {
+        "domain": "security",
+        "title": "Fenster WC EG",
+        "description": "Warnt, wenn das WC-Fenster bei kühler Außentemperatur zu lange offen steht.",
+        "enabled": True,
+        "notify": "push",
+        "emergency": False,
+        "cooldown_min": 30,
+        "params": {"max_open_min": 30, "below_outdoor_c": 15.0},
+    },
+    "smoke_detectors": {
+        "domain": "security",
+        "title": "6× Shelly Plus Smoke Rauchmelder",
+        "description": "Sofort-Notfall bei Rauchalarm sowie Warnung bei Offline-Meldern.",
+        "enabled": True,
+        "notify": "push",
+        "emergency": True,
+        "cooldown_min": 60,
+        "params": {"min_battery_pct": 20},
+    },
+    "vitocal_health": {
+        "domain": "heating",
+        "title": "Vitocal 16 Betrieb & Warmwasser",
+        "description": "Überwacht Frostschutz, Heizkreis-Umwälzpumpe bei Kompressorlauf sowie Warmwasser-Temperatur.",
+        "enabled": True,
+        "notify": "push",
+        "emergency": False,
+        "cooldown_min": 60,
+        "params": {"min_ww_temp_c": 40.0},
+    },
+    "vitocal_cop": {
+        "domain": "heating",
+        "title": "Vitocal Tages-COP",
+        "description": "Prüft die Effizienz der Wärmepumpe ab ausreichender Tages-Wärmemenge.",
+        "enabled": True,
+        "notify": "digest",
+        "emergency": False,
+        "cooldown_min": 360,
+        "params": {"min_daily_cop": 2.3, "min_heat_kwh": 5.0, "min_outdoor_c": 0.0},
+    },
+    "blu_trv_health": {
+        "domain": "heating",
+        "title": "Shelly BLU TRVs",
+        "description": "Überwacht Ventil-Kalibrierung, Montagefehler, Erreichbarkeit und Batteriestand.",
+        "enabled": True,
+        "notify": "push",
+        "emergency": False,
+        "cooldown_min": 240,
+        "params": {"min_battery_pct": 20},
+    },
+    "pv_inverter_health": {
+        "domain": "pv",
+        "title": "Fronius GEN24 & Symo",
+        "description": "Meldet Wechselrichter-Fehlercodes sowie anhaltenden PV-Nullertrag trotz hoher Tagesprognose.",
+        "enabled": True,
+        "notify": "push",
+        "emergency": False,
+        "cooldown_min": 120,
+        "params": {"zero_hours": 3, "min_forecast_kwh": 5.0},
+    },
+    "byd_health": {
+        "domain": "pv",
+        "title": "BYD HVS Speicher & Zelldrift",
+        "description": "Prüft BYD-Fehlercodes und Modul-Zellspannungs-Drift (Standard > 120 mV über 5 Min.).",
+        "enabled": True,
+        "notify": "push",
+        "emergency": False,
+        "cooldown_min": 60,
+        "params": {"max_cell_delta_mv": 120},
+    },
+    "freezer_guard": {
+        "domain": "appliances",
+        "title": "Gefriertruhe-Wächter",
+        "description": "Notfall-Alarm bei ausgeschalteter Steckdose, Kompressor-Ausfall (< 2 W) oder verdächtigem Dauerlauf.",
+        "enabled": True,
+        "notify": "push",
+        "emergency": True,
+        "cooldown_min": 30,
+        "params": {
+            "low_w_threshold": 2.0,
+            "low_w_minutes": 90,
+            "high_w_threshold": 120.0,
+            "high_w_minutes": 180,
+        },
+    },
+    "shelly_safety": {
+        "domain": "appliances",
+        "title": "Shelly Überhitzung & Überlast",
+        "description": "Notfall-Alarm, sobald ein Shelly Überhitzung, Überlast, Überstrom oder Überspannung meldet.",
+        "enabled": True,
+        "notify": "push",
+        "emergency": True,
+        "cooldown_min": 30,
+        "params": {},
+    },
+    "low_batteries": {
+        "domain": "appliances",
+        "title": "Batterie-Wächter",
+        "description": "Meldet schwache Batterien (< X %) bei Shelly Buttons, BLU-Sensoren, Rauchmeldern & TRVs.",
+        "enabled": True,
+        "notify": "digest",
+        "emergency": False,
+        "cooldown_min": 720,
+        "params": {"min_battery_pct": 20},
+    },
+    "updates_available": {
+        "domain": "infra",
+        "title": "Firmware- & System-Updates",
+        "description": "Fasst verfügbare Updates aus dem Shelly-Update-Center und Home Assistant (Core/OS/Add-ons/FRITZ!OS) zusammen.",
+        "enabled": True,
+        "notify": "digest",
+        "emergency": False,
+        "cooldown_min": 720,
+        "params": {},
+    },
+    "network_infra": {
+        "domain": "infra",
+        "title": "FRITZ!Box, Mesh & Raspberry Pi",
+        "description": "Prüft Internet-Verbindung (WAN), Mesh-Repeater/Powerline sowie Raspberry-Pi-Temperatur & Stromversorgung.",
+        "enabled": True,
+        "notify": "push",
+        "emergency": False,
+        "cooldown_min": 60,
+        "params": {"max_pi_temp_c": 75.0},
+    },
+    "printer_ink": {
+        "domain": "infra",
+        "title": "EPSON ET-3750 Tinte",
+        "description": "Meldet rechtzeitig niedrige Tintenstände im Tagesbericht.",
+        "enabled": True,
+        "notify": "digest",
+        "emergency": False,
+        "cooldown_min": 1440,
+        "params": {"min_ink_pct": 15},
+    },
+    "wattpilot_idle": {
+        "domain": "energy",
+        "title": "Wattpilot PV-Leerlauf",
+        "description": "Hinweis, wenn ein E-Auto angesteckt ist, aber bei starkem PV-Überschuss nicht lädt.",
+        "enabled": True,
+        "notify": "digest",
+        "emergency": False,
+        "cooldown_min": 180,
+        "params": {"idle_minutes": 60, "min_surplus_w": 2000},
+    },
+    "forgotten_loads": {
+        "domain": "energy",
+        "title": "Vergessene Verbraucher",
+        "description": "Meldet, wenn Schuhtrockner oder Räucherkammer außergewöhnlich lange eingeschaltet bleiben.",
+        "enabled": True,
+        "notify": "push",
+        "emergency": False,
+        "cooldown_min": 60,
+        "params": {
+            "max_on_minutes": 180,
+            "watch_schuhtrockner": True,
+            "watch_raeucherkammer": True,
+        },
+    },
+}
+
+
+def default_caretaker_config() -> dict[str, Any]:
+    """Return a clean deep copy of the default Hausmeister configuration."""
+    return {
+        "enabled": True,
+        "check_interval_s": 60,
+        "notify_services": ["mobile_app_z_fold_8_ralf"],
+        "daily_report_enabled": True,
+        "daily_report_time": "20:00",
+        "quiet_hours_enabled": True,
+        "quiet_start": "22:00",
+        "quiet_end": "07:00",
+        "gemini_briefing_enabled": True,
+        "presence": {
+            "trackers": [
+                {"entity_id": "device_tracker.s23_von_ivonne", "label": "Ivonne · S23", "enabled": True},
+                {"entity_id": "device_tracker.galaxy_s24", "label": "Marcus · S24", "enabled": True},
+                {"entity_id": "device_tracker.galaxy_z_fold8", "label": "Ralf · Fold 8", "enabled": True},
+                {"entity_id": "device_tracker.a56_von_simon_2", "label": "Simon · A56", "enabled": False},
+            ],
+            "lights_away_minutes": 15,
+            "lights_action_mode": "push_and_act",
+            "lights_excluded_ids": [],
+            "heating_away_minutes": 60,
+            "heating_action_mode": "push_and_act",
+            "heating_include_trvs": True,
+            "trv_away_temp_c": 16.0,
+            "heating_restore_on_return": True,
+        },
+        "garage": {
+            "action_mode": "push",
+            "inactivity_minutes": 20,
+            "evening_check_time": "21:00",
+            "door_invert": {},
+            "tts_enabled": True,
+            "tts_players": [],
+            "tts_delay_s": 8,
+            "tts_message": "Achtung! {door} schließt in wenigen Sekunden. Bitte Torbereich freihalten.",
+            "verify_delay_s": 60,
+        },
+        "watchers": {wid: deepcopy(meta) for wid, meta in WATCHER_CATALOG.items()},
+    }
+
+
+def sanitize_caretaker_config(
+    raw: dict[str, Any] | None, *, base: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Merge and clamp incoming config updates onto `base` (or defaults)."""
+    cfg = deepcopy(base) if isinstance(base, dict) else default_caretaker_config()
+    if not isinstance(raw, dict):
+        return cfg
+
+    if "enabled" in raw:
+        cfg["enabled"] = bool(raw["enabled"])
+    if "check_interval_s" in raw:
+        v = _safe_int(raw["check_interval_s"])
+        if v is not None:
+            cfg["check_interval_s"] = max(15, min(600, v))
+    if "notify_services" in raw and isinstance(raw["notify_services"], list):
+        cleaned_svc = []
+        for s in raw["notify_services"]:
+            txt = str(s or "").strip()
+            if txt.startswith("notify."):
+                txt = txt.split(".", 1)[1]
+            if txt and txt not in cleaned_svc:
+                cleaned_svc.append(txt)
+        cfg["notify_services"] = cleaned_svc
+    if "daily_report_enabled" in raw:
+        cfg["daily_report_enabled"] = bool(raw["daily_report_enabled"])
+    if "daily_report_time" in raw:
+        h, m = _parse_hhmm(raw["daily_report_time"], (20, 0))
+        cfg["daily_report_time"] = f"{h:02d}:{m:02d}"
+    if "quiet_hours_enabled" in raw:
+        cfg["quiet_hours_enabled"] = bool(raw["quiet_hours_enabled"])
+    if "quiet_start" in raw:
+        h, m = _parse_hhmm(raw["quiet_start"], (22, 0))
+        cfg["quiet_start"] = f"{h:02d}:{m:02d}"
+    if "quiet_end" in raw:
+        h, m = _parse_hhmm(raw["quiet_end"], (7, 0))
+        cfg["quiet_end"] = f"{h:02d}:{m:02d}"
+    if "gemini_briefing_enabled" in raw:
+        cfg["gemini_briefing_enabled"] = bool(raw["gemini_briefing_enabled"])
+
+    if isinstance(raw.get("presence"), dict):
+        pr_in = raw["presence"]
+        pr = cfg["presence"]
+        if isinstance(pr_in.get("trackers"), list):
+            new_trackers = []
+            seen_eids: set[str] = set()
+            for t in pr_in["trackers"]:
+                if not isinstance(t, dict):
+                    continue
+                eid = str(t.get("entity_id") or "").strip()
+                if not eid or eid in seen_eids:
+                    continue
+                seen_eids.add(eid)
+                new_trackers.append(
+                    {
+                        "entity_id": eid,
+                        "label": str(t.get("label") or eid).strip()[:60],
+                        "enabled": bool(t.get("enabled", True)),
+                    }
+                )
+            if new_trackers:
+                pr["trackers"] = new_trackers
+        if "lights_away_minutes" in pr_in:
+            v = _safe_int(pr_in["lights_away_minutes"])
+            if v is not None:
+                pr["lights_away_minutes"] = max(1, min(240, v))
+        if pr_in.get("lights_action_mode") in ("off", "push", "push_and_act"):
+            pr["lights_action_mode"] = pr_in["lights_action_mode"]
+        if isinstance(pr_in.get("lights_excluded_ids"), list):
+            pr["lights_excluded_ids"] = [
+                str(x).strip() for x in pr_in["lights_excluded_ids"] if str(x).strip()
+            ]
+        if "heating_away_minutes" in pr_in:
+            v = _safe_int(pr_in["heating_away_minutes"])
+            if v is not None:
+                pr["heating_away_minutes"] = max(5, min(720, v))
+        if pr_in.get("heating_action_mode") in ("off", "push", "push_and_act"):
+            pr["heating_action_mode"] = pr_in["heating_action_mode"]
+        if "heating_include_trvs" in pr_in:
+            pr["heating_include_trvs"] = bool(pr_in["heating_include_trvs"])
+        if "trv_away_temp_c" in pr_in:
+            fv = _safe_float(pr_in["trv_away_temp_c"])
+            if fv is not None:
+                pr["trv_away_temp_c"] = round(max(8.0, min(22.0, fv)), 1)
+        if "heating_restore_on_return" in pr_in:
+            pr["heating_restore_on_return"] = bool(pr_in["heating_restore_on_return"])
+
+    if isinstance(raw.get("garage"), dict):
+        ga_in = raw["garage"]
+        ga = cfg["garage"]
+        if ga_in.get("action_mode") in ("off", "push", "push_and_close"):
+            ga["action_mode"] = ga_in["action_mode"]
+        if "inactivity_minutes" in ga_in:
+            v = _safe_int(ga_in["inactivity_minutes"])
+            if v is not None:
+                ga["inactivity_minutes"] = max(1, min(240, v))
+                cfg["watchers"]["garage_doors"]["params"]["inactivity_minutes"] = ga["inactivity_minutes"]
+        if "evening_check_time" in ga_in:
+            h, m = _parse_hhmm(ga_in["evening_check_time"], (21, 0))
+            ga["evening_check_time"] = f"{h:02d}:{m:02d}"
+            cfg["watchers"]["garage_doors"]["params"]["evening_check_time"] = ga["evening_check_time"]
+        if isinstance(ga_in.get("door_invert"), dict):
+            ga["door_invert"] = {
+                str(k): bool(v) for k, v in ga_in["door_invert"].items() if str(k).strip()
+            }
+        if "tts_enabled" in ga_in:
+            ga["tts_enabled"] = bool(ga_in["tts_enabled"])
+        if isinstance(ga_in.get("tts_players"), list):
+            ga["tts_players"] = [
+                str(x).strip()
+                for x in ga_in["tts_players"]
+                if str(x).strip().startswith("media_player.")
+            ]
+        if "tts_delay_s" in ga_in:
+            v = _safe_int(ga_in["tts_delay_s"])
+            if v is not None:
+                ga["tts_delay_s"] = max(2, min(30, v))
+        if "tts_message" in ga_in:
+            txt = str(ga_in["tts_message"] or "").strip()
+            if txt:
+                ga["tts_message"] = txt[:240]
+        if "verify_delay_s" in ga_in:
+            v = _safe_int(ga_in["verify_delay_s"])
+            if v is not None:
+                ga["verify_delay_s"] = max(15, min(180, v))
+
+    if isinstance(raw.get("watchers"), dict):
+        for wid, meta in WATCHER_CATALOG.items():
+            cur_w = cfg["watchers"].setdefault(wid, deepcopy(meta))
+            # Always keep canonical metadata fresh
+            cur_w["domain"] = meta["domain"]
+            cur_w["title"] = meta["title"]
+            cur_w["description"] = meta["description"]
+            in_w = raw["watchers"].get(wid)
+            if not isinstance(in_w, dict):
+                continue
+            if "enabled" in in_w:
+                cur_w["enabled"] = bool(in_w["enabled"])
+            if in_w.get("notify") in ("off", "digest", "push"):
+                cur_w["notify"] = in_w["notify"]
+            if "emergency" in in_w:
+                cur_w["emergency"] = bool(in_w["emergency"])
+            if "cooldown_min" in in_w:
+                v = _safe_int(in_w["cooldown_min"])
+                if v is not None:
+                    cur_w["cooldown_min"] = max(5, min(2880, v))
+            if isinstance(in_w.get("params"), dict):
+                base_params = deepcopy(meta.get("params") or {})
+                existing_params = cur_w.get("params") if isinstance(cur_w.get("params"), dict) else {}
+                base_params.update(existing_params)
+                for pk, pv in in_w["params"].items():
+                    if pk not in base_params:
+                        continue
+                    default_pv = meta["params"][pk]
+                    if isinstance(default_pv, bool):
+                        base_params[pk] = bool(pv)
+                    elif isinstance(default_pv, int):
+                        iv = _safe_int(pv)
+                        if iv is not None:
+                            base_params[pk] = max(1, min(2000, iv))
+                    elif isinstance(default_pv, float):
+                        fv = _safe_float(pv)
+                        if fv is not None:
+                            base_params[pk] = round(max(-30.0, min(5000.0, fv)), 2)
+                    else:
+                        base_params[pk] = str(pv or "").strip()
+                cur_w["params"] = base_params
+
+        # Keep garage shortcuts synchronized with garage_doors watcher params
+        gd_p = cfg["watchers"]["garage_doors"]["params"]
+        if "inactivity_minutes" in gd_p:
+            cfg["garage"]["inactivity_minutes"] = int(gd_p["inactivity_minutes"])
+        if "evening_check_time" in gd_p:
+            h, m = _parse_hhmm(gd_p["evening_check_time"], (21, 0))
+            cfg["garage"]["evening_check_time"] = f"{h:02d}:{m:02d}"
+            gd_p["evening_check_time"] = cfg["garage"]["evening_check_time"]
+
+    return cfg
+
+
+def default_caretaker_runtime() -> dict[str, Any]:
+    return {
+        "all_away_since": None,
+        "lights_away_acted": False,
+        "heating_away_acted": False,
+        "saved_vitocal_preset": None,
+        "saved_trv_targets": {},
+        "condition_since": {},
+        "last_notified": {},
+        "last_report_date": "",
+        "garage_close_attempted": {},
+        "last_check_at": None,
+    }
+
+
+class CaretakerStore:
+    """Atomic JSON persistence for /data/caretaker.json."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.config: dict[str, Any] = default_caretaker_config()
+        self.runtime: dict[str, Any] = default_caretaker_runtime()
+        self.event_log: list[dict[str, Any]] = []
+        self.daily_reports: list[dict[str, Any]] = []
+        self._load_sync()
+
+    def _load_sync(self) -> None:
+        if not self.path.is_file():
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+            self.config = sanitize_caretaker_config(raw.get("config"))
+            rt_in = raw.get("runtime")
+            if isinstance(rt_in, dict):
+                rt = default_caretaker_runtime()
+                for k in rt:
+                    if k in rt_in:
+                        rt[k] = rt_in[k]
+                if not isinstance(rt["saved_trv_targets"], dict):
+                    rt["saved_trv_targets"] = {}
+                if not isinstance(rt["condition_since"], dict):
+                    rt["condition_since"] = {}
+                if not isinstance(rt["last_notified"], dict):
+                    rt["last_notified"] = {}
+                if not isinstance(rt["garage_close_attempted"], dict):
+                    rt["garage_close_attempted"] = {}
+                self.runtime = rt
+            if isinstance(raw.get("event_log"), list):
+                self.event_log = [e for e in raw["event_log"] if isinstance(e, dict)][:150]
+            if isinstance(raw.get("daily_reports"), list):
+                self.daily_reports = [r for r in raw["daily_reports"] if isinstance(r, dict)][:14]
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Konnte caretaker.json nicht laden: %s", exc)
+
+    def save_sync(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".json.tmp")
+            payload = {
+                "config": self.config,
+                "runtime": self.runtime,
+                "event_log": self.event_log[:150],
+                "daily_reports": self.daily_reports[:14],
+            }
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, self.path)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Konnte caretaker.json nicht speichern: %s", exc)
+
+
+def _state_map_from(
+    ha_states: list[dict[str, Any]] | dict[str, dict[str, Any]] | None,
+) -> dict[str, dict[str, Any]]:
+    if isinstance(ha_states, dict):
+        return {str(k): v for k, v in ha_states.items() if isinstance(v, dict)}
+    if isinstance(ha_states, list):
+        return {
+            str(s.get("entity_id") or ""): s
+            for s in ha_states
+            if isinstance(s, dict) and s.get("entity_id")
+        }
+    return {}
+
+
+def _find_outdoor_temp(
+    state_map: dict[str, dict[str, Any]], energy: dict[str, Any] | None
+) -> float | None:
+    if isinstance(energy, dict) and _safe_float(energy.get("outdoor_temp_c")) is not None:
+        return round(float(energy["outdoor_temp_c"]), 1)
+    for eid, st in state_map.items():
+        low = eid.lower()
+        if "vitocal" in low and ("aussentemp" in low or "außentemp" in low or "ausentemp" in low):
+            v = _safe_float(st.get("state"))
+            if v is not None:
+                return round(v, 1)
+    for eid in ("sensor.bthome_sensor_3458_temperatur",):
+        if eid in state_map:
+            v = _safe_float(state_map[eid].get("state"))
+            if v is not None:
+                return round(v, 1)
+    return None
+
+
+def _minutes_since(iso_str: str | None, now_ts: float) -> float:
+    ts = _parse_iso_ts(iso_str)
+    if ts is None:
+        return 0.0
+    return max(0.0, (now_ts - ts) / 60.0)
+
+
+def _track_condition(
+    condition_since: dict[str, str], key: str, active: bool, now_iso: str, now_ts: float
+) -> float:
+    """Record first-seen timestamp while `active` is True, clearing when False. Returns elapsed minutes."""
+    if not active:
+        condition_since.pop(key, None)
+        return 0.0
+    if key not in condition_since or _parse_iso_ts(condition_since[key]) is None:
+        condition_since[key] = now_iso
+        return 0.0
+    return _minutes_since(condition_since[key], now_ts)
+
+
+def evaluate_caretaker_snapshot(
+    *,
+    config: dict[str, Any],
+    runtime_state: dict[str, Any],
+    devices: list[Device],
+    ha_states: list[dict[str, Any]] | dict[str, dict[str, Any]] | None,
+    shelly_firmware: dict[str, Any] | None = None,
+    energy: dict[str, Any] | None = None,
+    last_garage_recording_ts: float | None = None,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Deterministically evaluate all 18 watchers, presence state & pending actions."""
+    now_dt = now_utc or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    now_ts = now_dt.timestamp()
+    now_iso = now_dt.isoformat(timespec="seconds")
+    now_local = _local_now(now_dt)
+
+    state_map = _state_map_from(ha_states)
+    rt = deepcopy(runtime_state)
+    cond_since: dict[str, str] = rt.setdefault("condition_since", {})
+    watchers_cfg = config.get("watchers") or {}
+    pr_cfg = config.get("presence") or {}
+    ga_cfg = config.get("garage") or {}
+
+    findings: list[dict[str, Any]] = []
+    pending_actions: dict[str, Any] = {
+        "turn_off_lights": [],
+        "setback_heating": False,
+        "restore_heating": False,
+        "close_garage_doors": [],
+    }
+
+    def _add(
+        wid: str,
+        *,
+        severity: str,
+        message: str,
+        detail: str = "",
+        device_id: str | None = None,
+        cond_key: str | None = None,
+    ) -> None:
+        w = watchers_cfg.get(wid) or WATCHER_CATALOG.get(wid) or {}
+        findings.append(
+            {
+                "id": cond_key or wid,
+                "watcher_id": wid,
+                "domain": w.get("domain") or "infra",
+                "domain_label": DOMAIN_LABELS.get(w.get("domain") or "infra", "Hausmeister"),
+                "title": w.get("title") or wid,
+                "severity": severity,
+                "message": message,
+                "detail": detail,
+                "device_id": device_id,
+                "emergency": bool(w.get("emergency", False)),
+                "notify_mode": str(w.get("notify") or "push"),
+                "cooldown_min": int(w.get("cooldown_min") or 60),
+            }
+        )
+
+    def _is_enabled(wid: str) -> bool:
+        return bool((watchers_cfg.get(wid) or {}).get("enabled", True))
+
+    def _params(wid: str) -> dict[str, Any]:
+        base = dict((WATCHER_CATALOG.get(wid) or {}).get("params") or {})
+        base.update((watchers_cfg.get(wid) or {}).get("params") or {})
+        return base
+
+    # ------------------------------------------------------------------
+    # Presence Evaluation (Ivonne S23, Marcus S24, Ralf Fold 8, opt Simon)
+    # ------------------------------------------------------------------
+    tracker_entries = []
+    home_count = 0
+    away_count = 0
+    unknown_count = 0
+    for tr in pr_cfg.get("trackers") or []:
+        if not isinstance(tr, dict):
+            continue
+        eid = str(tr.get("entity_id") or "").strip()
+        if not eid:
+            continue
+        enabled = bool(tr.get("enabled", True))
+        st_obj = state_map.get(eid)
+        raw_st = str((st_obj or {}).get("state") or "unknown").strip().lower()
+        is_home = raw_st in ("home", "dahoam")
+        is_away = raw_st in ("not_home", "away")
+        if enabled:
+            if is_home:
+                home_count += 1
+            elif is_away:
+                away_count += 1
+            else:
+                unknown_count += 1
+        tracker_entries.append(
+            {
+                "entity_id": eid,
+                "label": str(tr.get("label") or eid),
+                "enabled": enabled,
+                "state": "home" if is_home else ("away" if is_away else "unknown"),
+                "raw_state": raw_st,
+            }
+        )
+
+    active_total = home_count + away_count + unknown_count
+    all_away = bool(away_count > 0 and home_count == 0 and unknown_count == 0)
+    any_home = home_count > 0
+    if all_away:
+        if not rt.get("all_away_since") or _parse_iso_ts(rt.get("all_away_since")) is None:
+            rt["all_away_since"] = now_iso
+        away_minutes = _minutes_since(rt["all_away_since"], now_ts)
+    else:
+        rt["all_away_since"] = None
+        rt["lights_away_acted"] = False
+        away_minutes = 0.0
+
+    presence_summary = {
+        "trackers": tracker_entries,
+        "home_count": home_count,
+        "away_count": away_count,
+        "unknown_count": unknown_count,
+        "total_enabled": active_total,
+        "all_away": all_away,
+        "away_minutes": round(away_minutes, 1),
+        "all_away_since": rt.get("all_away_since"),
+        "heating_setback_active": bool(rt.get("heating_away_acted")),
+    }
+
+    # ------------------------------------------------------------------
+    # 1. presence_lights — Vergessene Lichter bei Abwesenheit
+    # ------------------------------------------------------------------
+    excluded_lights = set(pr_cfg.get("lights_excluded_ids") or [])
+    eligible_lights = [d for d in devices if is_caretaker_light_device(d, excluded_lights)]
+    active_lights = [d for d in eligible_lights if d.online is not False and d.is_on is True]
+    lights_grace = int(pr_cfg.get("lights_away_minutes", 15))
+    lights_mode = str(pr_cfg.get("lights_action_mode") or "push_and_act")
+
+    if _is_enabled("presence_lights"):
+        if all_away and active_lights:
+            names = ", ".join(d.name for d in active_lights[:5])
+            if away_minutes >= lights_grace:
+                if lights_mode == "push_and_act":
+                    pending_actions["turn_off_lights"] = active_lights
+                    _add(
+                        "presence_lights",
+                        severity="warning",
+                        message=f"{len(active_lights)} Licht(er) trotz Abwesenheit ({int(away_minutes)} Min.) an: {names} → werden ausgeschaltet",
+                        device_id=active_lights[0].id,
+                    )
+                elif lights_mode == "push":
+                    _add(
+                        "presence_lights",
+                        severity="warning",
+                        message=f"{len(active_lights)} Licht(er) seit {int(away_minutes)} Min. Abwesenheit an: {names}",
+                        detail="Modus steht auf ‚Nur Push‘ – manuell in Offline Home ausschalten.",
+                        device_id=active_lights[0].id,
+                    )
+                else:
+                    _add(
+                        "presence_lights",
+                        severity="info",
+                        message=f"{len(active_lights)} Licht(er) an (Abwesenheits-Aktion deaktiviert): {names}",
+                        device_id=active_lights[0].id,
+                    )
+            else:
+                rem = max(1, int(round(lights_grace - away_minutes)))
+                _add(
+                    "presence_lights",
+                    severity="info",
+                    message=f"Niemand daheim · {len(active_lights)} Licht(er) noch {rem} Min. in Karenz ({names})",
+                    device_id=active_lights[0].id,
+                )
+        elif active_lights:
+            _add(
+                "presence_lights",
+                severity="ok",
+                message=f"{len(active_lights)} Licht(er) an (Familie daheim)",
+                device_id=active_lights[0].id,
+            )
+        else:
+            _add("presence_lights", severity="ok", message="Alle überwachten Lichter sind aus")
+
+    # ------------------------------------------------------------------
+    # 2. presence_heating — Vitocal 16 & BLU TRV Absenkung / Wiederherstellung
+    # ------------------------------------------------------------------
+    vitocal_dev = next(
+        (d for d in devices if d.type == "ha_climate" and "vitocal" in (d.name + d.id).lower()),
+        None,
+    )
+    vitocal_st = state_map.get("climate.e3_vitocal_heizung") or {}
+    vitocal_attrs = vitocal_st.get("attributes") or {}
+    cur_preset = str(vitocal_attrs.get("preset_mode") or "").lower()
+    heat_grace = int(pr_cfg.get("heating_away_minutes", 60))
+    heat_mode = str(pr_cfg.get("heating_action_mode") or "push_and_act")
+
+    if any_home and rt.get("heating_away_acted"):
+        if pr_cfg.get("heating_restore_on_return", True) and heat_mode == "push_and_act":
+            pending_actions["restore_heating"] = True
+        else:
+            rt["heating_away_acted"] = False
+
+    if _is_enabled("presence_heating"):
+        if all_away:
+            if away_minutes >= heat_grace:
+                if not rt.get("heating_away_acted"):
+                    if heat_mode == "push_and_act":
+                        pending_actions["setback_heating"] = True
+                        _add(
+                            "presence_heating",
+                            severity="info",
+                            message=f"Niemand seit {int(away_minutes)} Min. daheim → Heizung wird abgesenkt (Vitocal sleep / 18 °C)",
+                            device_id=vitocal_dev.id if vitocal_dev else None,
+                        )
+                    elif heat_mode == "push":
+                        _add(
+                            "presence_heating",
+                            severity="warning",
+                            message=f"Niemand seit {int(away_minutes)} Min. daheim – Heizung läuft noch im Modus ‚{cur_preset or 'aktiv'}‘",
+                            detail="Absenkung steht auf ‚Nur Push‘.",
+                            device_id=vitocal_dev.id if vitocal_dev else None,
+                        )
+                    else:
+                        _add(
+                            "presence_heating",
+                            severity="ok",
+                            message="Abwesenheit erkannt (Heizungs-Absenkung deaktiviert)",
+                            device_id=vitocal_dev.id if vitocal_dev else None,
+                        )
+                else:
+                    _add(
+                        "presence_heating",
+                        severity="info",
+                        message="Abwesenheits-Absenkung aktiv (Vitocal sleep · stellt sich bei Rückkehr automatisch zurück)",
+                        device_id=vitocal_dev.id if vitocal_dev else None,
+                    )
+            else:
+                rem = max(1, int(round(heat_grace - away_minutes)))
+                _add(
+                    "presence_heating",
+                    severity="ok",
+                    message=f"Abwesend ({int(away_minutes)} Min.) · Heizungs-Absenkung in {rem} Min.",
+                    device_id=vitocal_dev.id if vitocal_dev else None,
+                )
+        else:
+            preset_lbl = {"comfort": "Komfort (22 °C)", "home": "Normal (20 °C)", "sleep": "Reduziert (18 °C)"}.get(
+                cur_preset, cur_preset or "Aktiv"
+            )
+            _add(
+                "presence_heating",
+                severity="ok",
+                message=f"Zuhause-Modus aktiv (Vitocal: {preset_lbl})",
+                device_id=vitocal_dev.id if vitocal_dev else None,
+            )
+
+    # ------------------------------------------------------------------
+    # 3. garage_doors — Garagentor 1 & 2 (Magnetsensor + Kamera-Inaktivität + Abend-Check)
+    # ------------------------------------------------------------------
+    garage_devs = [
+        d
+        for d in devices
+        if d.type in ("shelly_gen1", "shelly_gen2")
+        and ("garagentor" in (d.name or "").lower() or (d.extra or {}).get("door_sensor_present"))
+    ]
+    if _is_enabled("garage_doors"):
+        ga_p = _params("garage_doors")
+        inact_min = int(ga_cfg.get("inactivity_minutes") or ga_p.get("inactivity_minutes") or 20)
+        eh, em = _parse_hhmm(
+            ga_cfg.get("evening_check_time") or ga_p.get("evening_check_time") or "21:00",
+            (21, 0),
+        )
+        cur_min_of_day = now_local.hour * 60 + now_local.minute
+        ev_min_of_day = eh * 60 + em
+        is_evening_window = cur_min_of_day >= ev_min_of_day or cur_min_of_day < 360
+
+        cam_motion_ts = _parse_iso_ts((state_map.get("event.garage_garage_camera_bewegung") or {}).get("state"))
+        if last_garage_recording_ts and (cam_motion_ts is None or last_garage_recording_ts > cam_motion_ts):
+            cam_motion_ts = last_garage_recording_ts
+        cam_quiet_min = max(0.0, (now_ts - cam_motion_ts) / 60.0) if cam_motion_ts is not None else None
+
+        invert_map = ga_cfg.get("door_invert") or {}
+        ga_mode = str(ga_cfg.get("action_mode") or "push")
+
+        if not garage_devs:
+            _add("garage_doors", severity="info", message="Keine Garagentor-Shellys gefunden")
+        else:
+            any_open_alert = False
+            any_missing_sensor = False
+            closed_names: list[str] = []
+            open_info_names: list[str] = []
+            for gd in garage_devs:
+                ex = gd.extra or {}
+                has_sensor = bool(ex.get("door_sensor_present"))
+                if not has_sensor:
+                    any_missing_sensor = True
+                    continue
+                if "door_open" in ex and isinstance(ex["door_open"], bool):
+                    is_open = bool(ex["door_open"])
+                else:
+                    is_open = compute_door_open(
+                        bool(ex.get("door_sensor_raw", True)),
+                        invert=bool(invert_map.get(gd.id, False)),
+                    )
+                cond_key = f"garage_open:{gd.id}"
+                if (
+                    is_open
+                    and cond_key not in cond_since
+                    and isinstance(ex.get("door_state_changed_at"), str)
+                    and _parse_iso_ts(ex["door_state_changed_at"]) is not None
+                ):
+                    cond_since[cond_key] = ex["door_state_changed_at"]
+                open_min = _track_condition(
+                    cond_since, cond_key, is_open, now_iso, now_ts
+                )
+                if not is_open:
+                    closed_names.append(gd.name)
+                    continue
+
+                quiet_ok = (cam_quiet_min >= inact_min) if cam_quiet_min is not None else (open_min >= inact_min)
+                should_trigger = (open_min >= inact_min and quiet_ok) or (is_evening_window and open_min >= 5.0)
+                if should_trigger:
+                    any_open_alert = True
+                    cam_hint = (
+                        f" · Kamera seit {int(cam_quiet_min)} Min. ohne Bewegung"
+                        if cam_quiet_min is not None
+                        else ""
+                    )
+                    evening_hint = " · Abend-Check" if is_evening_window else ""
+                    if ga_mode == "push_and_close":
+                        last_try_ts = _parse_iso_ts((rt.get("garage_close_attempted") or {}).get(gd.id))
+                        if last_try_ts is None or (now_ts - last_try_ts) >= 900.0:
+                            pending_actions["close_garage_doors"].append(gd)
+                            msg = f"{gd.name} OFFEN ({int(open_min)} Min.{cam_hint}{evening_hint}) → Auto-Schließen mit Vorwarnung"
+                        else:
+                            msg = f"{gd.name} weiterhin OFFEN nach Schließversuch ({int(open_min)} Min.)"
+                        _add(
+                            "garage_doors",
+                            severity="critical",
+                            message=msg,
+                            detail="Magnetsensor meldet OFFEN.",
+                            device_id=gd.id,
+                            cond_key=f"garage:{gd.id}",
+                        )
+                    else:
+                        _add(
+                            "garage_doors",
+                            severity="critical",
+                            message=f"{gd.name} steht OFFEN ({int(open_min)} Min.{cam_hint}{evening_hint})!",
+                            detail="Bitte prüfen oder in Offline Home schließen.",
+                            device_id=gd.id,
+                            cond_key=f"garage:{gd.id}",
+                        )
+                else:
+                    open_info_names.append(f"{gd.name} ({int(open_min)} Min.)")
+
+            if not any_open_alert:
+                if open_info_names:
+                    _add(
+                        "garage_doors",
+                        severity="info",
+                        message=f"Offen in Karenz: {', '.join(open_info_names)}",
+                        device_id=garage_devs[0].id,
+                    )
+                elif any_missing_sensor and not closed_names:
+                    _add(
+                        "garage_doors",
+                        severity="info",
+                        message="Warte auf Add-on-Magnetsensor-Daten der Garagentore",
+                        device_id=garage_devs[0].id,
+                    )
+                else:
+                    _add(
+                        "garage_doors",
+                        severity="ok",
+                        message=f"Alle geschlossenen Tore verifiziert ({', '.join(closed_names)})",
+                        device_id=garage_devs[0].id,
+                    )
+
+    # ------------------------------------------------------------------
+    # 4. window_wc_open — Fenster WC EG
+    # ------------------------------------------------------------------
+    if _is_enabled("window_wc_open"):
+        p = _params("window_wc_open")
+        max_open = int(p.get("max_open_min", 30))
+        below_c = float(p.get("below_outdoor_c", 15.0))
+        wc_st = state_map.get("binary_sensor.bthome_sensor_260f_fenster") or {}
+        is_wc_open = str(wc_st.get("state") or "").lower() == "on"
+        open_min = _track_condition(cond_since, "window_wc_open", is_wc_open, now_iso, now_ts)
+        outdoor_c = _find_outdoor_temp(state_map, energy)
+        if is_wc_open:
+            cool_out = outdoor_c is None or outdoor_c < below_c
+            out_lbl = f" bei {outdoor_c:.1f} °C außen" if outdoor_c is not None else ""
+            if open_min >= max_open and cool_out:
+                _add(
+                    "window_wc_open",
+                    severity="warning",
+                    message=f"Fenster WC EG seit {int(open_min)} Min. offen{out_lbl}!",
+                )
+            else:
+                _add(
+                    "window_wc_open",
+                    severity="info",
+                    message=f"Fenster WC EG geöffnet ({int(open_min)} Min.{out_lbl})",
+                )
+        else:
+            _add("window_wc_open", severity="ok", message="Fenster WC EG ist geschlossen")
+
+    # ------------------------------------------------------------------
+    # 5. smoke_detectors — 6× Shelly Plus Smoke
+    # ------------------------------------------------------------------
+    smoke_dev = next((d for d in devices if d.type == "ha_smoke"), None)
+    if _is_enabled("smoke_detectors"):
+        if smoke_dev is None:
+            _add("smoke_detectors", severity="ok", message="Keine Rauchmelder-Kachel aktiv")
+        else:
+            ex = smoke_dev.extra or {}
+            alarms = int(ex.get("alarm_count") or 0)
+            offline = int(ex.get("offline_count") or 0)
+            total = int(ex.get("total_count") or len(ex.get("detectors") or []))
+            if alarms > 0:
+                _add(
+                    "smoke_detectors",
+                    severity="critical",
+                    message=f"🔥 RAUCHALARM ausgelöst ({alarms} Melder)!",
+                    device_id=smoke_dev.id,
+                )
+            elif offline > 0:
+                off_names = [
+                    str(det.get("name") or det.get("id"))
+                    for det in (ex.get("detectors") or [])
+                    if isinstance(det, dict) and det.get("status") == "offline"
+                ]
+                _add(
+                    "smoke_detectors",
+                    severity="warning",
+                    message=f"{offline}/{total} Rauchmelder ohne Rückmeldung: {', '.join(off_names)}",
+                    device_id=smoke_dev.id,
+                )
+            else:
+                _add(
+                    "smoke_detectors",
+                    severity="ok",
+                    message=f"Alle {total} Rauchmelder OK (Alarm: Nein)",
+                    device_id=smoke_dev.id,
+                )
+
+    # ------------------------------------------------------------------
+    # 6. vitocal_health — Frostschutz, Pumpe & Warmwasser
+    # ------------------------------------------------------------------
+    if _is_enabled("vitocal_health"):
+        p = _params("vitocal_health")
+        min_ww = float(p.get("min_ww_temp_c", 40.0))
+        frost = str((state_map.get("binary_sensor.e3_vitocal_frostschutz") or {}).get("state") or "").lower() == "on"
+        comp = str((state_map.get("binary_sensor.e3_vitocal_kompressor") or {}).get("state") or "").lower() == "on"
+        pump = str((state_map.get("binary_sensor.e3_vitocal_heizkreisumwalzpumpe") or {}).get("state") or "").lower() == "on"
+        ww_st = state_map.get("water_heater.e3_vitocal_warmwasser") or {}
+        ww_temp = _safe_float((ww_st.get("attributes") or {}).get("current_temperature"))
+        if ww_temp is None:
+            ww_temp = _safe_float((state_map.get("sensor.warmwasser_temperatur_status") or {}).get("state"))
+        ww_mode = str(ww_st.get("state") or "").lower()
+
+        ww_cold = bool(ww_temp is not None and ww_temp < min_ww and ww_mode not in ("off", "unavailable", "unknown"))
+        ww_cold_min = _track_condition(cond_since, "vitocal_ww_cold", ww_cold, now_iso, now_ts)
+
+        if frost:
+            _add(
+                "vitocal_health",
+                severity="warning",
+                message="Vitocal 16 meldet aktiven Frostschutz!",
+                device_id=vitocal_dev.id if vitocal_dev else None,
+            )
+        elif comp and "binary_sensor.e3_vitocal_heizkreisumwalzpumpe" in state_map and not pump:
+            pump_off_min = _track_condition(cond_since, "vitocal_pump_off", True, now_iso, now_ts)
+            if pump_off_min >= 10:
+                _add(
+                    "vitocal_health",
+                    severity="warning",
+                    message=f"Vitocal Kompressor läuft, Heizkreispumpe seit {int(pump_off_min)} Min. AUS!",
+                    device_id=vitocal_dev.id if vitocal_dev else None,
+                )
+            else:
+                _add("vitocal_health", severity="ok", message="Vitocal Betrieb unauffällig", device_id=vitocal_dev.id if vitocal_dev else None)
+        else:
+            _track_condition(cond_since, "vitocal_pump_off", False, now_iso, now_ts)
+            if ww_cold and ww_cold_min >= 30:
+                _add(
+                    "vitocal_health",
+                    severity="warning",
+                    message=f"Warmwasser seit {int(ww_cold_min)} Min. unter {min_ww:.0f} °C ({ww_temp:.1f} °C)",
+                    device_id=vitocal_dev.id if vitocal_dev else None,
+                )
+            else:
+                ww_info = f" · WW {ww_temp:.1f} °C" if ww_temp is not None else ""
+                _add(
+                    "vitocal_health",
+                    severity="ok",
+                    message=f"Vitocal 16 arbeitet normal{ww_info}",
+                    device_id=vitocal_dev.id if vitocal_dev else None,
+                )
+
+    # ------------------------------------------------------------------
+    # 7. vitocal_cop — Tages-COP Überwachung
+    # ------------------------------------------------------------------
+    if _is_enabled("vitocal_cop"):
+        p = _params("vitocal_cop")
+        min_cop = float(p.get("min_daily_cop", 2.3))
+        min_heat = float(p.get("min_heat_kwh", 5.0))
+        min_out = float(p.get("min_outdoor_c", 0.0))
+        daily_cop = _safe_float((state_map.get("sensor.vitocal_tages_cop") or {}).get("state"))
+        heat_today = _safe_float(
+            (state_map.get("sensor.heizungskeller_e3_vitocal_16_vitocal_waerme_tag_lokal") or {}).get("state")
+        )
+        outdoor_c = _find_outdoor_temp(state_map, energy)
+
+        if daily_cop is not None and (heat_today is None or heat_today >= min_heat):
+            if (outdoor_c is None or outdoor_c >= min_out) and daily_cop < min_cop:
+                _add(
+                    "vitocal_cop",
+                    severity="warning",
+                    message=f"Vitocal Tages-COP niedrig: {daily_cop:.2f} (Schwelle {min_cop:.2f} bei {heat_today or 0:.1f} kWh Wärme)",
+                    device_id=vitocal_dev.id if vitocal_dev else None,
+                )
+            else:
+                _add(
+                    "vitocal_cop",
+                    severity="ok",
+                    message=f"Vitocal Tages-COP: {daily_cop:.2f}" + (f" ({heat_today:.1f} kWh Wärme)" if heat_today is not None else ""),
+                    device_id=vitocal_dev.id if vitocal_dev else None,
+                )
+        else:
+            _add(
+                "vitocal_cop",
+                severity="ok",
+                message="Vitocal COP noch in Tages-Anlaufphase" + (f" (COP {daily_cop:.2f})" if daily_cop is not None else ""),
+                device_id=vitocal_dev.id if vitocal_dev else None,
+            )
+
+    # ------------------------------------------------------------------
+    # 8. blu_trv_health — Shelly BLU TRVs
+    # ------------------------------------------------------------------
+    trv_devs = [d for d in devices if is_blu_trv_device(d)]
+    if _is_enabled("blu_trv_health"):
+        p = _params("blu_trv_health")
+        min_bat = int(p.get("min_battery_pct", 20))
+        trv_issues: list[str] = []
+        first_bad_trv: str | None = None
+        for td in trv_devs:
+            ex = td.extra or {}
+            errs = list(ex.get("trv_errors") or [])
+            if ex.get("calibration_problem") and "not_calibrated" not in errs:
+                errs.append("not_calibrated")
+            batt = _safe_int(ex.get("battery_pct"))
+            if td.online is False:
+                trv_issues.append(f"{td.name}: offline")
+                first_bad_trv = first_bad_trv or td.id
+            elif errs:
+                trv_issues.append(f"{td.name}: {', '.join(errs)}")
+                first_bad_trv = first_bad_trv or td.id
+            elif batt is not None and batt < min_bat:
+                trv_issues.append(f"{td.name}: Batterie {batt} %")
+                first_bad_trv = first_bad_trv or td.id
+        if trv_issues:
+            _add(
+                "blu_trv_health",
+                severity="warning",
+                message="; ".join(trv_issues),
+                device_id=first_bad_trv,
+            )
+        else:
+            _add(
+                "blu_trv_health",
+                severity="ok",
+                message=f"Alle {len(trv_devs)} BLU-Heizkörperthermostate OK",
+                device_id=trv_devs[0].id if trv_devs else None,
+            )
+
+    # ------------------------------------------------------------------
+    # 9. pv_inverter_health — Fronius GEN24 & Symo
+    # ------------------------------------------------------------------
+    fronius_devs = [d for d in devices if d.type == "fronius" and d.visible]
+    if _is_enabled("pv_inverter_health"):
+        p = _params("pv_inverter_health")
+        zero_h = float(p.get("zero_hours", 3))
+        min_fc = float(p.get("min_forecast_kwh", 5.0))
+        inv_errors: list[str] = []
+        err_dev_id: str | None = None
+        total_pv_w = 0.0
+        forecast_today: float | None = None
+        for fd in fronius_devs:
+            ex = fd.extra or {}
+            pv_w = _safe_float(ex.get("pv_w") if ex.get("pv_w") is not None else fd.power_w) or 0.0
+            total_pv_w += max(0.0, pv_w)
+            err_code = _safe_int(ex.get("inverter_error_code"))
+            if err_code and err_code > 0:
+                inv_errors.append(f"{fd.name}: Fehler {err_code}")
+                err_dev_id = err_dev_id or fd.id
+            sa = ex.get("soc_auto") if isinstance(ex.get("soc_auto"), dict) else {}
+            if forecast_today is None and _safe_float(sa.get("forecast_today_kwh")) is not None:
+                forecast_today = float(sa["forecast_today_kwh"])
+
+        ha_err = str((state_map.get("sensor.gemeinholzer_fehlermeldung") or {}).get("state") or "").strip().lower()
+        if ha_err and ha_err not in ("no_error", "none", "unknown", "unavailable", ""):
+            inv_errors.append(f"GEN24 Meldung: {ha_err}")
+
+        is_midday = 10 <= now_local.hour < 15
+        pv_zero_active = bool(
+            is_midday
+            and forecast_today is not None
+            and forecast_today >= min_fc
+            and total_pv_w <= 5.0
+        )
+        zero_min = _track_condition(cond_since, "pv_zero", pv_zero_active, now_iso, now_ts)
+
+        if inv_errors:
+            _add(
+                "pv_inverter_health",
+                severity="warning",
+                message="; ".join(inv_errors),
+                device_id=err_dev_id or (fronius_devs[0].id if fronius_devs else None),
+            )
+        elif pv_zero_active and zero_min >= zero_h * 60.0:
+            _add(
+                "pv_inverter_health",
+                severity="warning",
+                message=f"PV-Erzeugung seit {int(zero_min)} Min. bei 0 W trotz Tagesprognose {forecast_today:.1f} kWh!",
+                device_id=fronius_devs[0].id if fronius_devs else None,
+            )
+        else:
+            day_kwh = sum(float((fd.extra or {}).get("day_kwh") or 0.0) for fd in fronius_devs)
+            msg = (
+                f"PV-Anlage OK · aktuell {int(round(total_pv_w))} W"
+                if total_pv_w > 15
+                else f"PV-Anlage OK (Tagesertrag {day_kwh:.1f} kWh)"
+            )
+            _add(
+                "pv_inverter_health",
+                severity="ok",
+                message=msg,
+                device_id=fronius_devs[0].id if fronius_devs else None,
+            )
+
+    # ------------------------------------------------------------------
+    # 10. byd_health — BYD HVS Fehlercode & Modul-Zelldrift (Standard > 120 mV!)
+    # ------------------------------------------------------------------
+    gen24_dev = next(
+        (d for d in fronius_devs if isinstance((d.extra or {}).get("byd"), dict) or "gen24" in d.name.lower()),
+        fronius_devs[0] if fronius_devs else None,
+    )
+    if _is_enabled("byd_health"):
+        p = _params("byd_health")
+        max_delta_cfg = int(p.get("max_cell_delta_mv", 120))
+        byd = (gen24_dev.extra or {}).get("byd") if (gen24_dev and isinstance(gen24_dev.extra, dict)) else None
+        if not isinstance(byd, dict):
+            _add("byd_health", severity="ok", message="Keine BYD-Telemetrie geladen")
+        else:
+            err_num = _safe_int(byd.get("error_number")) or 0
+            err_str = str(byd.get("error_string") or "").strip()
+            towers = byd.get("towers") if isinstance(byd.get("towers"), list) else []
+            worst_mv = 0
+            worst_label = ""
+            for tw in towers:
+                if not isinstance(tw, dict):
+                    continue
+                tnum = tw.get("tower")
+                tdelta = _safe_int(tw.get("cell_delta_mv")) or 0
+                if tdelta > worst_mv:
+                    worst_mv = tdelta
+                    worst_label = f"Turm {tnum}"
+                mods = tw.get("module_deltas_mv") if isinstance(tw.get("module_deltas_mv"), dict) else {}
+                for mk, mv in mods.items():
+                    iv = _safe_int(mv) or 0
+                    if iv > worst_mv:
+                        worst_mv = iv
+                        worst_label = f"T{tnum} {mk.upper()}"
+
+            drift_high = worst_mv > max_delta_cfg
+            drift_min = _track_condition(cond_since, "byd_drift", drift_high, now_iso, now_ts)
+            if err_num > 0:
+                _add(
+                    "byd_health",
+                    severity="critical",
+                    message=f"BYD Speicher Fehler {err_num}: {err_str or 'Unbekannter Fehler'}",
+                    device_id=gen24_dev.id if gen24_dev else None,
+                )
+            elif drift_high and drift_min >= 5.0:
+                _add(
+                    "byd_health",
+                    severity="warning",
+                    message=f"BYD Zell-Drift hoch: {worst_label} = {worst_mv} mV (Schwelle {max_delta_cfg} mV)",
+                    device_id=gen24_dev.id if gen24_dev else None,
+                )
+            else:
+                soc = _safe_float((gen24_dev.extra or {}).get("battery_soc")) if gen24_dev else None
+                soc_txt = f" · SoC {int(round(soc))} %" if soc is not None else ""
+                _add(
+                    "byd_health",
+                    severity="ok",
+                    message=f"BYD HVS OK{soc_txt} · Max-Drift {worst_mv} mV (< {max_delta_cfg} mV)",
+                    device_id=gen24_dev.id if gen24_dev else None,
+                )
+
+    # ------------------------------------------------------------------
+    # 11. freezer_guard — Gefriertruhe-Wächter
+    # ------------------------------------------------------------------
+    freezer_dev = next((d for d in devices if "gefrier" in (d.name + d.id).lower()), None)
+    if _is_enabled("freezer_guard"):
+        p = _params("freezer_guard")
+        low_w_thr = float(p.get("low_w_threshold", 2.0))
+        low_w_min = int(p.get("low_w_minutes", 90))
+        high_w_thr = float(p.get("high_w_threshold", 120.0))
+        high_w_min = int(p.get("high_w_minutes", 180))
+
+        if freezer_dev is None:
+            _add("freezer_guard", severity="info", message="Keine Gefriertruhe-Steckdose zugeordnet")
+        else:
+            fw_w = _safe_float(freezer_dev.power_w)
+            if fw_w is None:
+                fw_w = _safe_float((state_map.get("sensor.shellyplusplugs_d4d4daec9a30_gefrierschrank_power") or {}).get("state"))
+            off_or_down = freezer_dev.online is False or freezer_dev.is_on is False
+            down_min = _track_condition(cond_since, "freezer_down", off_or_down, now_iso, now_ts)
+            is_low_w = bool(not off_or_down and fw_w is not None and fw_w < low_w_thr)
+            low_el = _track_condition(cond_since, "freezer_low_w", is_low_w, now_iso, now_ts)
+            is_high_w = bool(not off_or_down and fw_w is not None and fw_w > high_w_thr)
+            high_el = _track_condition(cond_since, "freezer_high_w", is_high_w, now_iso, now_ts)
+
+            if freezer_dev.is_on is False:
+                _add(
+                    "freezer_guard",
+                    severity="critical",
+                    message=f"⚠️ {freezer_dev.name} Steckdose ist AUSGESCHALTET!",
+                    device_id=freezer_dev.id,
+                )
+            elif freezer_dev.online is False and down_min >= 15.0:
+                _add(
+                    "freezer_guard",
+                    severity="critical",
+                    message=f"⚠️ {freezer_dev.name} seit {int(down_min)} Min. nicht erreichbar!",
+                    device_id=freezer_dev.id,
+                )
+            elif is_low_w and low_el >= low_w_min:
+                _add(
+                    "freezer_guard",
+                    severity="warning",
+                    message=f"{freezer_dev.name}: seit {int(low_el)} Min. nur {fw_w:.1f} W (< {low_w_thr:.1f} W) – Kompressor/Kühlung prüfen!",
+                    device_id=freezer_dev.id,
+                )
+            elif is_high_w and high_el >= high_w_min:
+                _add(
+                    "freezer_guard",
+                    severity="warning",
+                    message=f"{freezer_dev.name}: seit {int(high_el)} Min. Dauerlauf ({fw_w:.0f} W > {high_w_thr:.0f} W) – Türspalt/Dichtung prüfen!",
+                    device_id=freezer_dev.id,
+                )
+            else:
+                w_lbl = f"{fw_w:.1f} W" if fw_w is not None else "Ein"
+                _add(
+                    "freezer_guard",
+                    severity="ok",
+                    message=f"Gefriertruhe OK ({w_lbl})",
+                    device_id=freezer_dev.id,
+                )
+
+    # ------------------------------------------------------------------
+    # 12. shelly_safety — Überhitzung / Überlast / Überstrom / Überspannung
+    # ------------------------------------------------------------------
+    if _is_enabled("shelly_safety"):
+        safety_hits: list[str] = []
+        for eid, st in state_map.items():
+            if not eid.startswith("binary_sensor."):
+                continue
+            low = eid.lower()
+            if not any(
+                k in low
+                for k in (
+                    "overheating",
+                    "overpowering",
+                    "overcurrent",
+                    "overvoltage",
+                    "uberhitzung",
+                    "uberlast",
+                    "uberstrom",
+                    "uberspannung",
+                )
+            ):
+                continue
+            if str(st.get("state") or "").lower() == "on":
+                fn = str((st.get("attributes") or {}).get("friendly_name") or eid)
+                safety_hits.append(fn)
+        if safety_hits:
+            _add(
+                "shelly_safety",
+                severity="critical",
+                message=f"⚠️ Shelly Schutz-Alarm: {', '.join(safety_hits)}",
+            )
+        else:
+            _add("shelly_safety", severity="ok", message="Keine Überlast-/Überhitzungs-Alarme")
+
+    # ------------------------------------------------------------------
+    # 13. low_batteries — Alle Batteriegeräte (< X %)
+    # ------------------------------------------------------------------
+    if _is_enabled("low_batteries"):
+        p = _params("low_batteries")
+        min_bat = int(p.get("min_battery_pct", 20))
+        low_list: list[tuple[str, int, str | None]] = []
+        seen_names: set[str] = set()
+
+        for dev in devices:
+            ex = dev.extra or {}
+            if dev.type == "shelly_button":
+                bp = _safe_int(ex.get("battery_pct"))
+                if bp is not None and bp < min_bat:
+                    low_list.append((dev.name, bp, dev.id))
+                    seen_names.add(dev.name.lower())
+            elif is_blu_trv_device(dev):
+                bp = _safe_int(ex.get("battery_pct"))
+                if bp is not None and bp < min_bat:
+                    low_list.append((dev.name, bp, dev.id))
+                    seen_names.add(dev.name.lower())
+            elif dev.type == "ha_smoke":
+                for det in (ex.get("detectors") or []):
+                    if isinstance(det, dict):
+                        bp = _safe_int(det.get("battery_pct"))
+                        nm = str(det.get("name") or det.get("id") or "Rauchmelder")
+                        if bp is not None and bp < min_bat and nm.lower() not in seen_names:
+                            low_list.append((nm, bp, dev.id))
+                            seen_names.add(nm.lower())
+            elif is_blu_gateway_device(dev):
+                blu_sens = (ex.get("blu_gateway") or {}).get("sensors") or []
+                for sens in blu_sens:
+                    if isinstance(sens, dict):
+                        bp = _safe_int(sens.get("battery_pct"))
+                        nm = str(sens.get("name") or sens.get("id") or "BLU Sensor")
+                        if bp is not None and bp < min_bat and nm.lower() not in seen_names:
+                            low_list.append((nm, bp, dev.id))
+                            seen_names.add(nm.lower())
+
+        if low_list:
+            low_list.sort(key=lambda x: x[1])
+            summary = ", ".join(f"{nm} ({bp} %)" for nm, bp, _ in low_list)
+            _add(
+                "low_batteries",
+                severity="warning",
+                message=f"Batterie unter {min_bat} %: {summary}",
+                device_id=low_list[0][2],
+            )
+        else:
+            _add(
+                "low_batteries",
+                severity="ok",
+                message=f"Alle geprüften Batterien ≥ {min_bat} %",
+            )
+
+    # ------------------------------------------------------------------
+    # 14. updates_available — Shelly Update-Center + HA Core/OS/Add-ons/FRITZ!OS
+    # ------------------------------------------------------------------
+    if _is_enabled("updates_available"):
+        fw_items = (shelly_firmware or {}).get("items") or []
+        shelly_upds = [
+            str(i.get("name") or i.get("device_id"))
+            for i in fw_items
+            if isinstance(i, dict) and i.get("has_update")
+        ]
+        ha_upds: list[str] = []
+        for eid, st in state_map.items():
+            eid_low = eid.lower()
+            if not eid_low.startswith("update.") or "beta" in eid_low:
+                continue
+            if str(st.get("state") or "").lower() == "on":
+                attrs = st.get("attributes") or {}
+                fn = str(attrs.get("friendly_name") or eid.split(".", 1)[1])
+                lat = str(attrs.get("latest_version") or "").strip()
+                ha_upds.append(f"{fn} ({lat})" if lat else fn)
+
+        all_upds = [*shelly_upds, *ha_upds]
+        if all_upds:
+            _add(
+                "updates_available",
+                severity="info",
+                message=f"{len(all_upds)} Update(s) verfügbar: {', '.join(all_upds[:6])}{' …' if len(all_upds) > 6 else ''}",
+            )
+        else:
+            _add("updates_available", severity="ok", message="Alle Shellys & HA-Systeme aktuell")
+
+    # ------------------------------------------------------------------
+    # 15. network_infra — FRITZ!Box WAN, Mesh/Repeater, Raspberry Pi
+    # ------------------------------------------------------------------
+    router_dev = next(
+        (d for d in devices if "fritz!box" in (d.name or "").lower() and d.visible),
+        None,
+    )
+    if _is_enabled("network_infra"):
+        p = _params("network_infra")
+        max_pi_temp = float(p.get("max_pi_temp_c", 75.0))
+        infra_probs: list[str] = []
+        infra_sev = "ok"
+        infra_dev: str | None = router_dev.id if router_dev else None
+
+        if router_dev is not None and (router_dev.extra or {}).get("wan_connected") is False:
+            infra_probs.append("FRITZ!Box Internet (WAN) getrennt")
+            infra_sev = "critical"
+
+        for d in devices:
+            if not d.visible or d.type != "http_web":
+                continue
+            nl = (d.name or "").lower()
+            if ("repeater" in nl or "dlan" in nl or "powerline" in nl) and d.online is False:
+                infra_probs.append(f"{d.name} offline")
+                if infra_sev == "ok":
+                    infra_sev = "warning"
+                    infra_dev = d.id
+
+        pi_temp = _safe_float((state_map.get("sensor.system_monitor_prozessortemperatur") or {}).get("state"))
+        if pi_temp is not None and pi_temp > max_pi_temp:
+            infra_probs.append(f"Raspberry Pi Temp {pi_temp:.1f} °C (> {max_pi_temp:.0f} °C)")
+            if infra_sev == "ok":
+                infra_sev = "warning"
+
+        pi_pwr = str((state_map.get("binary_sensor.rpi_power_status") or {}).get("state") or "").lower() == "on"
+        if pi_pwr:
+            infra_probs.append("Raspberry Pi Stromversorgungs-Warnung")
+            if infra_sev == "ok":
+                infra_sev = "warning"
+
+        if infra_probs:
+            _add("network_infra", severity=infra_sev, message="; ".join(infra_probs), device_id=infra_dev)
+        else:
+            pi_txt = f" · Pi {pi_temp:.1f} °C" if pi_temp is not None else ""
+            _add(
+                "network_infra",
+                severity="ok",
+                message=f"FRITZ!Box, Mesh & Raspberry Pi OK{pi_txt}",
+                device_id=infra_dev,
+            )
+
+    # ------------------------------------------------------------------
+    # 16. printer_ink — EPSON ET-3750 Tinte
+    # ------------------------------------------------------------------
+    printer_dev = next((d for d in devices if "printer_ink" in (d.capabilities or []) or "epson" in (d.name or "").lower()), None)
+    if _is_enabled("printer_ink"):
+        p = _params("printer_ink")
+        min_ink = int(p.get("min_ink_pct", 15))
+        if printer_dev is None:
+            _add("printer_ink", severity="ok", message="Kein Drucker mit Tintenstand")
+        else:
+            ex = printer_dev.extra or {}
+            low_inks: list[str] = []
+            for key, lbl in (
+                ("ink_black", "Schwarz"),
+                ("ink_cyan", "Cyan"),
+                ("ink_magenta", "Magenta"),
+                ("ink_yellow", "Gelb"),
+            ):
+                val = _safe_int(ex.get(key))
+                if val is not None and val < min_ink:
+                    low_inks.append(f"{lbl} {val} %")
+            if low_inks:
+                _add(
+                    "printer_ink",
+                    severity="info",
+                    message=f"{printer_dev.name} Tinte niedrig: {', '.join(low_inks)}",
+                    device_id=printer_dev.id,
+                )
+            else:
+                _add(
+                    "printer_ink",
+                    severity="ok",
+                    message=f"{printer_dev.name} Tintenstände ≥ {min_ink} %",
+                    device_id=printer_dev.id,
+                )
+
+    # ------------------------------------------------------------------
+    # 17. wattpilot_idle — Auto angesteckt ohne Ladung bei PV-Überschuss
+    # ------------------------------------------------------------------
+    wp_devs = [d for d in devices if d.type == "ha_wallbox" and d.visible]
+    if _is_enabled("wattpilot_idle"):
+        p = _params("wattpilot_idle")
+        idle_min_cfg = int(p.get("idle_minutes", 60))
+        min_surplus = float(p.get("min_surplus_w", 2000))
+        grid_w = _safe_float((gen24_dev.extra or {}).get("grid_w")) if gen24_dev else None
+        surplus_w = max(0.0, -grid_w) if grid_w is not None else 0.0
+        wp_notes: list[str] = []
+        wp_dev_id: str | None = wp_devs[0].id if wp_devs else None
+        for wd in wp_devs:
+            ex = wd.extra or {}
+            connected = bool(ex.get("car_connected"))
+            wp_w = _safe_float(wd.power_w) or 0.0
+            idle_cond = connected and wp_w <= 50.0 and surplus_w >= min_surplus
+            el = _track_condition(cond_since, f"wp_idle:{wd.id}", idle_cond, now_iso, now_ts)
+            if idle_cond and el >= idle_min_cfg:
+                wp_notes.append(f"{wd.name} angesteckt ({int(el)} Min. bei {int(surplus_w)} W Überschuss)")
+                wp_dev_id = wd.id
+        if wp_notes:
+            _add("wattpilot_idle", severity="info", message="; ".join(wp_notes), device_id=wp_dev_id)
+        else:
+            _add("wattpilot_idle", severity="ok", message="Wattpilot unauffällig", device_id=wp_dev_id)
+
+    # ------------------------------------------------------------------
+    # 18. forgotten_loads — Schuhtrockner & Heizung Räucherkammer
+    # ------------------------------------------------------------------
+    if _is_enabled("forgotten_loads"):
+        p = _params("forgotten_loads")
+        max_on = int(p.get("max_on_minutes", 180))
+        watch_shoe = bool(p.get("watch_schuhtrockner", True))
+        watch_smoke = bool(p.get("watch_raeucherkammer", True))
+        long_loads: list[str] = []
+        load_dev_id: str | None = None
+        for d in devices:
+            if not d.visible or d.type not in ("shelly_gen1", "shelly_gen2"):
+                continue
+            nl = (d.name or "").lower()
+            matched = (watch_shoe and "schuhtrockner" in nl) or (
+                watch_smoke and ("räucherkammer" in nl or "raucherkammer" in nl)
+            )
+            if not matched:
+                continue
+            active_on = d.online is not False and d.is_on is True
+            el = _track_condition(cond_since, f"load_on:{d.id}", active_on, now_iso, now_ts)
+            if active_on and el >= max_on:
+                long_loads.append(f"{d.name} seit {int(el)} Min. AN")
+                load_dev_id = load_dev_id or d.id
+        if long_loads:
+            _add(
+                "forgotten_loads",
+                severity="warning",
+                message=f"Laufzeit-Hinweis: {', '.join(long_loads)}",
+                device_id=load_dev_id,
+            )
+        else:
+            _add("forgotten_loads", severity="ok", message="Keine vergessenen Sonderverbraucher aktiv")
+
+    # Sort findings cleanly: critical -> warning -> info -> ok
+    sev_rank = {"critical": 0, "warning": 1, "info": 2, "ok": 3}
+    findings.sort(key=lambda f: (sev_rank.get(f["severity"], 9), f["domain"], f["title"].lower()))
+
+    crit_cnt = sum(1 for f in findings if f["severity"] == "critical")
+    warn_cnt = sum(1 for f in findings if f["severity"] == "warning")
+    info_cnt = sum(1 for f in findings if f["severity"] == "info")
+    overall = "critical" if crit_cnt > 0 else ("warning" if warn_cnt > 0 else ("info" if info_cnt > 0 else "ok"))
+
+    rt["last_check_at"] = now_iso
+    return {
+        "checked_at": now_iso,
+        "local_time": now_local.isoformat(timespec="seconds"),
+        "presence": presence_summary,
+        "findings": findings,
+        "summary": {
+            "total": len(findings),
+            "critical": crit_cnt,
+            "warning": warn_cnt,
+            "info": info_cnt,
+            "ok": sum(1 for f in findings if f["severity"] == "ok"),
+            "overall_severity": overall,
+            "headline": (
+                f"🚨 {crit_cnt} Kritisch"
+                if crit_cnt > 0
+                else (
+                    f"⚠ {warn_cnt} Warnung{'en' if warn_cnt != 1 else ''}"
+                    if warn_cnt > 0
+                    else (
+                        f"ℹ️ {info_cnt} Hinweis{'e' if info_cnt != 1 else ''}"
+                        if info_cnt > 0
+                        else f"Alle {len(findings)} Checks OK"
+                    )
+                )
+            ),
+        },
+        "pending_actions": pending_actions,
+        "next_runtime": rt,
+        "in_quiet_hours": bool(
+            config.get("quiet_hours_enabled", True)
+            and is_in_quiet_hours(now_local, config.get("quiet_start", "22:00"), config.get("quiet_end", "07:00"))
+        ),
+    }
+
+
+def _build_deterministic_report(
+    *,
+    now_local: datetime,
+    eval_res: dict[str, Any],
+    devices: list[Device],
+    ha_states: dict[str, dict[str, Any]],
+    recordings_today: int,
+    events_today: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Assemble structured daily report KPIs and clean offline summary text."""
+    fronius_devs = [d for d in devices if d.type == "fronius" and d.visible]
+    gen24 = next(
+        (d for d in fronius_devs if isinstance((d.extra or {}).get("byd"), dict) or "gen24" in d.name.lower()),
+        fronius_devs[0] if fronius_devs else None,
+    )
+    pv_day_kwh = round(sum(float((d.extra or {}).get("day_kwh") or 0.0) for d in fronius_devs), 1)
+    byd_soc = _safe_float((gen24.extra or {}).get("battery_soc")) if gen24 else None
+
+    heat_kwh = _safe_float((ha_states.get("sensor.heizungskeller_e3_vitocal_16_vitocal_waerme_tag_lokal") or {}).get("state"))
+    elec_kwh = _safe_float((ha_states.get("sensor.heizungskeller_e3_vitocal_16_vitocal_strom_tag_lokal") or {}).get("state"))
+    cop = _safe_float((ha_states.get("sensor.vitocal_tages_cop") or {}).get("state"))
+
+    findings = eval_res.get("findings") or []
+    alerts = [f for f in findings if f["severity"] in ("critical", "warning", "info")]
+    pres = eval_res.get("presence") or {}
+
+    kpis = {
+        "pv_day_kwh": pv_day_kwh,
+        "byd_soc_pct": int(round(byd_soc)) if byd_soc is not None else None,
+        "vitocal_heat_kwh": round(heat_kwh, 1) if heat_kwh is not None else None,
+        "vitocal_elec_kwh": round(elec_kwh, 1) if elec_kwh is not None else None,
+        "vitocal_cop": round(cop, 2) if cop is not None else None,
+        "recordings_today": recordings_today,
+        "presence_text": f"{pres.get('home_count', 0)}/{pres.get('total_enabled', 0)} daheim",
+        "alerts_count": len(alerts),
+        "events_count": len(events_today),
+    }
+
+    lines = [
+        f"PV-Ertrag heute: {pv_day_kwh:.1f} kWh" + (f" · BYD Speicher: {kpis['byd_soc_pct']} %" if kpis["byd_soc_pct"] is not None else ""),
+    ]
+    if heat_kwh is not None or cop is not None:
+        v_parts = []
+        if heat_kwh is not None:
+            v_parts.append(f"{heat_kwh:.1f} kWh Wärme")
+        if elec_kwh is not None:
+            v_parts.append(f"{elec_kwh:.1f} kWh Strom")
+        if cop is not None:
+            v_parts.append(f"COP {cop:.2f}")
+        lines.append("Vitocal 16: " + " · ".join(v_parts))
+    lines.append(
+        f"Anwesenheit: {kpis['presence_text']} · Kamera-Clips heute: {recordings_today}"
+    )
+    if alerts:
+        lines.append(
+            "Hinweise: " + " | ".join(f"{a['title']}: {a['message']}" for a in alerts[:5])
+        )
+    else:
+        lines.append("Haus-Status: Alle überwachten Bereiche unauffällig ✅")
+
+    return {
+        "date": now_local.strftime("%Y-%m-%d"),
+        "created_at": utc_now_iso(),
+        "label": now_local.strftime("%d.%m.%Y · %H:%M Uhr"),
+        "source": "offline",
+        "overall_severity": (eval_res.get("summary") or {}).get("overall_severity", "ok"),
+        "kpis": kpis,
+        "alerts": [
+            {"severity": a["severity"], "title": a["title"], "message": a["message"]}
+            for a in alerts[:10]
+        ],
+        "text": "\n".join(lines),
+    }
+
+
+def build_caretaker_device(
+    config: dict[str, Any], eval_res: dict[str, Any], latest_report: dict[str, Any] | None
+) -> Device:
+    """Build or update the virtual Favorite tile for Smartphone-Hausmeister."""
+    summary = eval_res.get("summary") or {}
+    pres = eval_res.get("presence") or {}
+    enabled = bool(config.get("enabled", True))
+    overall = summary.get("overall_severity", "ok") if enabled else "paused"
+    headline = summary.get("headline", "Bereit") if enabled else "Pausiert"
+
+    return Device(
+        id=CARETAKER_DEVICE_ID,
+        ip="",
+        vendor="Offline Home",
+        type="ha_caretaker",
+        name="Hausmeister",
+        room="Haus",
+        category="safety",
+        visible=True,
+        favorite=True,
+        online=True,
+        capabilities=["caretaker"],
+        extra={
+            "enabled": enabled,
+            "overall_severity": overall,
+            "summary": headline,
+            "critical_count": int(summary.get("critical") or 0),
+            "warning_count": int(summary.get("warning") or 0),
+            "info_count": int(summary.get("info") or 0),
+            "total_checks": int(summary.get("total") or 0),
+            "presence_home_count": int(pres.get("home_count") or 0),
+            "presence_total_count": int(pres.get("total_enabled") or 0),
+            "all_away": bool(pres.get("all_away")),
+            "heating_setback_active": bool(pres.get("heating_setback_active")),
+            "last_check_at": eval_res.get("checked_at"),
+            "last_report_at": (latest_report or {}).get("created_at"),
+        },
+    )
+
+
+class CaretakerEngine:
+    """Stateful orchestrator running periodic checks, safe actions, TTS pre-warnings & daily reports."""
+
+    def __init__(
+        self,
+        *,
+        store_path: Path,
+        device_store: DeviceStore,
+        ha_client: Any,
+        control_device_fn: Callable[[Device, DeviceControlRequest], Awaitable[Device]],
+        control_blu_trv_fn: Callable[..., Awaitable[Device | None]] | None = None,
+        gemini_api_key: str = "",
+        gemini_model: str = "gemini-3.5-flash-lite",
+        broadcast_fn: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    ) -> None:
+        self.persistence = CaretakerStore(store_path)
+        self.device_store = device_store
+        self.ha_client = ha_client
+        self.control_device_fn = control_device_fn
+        self.control_blu_trv_fn = control_blu_trv_fn
+        self.gemini_api_key = (gemini_api_key or "").strip()
+        self.gemini_model = (gemini_model or "gemini-3.5-flash-lite").strip()
+        self.broadcast_fn = broadcast_fn
+        self.recorder: Any = None
+
+        self.latest_eval: dict[str, Any] = {
+            "checked_at": None,
+            "presence": {"trackers": [], "home_count": 0, "total_enabled": 0, "all_away": False},
+            "findings": [],
+            "summary": {"total": 0, "critical": 0, "warning": 0, "info": 0, "ok": 0, "overall_severity": "ok", "headline": "Bereit"},
+        }
+        self._verify_tasks: set[asyncio.Task[Any]] = set()
+        self._lock = asyncio.Lock()
+
+    def is_door_inverted(self, device_id: str) -> bool:
+        return bool(((self.persistence.config.get("garage") or {}).get("door_invert") or {}).get(device_id, False))
+
+    def append_event(self, kind: str, title: str, message: str, *, severity: str = "info") -> None:
+        entry = {
+            "ts": utc_now_iso(),
+            "local": _local_now().strftime("%d.%m. %H:%M"),
+            "kind": kind,
+            "severity": severity,
+            "title": title,
+            "message": message,
+        }
+        self.persistence.event_log.insert(0, entry)
+        del self.persistence.event_log[150:]
+
+    async def send_push(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        title: str,
+        message: str,
+        emergency: bool = False,
+        tag: str = "offline_home_caretaker",
+    ) -> int:
+        if not getattr(self.ha_client, "enabled", False):
+            return 0
+        services = list(self.persistence.config.get("notify_services") or [])
+        if not services:
+            return 0
+        sent_cnt = 0
+        payload: dict[str, Any] = {
+            "title": title,
+            "message": message,
+            "data": {
+                "tag": tag,
+                "group": "offline-home-hausmeister",
+                "channel": "Hausmeister Notfall" if emergency else "Hausmeister",
+            },
+        }
+        if emergency:
+            payload["data"]["importance"] = "high"
+            payload["data"]["ttl"] = 0
+            payload["data"]["priority"] = "high"
+        for svc in services:
+            svc_name = str(svc).strip()
+            if svc_name.startswith("notify."):
+                svc_name = svc_name.split(".", 1)[1]
+            if not svc_name:
+                continue
+            try:
+                ok = await self.ha_client.call_service(
+                    session, "notify", svc_name, payload, timeout=8.0
+                )
+                if ok:
+                    sent_cnt += 1
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Hausmeister Push an notify.%s fehlgeschlagen: %s", svc_name, exc)
+        return sent_cnt
+
+    async def speak_tts_warning(
+        self,
+        session: aiohttp.ClientSession,
+        ha_states: dict[str, dict[str, Any]],
+        *,
+        message: str,
+        players: list[str] | None = None,
+    ) -> int:
+        """Speak German pre-warning on selected HA media_players (e.g. Nest Mini in Garage)."""
+        if not getattr(self.ha_client, "enabled", False):
+            return 0
+        targets = [
+            p
+            for p in (players if players is not None else (self.persistence.config.get("garage") or {}).get("tts_players") or [])
+            if str(p).startswith("media_player.")
+        ]
+        if not targets:
+            return 0
+
+        tts_entities = sorted(eid for eid in ha_states if eid.startswith("tts."))
+        tts_eid = next((e for e in tts_entities if "de" in e.lower()), tts_entities[0] if tts_entities else None)
+        spoken = 0
+        for player in targets:
+            try:
+                ok = False
+                if tts_eid:
+                    ok = await self.ha_client.call_service(
+                        session,
+                        "tts",
+                        "speak",
+                        {
+                            "entity_id": tts_eid,
+                            "media_player_entity_id": player,
+                            "message": message,
+                            "language": "de",
+                        },
+                        timeout=8.0,
+                    )
+                if not ok:
+                    ok = await self.ha_client.call_service(
+                        session,
+                        "tts",
+                        "cloud_say",
+                        {"entity_id": player, "message": message, "language": "de"},
+                        timeout=8.0,
+                    )
+                if ok:
+                    spoken += 1
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("TTS-Vorwarnung auf %s fehlgeschlagen: %s", player, exc)
+        return spoken
+
+    async def _upsert_virtual_tile(self, eval_res: dict[str, Any]) -> None:
+        latest_rep = self.persistence.daily_reports[0] if self.persistence.daily_reports else None
+        dev = build_caretaker_device(self.persistence.config, eval_res, latest_rep)
+        existing = await self.device_store.get_device(dev.id)
+        if existing is None:
+            all_devs, _, new_cnt = await self.device_store.merge_scan_results([dev])
+            if new_cnt > 0 and self.broadcast_fn:
+                rooms = await self.device_store.list_rooms()
+                await self.broadcast_fn(
+                    {
+                        "type": "devices_sync",
+                        "devices": [d.model_dump(mode="json") for d in all_devs],
+                        "rooms": rooms,
+                        "new_count": new_cnt,
+                    }
+                )
+        else:
+            updated, changed = await self.device_store.update_runtime_state(
+                dev.id,
+                online=True,
+                capabilities=dev.capabilities,
+                extra=dev.extra,
+                persist=True,
+            )
+            if updated and changed and self.broadcast_fn:
+                await self.broadcast_fn(
+                    {"type": "device_update", "device": updated.model_dump(mode="json")}
+                )
+
+    async def _get_last_garage_recording_ts(self) -> float | None:
+        if self.recorder is None:
+            return None
+        try:
+            recs = self.recorder.list_recordings()
+            if inspect.isawaitable(recs):
+                recs = await recs
+            best: float | None = None
+            for rec in recs or ():
+                cam_id = str(rec.get("camera_id") or "").lower()
+                if "garage" not in cam_id:
+                    continue
+                ts = _parse_iso_ts(rec.get("created_at"))
+                if ts is None and rec.get("mtime"):
+                    try:
+                        ts = float(rec["mtime"])
+                    except (TypeError, ValueError):
+                        ts = None
+                if ts is not None and (best is None or ts > best):
+                    best = ts
+            return best
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _execute_actions(
+        self,
+        session: aiohttp.ClientSession,
+        eval_res: dict[str, Any],
+        ha_states: dict[str, dict[str, Any]],
+    ) -> None:
+        pending = eval_res.get("pending_actions") or {}
+        rt = self.persistence.runtime
+        pr_cfg = self.persistence.config.get("presence") or {}
+        ga_cfg = self.persistence.config.get("garage") or {}
+
+        # 1. Turn off forgotten lights when all away
+        lights_to_off: list[Device] = pending.get("turn_off_lights") or []
+        if lights_to_off and not rt.get("lights_away_acted"):
+            turned_off: list[str] = []
+            for ld in lights_to_off:
+                try:
+                    await self.control_device_fn(ld, DeviceControlRequest(action="turn", on=False))
+                    turned_off.append(ld.name)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Hausmeister konnte Licht '%s' nicht ausschalten: %s", ld.name, exc)
+            if turned_off:
+                rt["lights_away_acted"] = True
+                msg = f"Lichter automatisch ausgeschaltet (niemand daheim): {', '.join(turned_off)}"
+                self.append_event("action", "Lichter aus", msg, severity="info")
+                w_lights = (self.persistence.config.get("watchers") or {}).get("presence_lights") or {}
+                if w_lights.get("notify") == "push" and not eval_res.get("in_quiet_hours"):
+                    await self.send_push(
+                        session,
+                        title="💡 Hausmeister: Lichter ausgeschaltet",
+                        message=msg,
+                        tag="hausmeister_lights",
+                    )
+
+        # 2. Heating setback on extended absence
+        if pending.get("setback_heating") and not rt.get("heating_away_acted"):
+            vit_st = ha_states.get("climate.e3_vitocal_heizung") or {}
+            prev_preset = str((vit_st.get("attributes") or {}).get("preset_mode") or "comfort")
+            ok_vit = True
+            if getattr(self.ha_client, "enabled", False) and prev_preset != "sleep":
+                ok_vit = await self.ha_client.call_service(
+                    session,
+                    "climate",
+                    "set_preset_mode",
+                    {"entity_id": "climate.e3_vitocal_heizung", "preset_mode": "sleep"},
+                    timeout=8.0,
+                )
+            if ok_vit:
+                rt["saved_vitocal_preset"] = prev_preset
+                saved_trvs: dict[str, float] = {}
+                if pr_cfg.get("heating_include_trvs", True):
+                    away_t = float(pr_cfg.get("trv_away_temp_c", 16.0))
+                    devices = await self.device_store.list_devices()
+                    for td in devices:
+                        if not is_blu_trv_device(td):
+                            continue
+                        cur_t = _safe_float((td.extra or {}).get("target_temp"))
+                        if cur_t is not None and cur_t > away_t:
+                            saved_trvs[td.id] = cur_t
+                            try:
+                                if self.control_blu_trv_fn:
+                                    await self.control_blu_trv_fn(td, target_temp=away_t)
+                            except Exception as exc:  # noqa: BLE001
+                                logger.debug("TRV Absenkung %s fehlgeschlagen: %s", td.name, exc)
+                rt["saved_trv_targets"] = saved_trvs
+                rt["heating_away_acted"] = True
+                msg = (
+                    f"Vitocal 16 auf Absenkung ('sleep' statt '{prev_preset}')"
+                    + (f" + {len(saved_trvs)} BLU TRV(s) auf {pr_cfg.get('trv_away_temp_c', 16.0):.1f} °C" if saved_trvs else "")
+                )
+                self.append_event("action", "Heizung abgesenkt", msg, severity="info")
+                w_heat = (self.persistence.config.get("watchers") or {}).get("presence_heating") or {}
+                if w_heat.get("notify") == "push" and not eval_res.get("in_quiet_hours"):
+                    await self.send_push(
+                        session,
+                        title="🌡️ Hausmeister: Heizung abgesenkt",
+                        message=msg,
+                        tag="hausmeister_heating",
+                    )
+
+        # 3. Restore heating immediately when anyone arrives home
+        if pending.get("restore_heating") and rt.get("heating_away_acted"):
+            restore_preset = str(rt.get("saved_vitocal_preset") or "comfort")
+            if getattr(self.ha_client, "enabled", False):
+                await self.ha_client.call_service(
+                    session,
+                    "climate",
+                    "set_preset_mode",
+                    {"entity_id": "climate.e3_vitocal_heizung", "preset_mode": restore_preset},
+                    timeout=8.0,
+                )
+            saved_trvs = rt.get("saved_trv_targets") or {}
+            if saved_trvs and self.control_blu_trv_fn:
+                devices = await self.device_store.list_devices()
+                by_id = {d.id: d for d in devices}
+                for tid, old_t in saved_trvs.items():
+                    tdev = by_id.get(tid)
+                    if tdev:
+                        try:
+                            await self.control_blu_trv_fn(tdev, target_temp=float(old_t))
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("TRV Wiederherstellung %s fehlgeschlagen: %s", tdev.name, exc)
+            rt["heating_away_acted"] = False
+            rt["saved_vitocal_preset"] = None
+            rt["saved_trv_targets"] = {}
+            msg = f"Familie wieder daheim → Vitocal 16 auf '{restore_preset}' wiederhergestellt"
+            self.append_event("action", "Heizung wiederhergestellt", msg, severity="info")
+            w_heat = (self.persistence.config.get("watchers") or {}).get("presence_heating") or {}
+            if w_heat.get("notify") == "push" and not eval_res.get("in_quiet_hours"):
+                await self.send_push(
+                    session,
+                    title="🏡 Hausmeister: Heizung zurückgesetzt",
+                    message=msg,
+                    tag="hausmeister_heating",
+                )
+
+        # 4. Safe Garage auto-close (only when open + TTS warning + camera motion recheck + 60s verification)
+        doors_to_close: list[Device] = pending.get("close_garage_doors") or []
+        for gdev in doors_to_close:
+            await self._safe_close_garage_door(session, gdev, ha_states, ga_cfg)
+
+    async def _safe_close_garage_door(
+        self,
+        session: aiohttp.ClientSession,
+        door_dev: Device,
+        ha_states: dict[str, dict[str, Any]],
+        ga_cfg: dict[str, Any],
+    ) -> None:
+        fresh = await self.device_store.get_device(door_dev.id) or door_dev
+        ex = fresh.extra or {}
+        if not ex.get("door_sensor_present") or not ex.get("door_open"):
+            return
+
+        rt = self.persistence.runtime
+        rt.setdefault("garage_close_attempted", {})[fresh.id] = utc_now_iso()
+        self.persistence.save_sync()
+
+        motion_before = str((ha_states.get("event.garage_garage_camera_bewegung") or {}).get("state") or "")
+        delay_s = int(ga_cfg.get("tts_delay_s", 8))
+
+        if ga_cfg.get("tts_enabled", True) and (ga_cfg.get("tts_players") or []):
+            tmpl = str(
+                ga_cfg.get("tts_message")
+                or "Achtung! {door} schließt in wenigen Sekunden. Bitte Torbereich freihalten."
+            )
+            spoken_msg = tmpl.replace("{door}", fresh.name)
+            await self.speak_tts_warning(session, ha_states, message=spoken_msg)
+            await asyncio.sleep(max(1, delay_s))
+
+        # Re-check door sensor and camera motion right before triggering impulse
+        after_dev = await self.device_store.get_device(fresh.id) or fresh
+        if not (after_dev.extra or {}).get("door_open"):
+            self.append_event("info", fresh.name, "Tor wurde inzwischen manuell geschlossen.")
+            return
+        if getattr(self.ha_client, "enabled", False):
+            st_res = await self.ha_client._request(
+                session, "GET", "/states/event.garage_garage_camera_bewegung", timeout=4.0
+            )
+            if st_res and st_res[0] == 200:
+                body_obj = st_res[1]
+                if isinstance(body_obj, str):
+                    try:
+                        body_obj = json.loads(body_obj)
+                    except json.JSONDecodeError:
+                        body_obj = None
+                if isinstance(body_obj, dict):
+                    motion_after = str(body_obj.get("state") or "")
+                    if motion_after and motion_after != motion_before:
+                        msg = f"Schließen von {fresh.name} abgebrochen: Bewegung in Garagen-Kamera erkannt!"
+                        self.append_event("warning", fresh.name, msg, severity="warning")
+                        await self.send_push(
+                            session,
+                            title=f"⚠️ {fresh.name}: Schließen abgebrochen",
+                            message=msg,
+                            emergency=True,
+                            tag=f"hausmeister_garage_{fresh.id}",
+                        )
+                        return
+
+        try:
+            await self.control_device_fn(after_dev, DeviceControlRequest(action="turn", on=True))
+        except Exception as exc:  # noqa: BLE001
+            self.append_event("error", fresh.name, f"Schließimpuls fehlgeschlagen: {exc}", severity="critical")
+            return
+
+        msg = f"Schließimpuls an {fresh.name} gesendet – prüfe Torstand in {ga_cfg.get('verify_delay_s', 60)} Sek."
+        self.append_event("action", f"{fresh.name} schließt", msg, severity="warning")
+        await self.send_push(
+            session,
+            title=f"🚪 Hausmeister: {fresh.name} wird geschlossen",
+            message=msg,
+            emergency=True,
+            tag=f"hausmeister_garage_{fresh.id}",
+        )
+
+        verify_s = int(ga_cfg.get("verify_delay_s", 60))
+        task = asyncio.create_task(
+            self._verify_garage_closed_after(fresh.id, fresh.name, verify_s),
+            name=f"caretaker-garage-verify-{fresh.id}",
+        )
+        self._verify_tasks.add(task)
+        task.add_done_callback(self._verify_tasks.discard)
+
+    async def _verify_garage_closed_after(self, device_id: str, name: str, delay_s: int) -> None:
+        try:
+            await asyncio.sleep(max(1, delay_s))
+            dev = await self.device_store.get_device(device_id)
+            if dev is None:
+                return
+            ex = dev.extra or {}
+            still_open = bool(ex.get("door_open")) if ex.get("door_sensor_present") else False
+            async with aiohttp.ClientSession() as sess:
+                if still_open:
+                    msg = f"⚠️ {name} konnte nicht geschlossen werden – möglicherweise Hindernis oder Reversierung! Kein 2. Impuls."
+                    self.append_event("critical", name, msg, severity="critical")
+                    await self.send_push(
+                        sess,
+                        title=f"🚨 {name} noch OFFEN!",
+                        message=msg,
+                        emergency=True,
+                        tag=f"hausmeister_garage_{device_id}",
+                    )
+                else:
+                    msg = f"✅ {name} nach Schließimpuls als ‚Geschlossen‘ bestätigt."
+                    self.append_event("ok", name, msg, severity="info")
+                self.persistence.save_sync()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Garagentor Nachprüfung %s fehlgeschlagen: %s", device_id, exc)
+
+    async def _dispatch_notifications(
+        self, session: aiohttp.ClientSession, eval_res: dict[str, Any]
+    ) -> None:
+        in_quiet = bool(eval_res.get("in_quiet_hours"))
+        last_notified: dict[str, str] = self.persistence.runtime.setdefault("last_notified", {})
+        now_ts = datetime.now(timezone.utc).timestamp()
+
+        for f in eval_res.get("findings") or []:
+            sev = f.get("severity")
+            if sev not in ("critical", "warning"):
+                continue
+            if f.get("notify_mode") != "push":
+                continue
+            if in_quiet and not f.get("emergency"):
+                continue
+            key = str(f.get("id") or f.get("watcher_id"))
+            cooldown_s = max(300, int(f.get("cooldown_min") or 60) * 60)
+            prev_ts = _parse_iso_ts(last_notified.get(key))
+            if prev_ts is not None and (now_ts - prev_ts) < cooldown_s:
+                continue
+            prefix = "🚨" if sev == "critical" else "⚠️"
+            sent = await self.send_push(
+                session,
+                title=f"{prefix} Hausmeister: {f['title']}",
+                message=str(f.get("message") or ""),
+                emergency=bool(f.get("emergency")),
+                tag=f"hausmeister_{f.get('watcher_id')}",
+            )
+            if sent > 0:
+                last_notified[key] = utc_now_iso()
+                self.append_event("notify", f["title"], str(f.get("message") or ""), severity=sev)
+
+    async def generate_daily_report(
+        self,
+        *,
+        session: aiohttp.ClientSession | None = None,
+        send_push: bool = False,
+        ha_states: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Generate (optionally Gemini-polished) daily briefing report, save to 14-day history & push."""
+        sess = session
+        owns = False
+        if sess is None or sess.closed:
+            sess = aiohttp.ClientSession()
+            owns = True
+        try:
+            eval_res = self.latest_eval
+            if not eval_res.get("checked_at"):
+                eval_res = await self.run_check(session=sess, allow_actions=False, ha_states=ha_states)
+            devices = await self.device_store.list_devices()
+            states = ha_states or {}
+            if not states and getattr(self.ha_client, "enabled", False):
+                states = await self.ha_client.fetch_all_states(sess, timeout=6.0) or {}
+            now_local = _local_now()
+            today_str = now_local.strftime("%Y-%m-%d")
+
+            rec_today = 0
+            if self.recorder is not None:
+                try:
+                    recs = self.recorder.list_recordings()
+                    if inspect.isawaitable(recs):
+                        recs = await recs
+                    for r in recs or ():
+                        if str(r.get("created_at") or "").startswith(today_str):
+                            rec_today += 1
+                except Exception:  # noqa: BLE001
+                    pass
+            events_today = [
+                e for e in self.persistence.event_log if str(e.get("ts") or "").startswith(today_str)
+            ]
+            report = _build_deterministic_report(
+                now_local=now_local,
+                eval_res=eval_res,
+                devices=devices,
+                ha_states=states,
+                recordings_today=rec_today,
+                events_today=events_today,
+            )
+
+            # Optional Gemini briefing polish (strictly factual from report["kpis"] & alerts)
+            if self.persistence.config.get("gemini_briefing_enabled", True) and self.gemini_api_key:
+                facts = {
+                    "datum": report["label"],
+                    "kpis": report["kpis"],
+                    "hinweise": report["alerts"],
+                }
+                prompt = (
+                    "Du bist der präzise, freundliche Smartphone-Hausmeister für Offline Home Control.\n"
+                    "Fasse ausschließlich die folgenden gemessenen Tages-Fakten in 3–4 kurzen, gut lesbaren Sätzen auf Deutsch zusammen.\n"
+                    "Erfinde KEINE Zahlen oder Geräte dazu. Nenne direkt, ob alles in Ordnung ist oder worauf geachtet werden sollte.\n\n"
+                    f"Fakten: {json.dumps(facts, ensure_ascii=False)}"
+                )
+                ai_resp = await _gemini_generate_content(
+                    {
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": {"temperature": 0.25, "maxOutputTokens": 260},
+                    },
+                    api_key=self.gemini_api_key,
+                    model=self.gemini_model,
+                    timeout=12.0,
+                    purpose="Hausmeister Tagesbericht",
+                )
+                try:
+                    if isinstance(ai_resp, dict):
+                        ai_text = str(ai_resp["candidates"][0]["content"]["parts"][0]["text"]).strip()
+                        if ai_text:
+                            report["text"] = ai_text
+                            report["source"] = "gemini"
+                except Exception:  # noqa: BLE001
+                    pass
+
+            self.persistence.daily_reports.insert(0, report)
+            del self.persistence.daily_reports[14:]
+            self.persistence.runtime["last_report_date"] = today_str
+            self.append_event("report", "Tagesbericht erstellt", f"Stand {report['label']} ({report['source']})", severity="info")
+            self.persistence.save_sync()
+            await self._upsert_virtual_tile(eval_res)
+
+            if send_push:
+                await self.send_push(
+                    sess,
+                    title=f"🧑‍🔧 Hausmeister-Bericht ({now_local.strftime('%d.%m.')})",
+                    message=report["text"][:420],
+                    tag="hausmeister_daily_report",
+                )
+            return report
+        finally:
+            if owns:
+                await sess.close()
+
+    async def run_check(
+        self,
+        *,
+        session: aiohttp.ClientSession | None = None,
+        allow_actions: bool = True,
+        ha_states: dict[str, dict[str, Any]] | None = None,
+        shelly_firmware: dict[str, Any] | None = None,
+        energy: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Run a full Caretaker evaluation pass, apply safe actions/pushes & update tile."""
+        async with self._lock:
+            sess = session
+            owns = False
+            if sess is None or sess.closed:
+                sess = aiohttp.ClientSession()
+                owns = True
+            try:
+                states = ha_states
+                if states is None and getattr(self.ha_client, "enabled", False):
+                    states = await self.ha_client.fetch_all_states(sess, timeout=6.0)
+                states_map = _state_map_from(states)
+                devices = await self.device_store.list_devices()
+
+                eval_res = evaluate_caretaker_snapshot(
+                    config=self.persistence.config,
+                    runtime_state=self.persistence.runtime,
+                    devices=devices,
+                    ha_states=states_map,
+                    shelly_firmware=shelly_firmware,
+                    energy=energy,
+                    last_garage_recording_ts=await self._get_last_garage_recording_ts(),
+                )
+                self.persistence.runtime = eval_res["next_runtime"]
+                self.latest_eval = {
+                    k: v for k, v in eval_res.items() if k not in ("pending_actions", "next_runtime")
+                }
+
+                if allow_actions and self.persistence.config.get("enabled", True):
+                    await self._execute_actions(sess, eval_res, states_map)
+                    await self._dispatch_notifications(sess, eval_res)
+
+                # Daily report schedule check (once per local day after daily_report_time)
+                if allow_actions and self.persistence.config.get("enabled", True) and self.persistence.config.get("daily_report_enabled", True):
+                    now_l = _local_now()
+                    today = now_l.strftime("%Y-%m-%d")
+                    rh, rm = _parse_hhmm(self.persistence.config.get("daily_report_time"), (20, 0))
+                    if (now_l.hour * 60 + now_l.minute) >= (rh * 60 + rm) and self.persistence.runtime.get("last_report_date") != today:
+                        await self.generate_daily_report(
+                            session=sess, send_push=True, ha_states=states_map
+                        )
+
+                self.persistence.save_sync()
+                await self._upsert_virtual_tile(self.latest_eval)
+                return self.latest_eval
+            finally:
+                if owns:
+                    await sess.close()
+
+    async def stop_background_tasks(self) -> None:
+        for t in list(self._verify_tasks):
+            if not t.done():
+                t.cancel()
+                try:
+                    await t
+                except asyncio.CancelledError:
+                    pass
+                except Exception:  # noqa: BLE001
+                    pass
+        self._verify_tasks.clear()
