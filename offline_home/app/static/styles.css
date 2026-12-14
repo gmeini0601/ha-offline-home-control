@@ -8333,13 +8333,39 @@ body.family-mode .caretaker-tabs {
   font-size: 0.82rem;
 }
 
+.caretaker-time-picker {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.caretaker-time-sel {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  padding: 7px 4px !important;
+}
+
+.caretaker-time-sep {
+  font-weight: 800;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
 .caretaker-check-row {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   font-size: 0.8rem;
   color: var(--text-primary);
   cursor: pointer;
+}
+
+.caretaker-check-row span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .caretaker-check-row.compact {
@@ -8357,8 +8383,8 @@ body.family-mode .caretaker-tabs {
 
 .caretaker-check-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 6px 10px;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 6px 12px;
 }
 
 .caretaker-subblock {

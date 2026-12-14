@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.21.2
+
+- **🕒 Zuverlässige Uhrzeit-Auswahl (Stunde : Minute) im Hausmeister (`app.js`, `styles.css`):**
+  - **Fix für Android-App / WebView:** Alle Uhrzeitfelder im Hausmeister (*Tagesbericht*, *Ruhezeit Start/Ende*, *Garagentor Abend-Check*) nutzen jetzt eigene native **Stunde (`00–23`) : Minute (`00–59`)**-Auswahlmenüs statt `<input type="time">` — damit lassen sich Uhrzeiten auf Samsung Fold / Android-App, Windows-App und allen Browsern sofort per Tipp sauber einstellen.
+  - **Saubere Spalten bei Push-Empfängern:** Lange `notify.mobile_app_…`-Namen brechen sauber um und überlappen nicht mehr mit benachbarten Checkboxen.
+
 ## 1.21.1
 
 - **🧹 Hausmeister-Feinschliff (`main.py`, `caretaker.py`, `app.js`):**

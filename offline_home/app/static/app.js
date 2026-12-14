@@ -11386,6 +11386,33 @@
     `;
   }
 
+  function renderCaretakerTimePicker(value, targetSpec, labelText) {
+    const raw = String(value || "20:00").trim();
+    const m = /^(\d{1,2}):(\d{1,2})/.exec(raw);
+    const curH = m ? Math.max(0, Math.min(23, Number(m[1]))) : 20;
+    const curM = m ? Math.max(0, Math.min(59, Number(m[2]))) : 0;
+    let hOpts = "";
+    for (let h = 0; h < 24; h += 1) {
+      const hs = String(h).padStart(2, "0");
+      hOpts += `<option value="${hs}" ${h === curH ? "selected" : ""}>${hs}</option>`;
+    }
+    let mOpts = "";
+    for (let min = 0; min < 60; min += 1) {
+      const ms = String(min).padStart(2, "0");
+      mOpts += `<option value="${ms}" ${min === curM ? "selected" : ""}>${ms}</option>`;
+    }
+    return `
+      <div class="caretaker-field">
+        <span>${escapeHtml(labelText)}</span>
+        <div class="caretaker-time-picker" data-ct-time-group="${escapeHtml(targetSpec)}">
+          <select class="caretaker-time-sel" data-ct-time-part="h" aria-label="${escapeHtml(labelText)} Stunde">${hOpts}</select>
+          <span class="caretaker-time-sep" aria-hidden="true">:</span>
+          <select class="caretaker-time-sel" data-ct-time-part="m" aria-label="${escapeHtml(labelText)} Minute">${mOpts}</select>
+        </div>
+      </div>
+    `;
+  }
+
   function renderCaretakerTabSettings(data) {
     if (state.familyMode) return "";
     const cfg = caretakerDraft || data.config || {};
@@ -11430,15 +11457,18 @@
                           </label>
                         `;
                       }
-                      const inputType = pmeta.type === "time" ? "time" : "number";
-                      const attrs =
-                        inputType === "number"
-                          ? `min="${pmeta.min ?? ""}" max="${pmeta.max ?? ""}" step="${pmeta.step ?? "any"}"`
-                          : "";
+                      if (pmeta.type === "time") {
+                        return renderCaretakerTimePicker(
+                          pval || "21:00",
+                          `wparam:${wid}|${pkey}`,
+                          pmeta.label
+                        );
+                      }
+                      const attrs = `min="${pmeta.min ?? ""}" max="${pmeta.max ?? ""}" step="${pmeta.step ?? "any"}"`;
                       return `
                         <label class="caretaker-field">
                           <span>${escapeHtml(pmeta.label)}</span>
-                          <input type="${inputType}" ${attrs} value="${escapeHtml(String(pval ?? ""))}" data-ct-wparam="${escapeHtml(wid)}|${escapeHtml(pkey)}" data-ptype="${inputType}">
+                          <input type="number" ${attrs} value="${escapeHtml(String(pval ?? ""))}" data-ct-wparam="${escapeHtml(wid)}|${escapeHtml(pkey)}" data-ptype="number">
                         </label>
                       `;
                     })
@@ -11526,18 +11556,9 @@
             <span>Prüfintervall (Sek.)</span>
             <input type="number" min="15" max="600" step="15" value="${escapeHtml(String(cfg.check_interval_s ?? 60))}" data-ct-num="check_interval_s">
           </label>
-          <label class="caretaker-field">
-            <span>Tagesbericht Uhrzeit</span>
-            <input type="time" value="${escapeHtml(cfg.daily_report_time || "20:00")}" data-ct-str="daily_report_time">
-          </label>
-          <label class="caretaker-field">
-            <span>Ruhezeit Start</span>
-            <input type="time" value="${escapeHtml(cfg.quiet_start || "22:00")}" data-ct-str="quiet_start">
-          </label>
-          <label class="caretaker-field">
-            <span>Ruhezeit Ende</span>
-            <input type="time" value="${escapeHtml(cfg.quiet_end || "07:00")}" data-ct-str="quiet_end">
-          </label>
+          ${renderCaretakerTimePicker(cfg.daily_report_time || "20:00", "root:daily_report_time", "Tagesbericht Uhrzeit")}
+          ${renderCaretakerTimePicker(cfg.quiet_start || "22:00", "root:quiet_start", "Ruhezeit Start")}
+          ${renderCaretakerTimePicker(cfg.quiet_end || "07:00", "root:quiet_end", "Ruhezeit Ende")}
         </div>
         <div class="caretaker-subblock">
           <div class="caretaker-subhead">
@@ -11669,10 +11690,7 @@
             <span>Kamera-Inaktivität (Min.)</span>
             <input type="number" min="5" max="240" step="1" value="${escapeHtml(String(ga.inactivity_minutes ?? 20))}" data-ct-ga-num="inactivity_minutes">
           </label>
-          <label class="caretaker-field">
-            <span>Abend-Check Uhrzeit</span>
-            <input type="time" value="${escapeHtml(ga.evening_check_time || "21:00")}" data-ct-ga-str="evening_check_time">
-          </label>
+          ${renderCaretakerTimePicker(ga.evening_check_time || "21:00", "garage:evening_check_time", "Abend-Check Uhrzeit")}
           <label class="caretaker-field">
             <span>Nachprüfzeit (Sek.)</span>
             <input type="number" min="25" max="180" step="5" value="${escapeHtml(String(ga.verify_delay_s ?? 60))}" data-ct-ga-num="verify_delay_s">
@@ -11877,7 +11895,43 @@
       if (state.familyMode || !caretakerDraft) return;
       let modified = false;
 
-      if (target.dataset.ctPath) {
+      if (target.dataset.ctTimePart) {
+        const group = target.closest("[data-ct-time-group]");
+        if (group) {
+          const hSel = group.querySelector('[data-ct-time-part="h"]');
+          const mSel = group.querySelector('[data-ct-time-part="m"]');
+          const hh = String((hSel && hSel.value) || "20").padStart(2, "0");
+          const mm = String((mSel && mSel.value) || "00").padStart(2, "0");
+          const hhmm = `${hh}:${mm}`;
+          const spec = String(group.dataset.ctTimeGroup || "");
+          if (spec.startsWith("root:")) {
+            caretakerDraft[spec.slice(5)] = hhmm;
+            modified = true;
+          } else if (spec.startsWith("garage:")) {
+            const gKey = spec.slice(7);
+            const ga = (caretakerDraft.garage = caretakerDraft.garage || {});
+            ga[gKey] = hhmm;
+            if (gKey === "evening_check_time") {
+              caretakerDraft.watchers = caretakerDraft.watchers || {};
+              const gw = (caretakerDraft.watchers.garage_doors = caretakerDraft.watchers.garage_doors || {});
+              gw.params = gw.params || {};
+              gw.params.evening_check_time = hhmm;
+            }
+            modified = true;
+          } else if (spec.startsWith("wparam:")) {
+            const [wid, pkey] = spec.slice(7).split("|");
+            caretakerDraft.watchers = caretakerDraft.watchers || {};
+            const w = (caretakerDraft.watchers[wid] = caretakerDraft.watchers[wid] || {});
+            w.params = w.params || {};
+            w.params[pkey] = hhmm;
+            if (wid === "garage_doors" && pkey === "evening_check_time") {
+              const ga = (caretakerDraft.garage = caretakerDraft.garage || {});
+              ga.evening_check_time = hhmm;
+            }
+            modified = true;
+          }
+        }
+      } else if (target.dataset.ctPath) {
         caretakerDraft[target.dataset.ctPath] = Boolean(target.checked);
         modified = true;
       } else if (target.dataset.ctNum) {
