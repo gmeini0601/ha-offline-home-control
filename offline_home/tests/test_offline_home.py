@@ -6630,6 +6630,102 @@ def test_full_shelly_update_center_inventory() -> None:
         assert css_token in styles_css
 
 
+def test_byd_balancing_nachlauf_countdown() -> None:
+    """Verify Balancing-Nachlauf countdown metadata in extract_byd_fronius_enrichment and UI/CSS markers."""
+    from datetime import datetime, timedelta, timezone
+    from app.ha_rich import extract_byd_fronius_enrichment
+
+    twelve_min_ago = (datetime.now(tz=timezone.utc) - timedelta(minutes=12)).isoformat()
+
+    # 1) Active Balancing-Nachlauf (12 min elapsed -> ~18 min / 1080 s remaining)
+    byd_active = extract_byd_fronius_enrichment(
+        [
+            {"entity_id": "input_boolean.byd_kalibrierung_aktiv", "state": "on"},
+            {
+                "entity_id": "input_select.byd_kalibrierung_status",
+                "state": "Balancing-Nachlauf (Entladesperre)",
+                "last_changed": twelve_min_ago,
+            },
+            {
+                "entity_id": "switch.heizungskeller_gemeinholzer_begrenzung_der_entladeleistung_der_batterie",
+                "state": "on",
+            },
+            {
+                "entity_id": "number.heizungskeller_gemeinholzer_grenzwert_fur_die_entladeleistung_der_batterie",
+                "state": "0",
+            },
+        ]
+    )
+    assert byd_active is not None
+    cal_on = byd_active["calibration"]
+    assert cal_on["active"] is True
+    assert cal_on["balancing_nachlauf"] is True
+    assert cal_on["balancing_duration_s"] == 1800
+    assert cal_on["balancing_ends_at"]
+    assert 1050 <= cal_on["balancing_remaining_s"] <= 1110
+    assert cal_on["status_changed_at"] == twelve_min_ago
+
+    # 2) Phase 1 (active, but not Balancing-Nachlauf) -> balancing_nachlauf False, no balancing_ends_at
+    byd_phase1 = extract_byd_fronius_enrichment(
+        [
+            {"entity_id": "input_boolean.byd_kalibrierung_aktiv", "state": "on"},
+            {
+                "entity_id": "input_select.byd_kalibrierung_status",
+                "state": "Phase 1: Hauptladung (~3000 W)",
+                "last_changed": twelve_min_ago,
+            },
+        ]
+    )
+    assert byd_phase1 is not None
+    cal_p1 = byd_phase1["calibration"]
+    assert cal_p1["active"] is True
+    assert cal_p1["balancing_nachlauf"] is False
+    assert "balancing_ends_at" not in cal_p1
+
+    # 3) Completed / idle state -> balancing_nachlauf False, no balancing_ends_at
+    byd_idle = extract_byd_fronius_enrichment(
+        [
+            {"entity_id": "input_boolean.byd_kalibrierung_aktiv", "state": "off"},
+            {
+                "entity_id": "input_select.byd_kalibrierung_status",
+                "state": "Abgeschlossen",
+                "last_changed": twelve_min_ago,
+            },
+        ]
+    )
+    assert byd_idle is not None
+    cal_idle = byd_idle["calibration"]
+    assert cal_idle["active"] is False
+    assert cal_idle["balancing_nachlauf"] is False
+    assert "balancing_ends_at" not in cal_idle
+
+    # 4) Frontend JS & CSS markers
+    static_dir = Path(__file__).resolve().parent.parent / "app" / "static"
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+    for js_token in (
+        "getBydBalancingInfo",
+        "fronius-tile-badge is-balancing",
+        "fronius-nachlauf-banner",
+        "fronius-nachlauf-fill",
+        "Entladesperre",
+        "30-Min.-Balancing-Nachlauf",
+    ):
+        assert js_token in app_js
+
+    for css_token in (
+        ".fronius-tile-badge.is-balancing",
+        ".fronius-nachlauf-banner",
+        ".fronius-nachlauf-pill",
+        ".fronius-nachlauf-fill",
+        'html[data-theme="light"] .fronius-tile-badge.is-balancing',
+        'html[data-theme="light"] .fronius-nachlauf-banner',
+    ):
+        assert css_token in styles_css
+
+
+
 
 
 

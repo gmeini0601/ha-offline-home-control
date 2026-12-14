@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import re
 from typing import Any
 
@@ -1347,6 +1347,8 @@ _BYD_DEFAULT_ENTITIES: dict[str, str] = {
     "min_reserve_number": "number.heizungskeller_gemeinholzer_mindestreserve_der_batterie",
 }
 
+_BYD_BALANCING_NACHLAUF_SECONDS = 1800
+
 
 def _clean_state_str(st: dict[str, Any] | None) -> str | None:
     if not isinstance(st, dict):
@@ -1418,6 +1420,31 @@ def extract_byd_fronius_enrichment(
     cal_status_str = _clean_state_str(cal_status_st)
     if cal_status_str is not None:
         calibration["status"] = cal_status_str
+    status_changed_raw = str((cal_status_st or {}).get("last_changed") or "").strip() or None
+    cal_status_low = (cal_status_str or "").lower()
+    is_balancing_nachlauf = bool(
+        calibration.get("active")
+        and (
+            "nachlauf" in cal_status_low
+            or ("balancing" in cal_status_low and "entladesperre" in cal_status_low)
+        )
+    )
+    if cal_active_st is not None or cal_status_str is not None:
+        calibration["balancing_nachlauf"] = is_balancing_nachlauf
+    if status_changed_raw:
+        calibration["status_changed_at"] = status_changed_raw
+    if is_balancing_nachlauf:
+        calibration["balancing_duration_s"] = _BYD_BALANCING_NACHLAUF_SECONDS
+        changed_ts = _parse_iso_ts(status_changed_raw)
+        if changed_ts is not None:
+            ends_ts = changed_ts + _BYD_BALANCING_NACHLAUF_SECONDS
+            now_ts = datetime.now(tz=timezone.utc).timestamp()
+            calibration["balancing_ends_at"] = datetime.fromtimestamp(
+                ends_ts, tz=timezone.utc
+            ).isoformat()
+            calibration["balancing_remaining_s"] = max(
+                0, int(round(ends_ts - now_ts))
+            )
     cal_last_str = _clean_state_str(cal_last_st)
     if cal_last_str is not None:
         calibration["last_full_charge"] = cal_last_str

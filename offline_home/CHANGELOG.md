@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.20.1
+
+- **⚖ BYD Balancing-Nachlauf & Entladesperre-Countdown (`ha_rich.py`, `app.js`, `styles.css`):**
+  - **Sofort sichtbar auf der Fronius GEN24-Kachel:** Während der 30-minütigen Nachlaufphase (`Balancing-Nachlauf (Entladesperre)`) zeigt die Kachel neben dem Ladestand **`🔒 Entladesperre`** und ein blaues Badge **`⚖ Nachlauf · noch X Min.`** (statt nur generisch „Kalibrierung“).
+  - **Detail-Ansicht mit Restzeit-Balken:** Im Bereich *Kalibrierungsladung* erscheint ein blauer Info-Banner mit voraussichtlicher Endzeit, Fortschrittsbalken und Hinweis auf die anschließende automatische Freigabe; auch Live-Energiefluss, *Speicher-Schnellaktionen* und die **`?`**-Hilfe zeigen die verbleibende Sperrzeit sekundengenau (20-s-Auto-Tick).
+
 ## 1.20.0
 
 - **🧩 Vollständiges Shelly-Update-Center für alle ~34 Shellys (`shelly_ota.py`, `shelly_cloud.py`, `ha_rich.py`, `controllers.py`, `app.js`, `styles.css`):**

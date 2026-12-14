@@ -1619,6 +1619,59 @@
     }
   }
 
+  function getBydBalancingInfo(cal) {
+    if (!cal || typeof cal !== "object" || !cal.active) {
+      return { active: false };
+    }
+    const statusStr = String(cal.status || "");
+    const statusLow = statusStr.toLowerCase();
+    const isNachlauf =
+      Boolean(cal.balancing_nachlauf) ||
+      statusLow.includes("nachlauf") ||
+      (statusLow.includes("balancing") && statusLow.includes("entladesperre"));
+    if (!isNachlauf) {
+      return { active: false };
+    }
+    const durationS =
+      typeof cal.balancing_duration_s === "number" && cal.balancing_duration_s > 0
+        ? cal.balancing_duration_s
+        : 1800;
+    const durationMin = Math.round(durationS / 60);
+    let remainingS = null;
+    let endsAtLabel = "";
+    if (cal.balancing_ends_at) {
+      const endsMs = Date.parse(String(cal.balancing_ends_at));
+      if (!Number.isNaN(endsMs)) {
+        remainingS = Math.max(0, Math.round((endsMs - Date.now()) / 1000));
+        endsAtLabel = new Date(endsMs).toLocaleTimeString("de-DE", {
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      }
+    }
+    if (remainingS === null && typeof cal.balancing_remaining_s === "number") {
+      remainingS = Math.max(0, Math.round(cal.balancing_remaining_s));
+    }
+    const remainingMin =
+      remainingS === null
+        ? null
+        : remainingS === 0
+          ? 0
+          : Math.max(1, Math.ceil(remainingS / 60));
+    const elapsedPct =
+      remainingS !== null && durationS > 0
+        ? Math.max(0, Math.min(100, Math.round(((durationS - remainingS) / durationS) * 100)))
+        : null;
+    return {
+      active: true,
+      remainingS,
+      remainingMin,
+      durationMin,
+      elapsedPct,
+      endsAtLabel,
+    };
+  }
+
   function renderDevices() {
     if (dragState && dragState.active) {
       pendingRenderAfterDrag = true;
@@ -1885,12 +1938,22 @@
         } else if (device.type === "fronius") {
           const socNum = typeof extra.battery_soc === "number" ? Math.round(extra.battery_soc) : null;
           const battW = typeof extra.battery_w === "number" ? extra.battery_w : null;
+          const balInfo = getBydBalancingInfo(extra.byd && extra.byd.calibration);
+          const manualBlock = Boolean(
+            !balInfo.active &&
+              !(extra.byd && extra.byd.calibration && extra.byd.calibration.active) &&
+              extra.byd &&
+              extra.byd.controls &&
+              extra.byd.controls.discharge_block_active
+          );
           if (socNum !== null) {
-            const flowStr =
-              battW !== null && Math.abs(battW) > 15
-                ? ` · ${battW < 0 ? "+" : "−"}${formatPower(Math.abs(battW))}`
-                : "";
-            stateLabel = `${socNum} %${flowStr}`;
+            if (battW !== null && Math.abs(battW) > 15) {
+              stateLabel = `${socNum} % · ${battW < 0 ? "+" : "−"}${formatPower(Math.abs(battW))}`;
+            } else if (balInfo.active || manualBlock) {
+              stateLabel = `${socNum} % · 🔒 Entladesperre`;
+            } else {
+              stateLabel = `${socNum} %`;
+            }
           } else {
             stateLabel = "Solar";
           }
@@ -1973,9 +2036,21 @@
         if (device.type === "fronius") {
           const bydErr = extra.byd && extra.byd.error_number > 0;
           const bydCal = extra.byd && extra.byd.calibration && extra.byd.calibration.active;
+          const balInfo = getBydBalancingInfo(extra.byd && extra.byd.calibration);
           const socLim = extra.soc_limits && extra.soc_limits.configured && !extra.soc_limits.auth_error ? extra.soc_limits : null;
           if (bydErr) {
             froniusTileBadge = `<span class="fronius-tile-badge is-error" title="${escapeHtml(extra.byd.error_string || "BYD-Fehler")}">⚠ BYD Fehler</span>`;
+          } else if (balInfo.active) {
+            const balBadgeText =
+              balInfo.remainingMin > 0
+                ? `⚖ Nachlauf · noch ${balInfo.remainingMin} Min.`
+                : balInfo.remainingMin === 0
+                  ? "⚖ Nachlauf · endet gleich"
+                  : "⚖ Balancing · Entladesperre";
+            const balTip =
+              "Balancing-Nachlauf: Entladesperre aktiv für Zellausgleich" +
+              (balInfo.endsAtLabel ? ` (Ende ca. ${balInfo.endsAtLabel} Uhr)` : "");
+            froniusTileBadge = `<span class="fronius-tile-badge is-balancing" title="${escapeHtml(balTip)}">${escapeHtml(balBadgeText)}</span>`;
           } else if (bydCal) {
             froniusTileBadge = `<span class="fronius-tile-badge is-calibrating" title="${escapeHtml(extra.byd.calibration.status || "BYD-Kalibrierung aktiv")}">⚡ Kalibrierung</span>`;
           } else if (socLim && typeof socLim.soc_min === "number" && typeof socLim.soc_max === "number") {
@@ -4974,7 +5049,7 @@
             items: [
               "<strong>MPPT String 1 &amp; 2:</strong> Zeigt Leistung, Spannung (V) und Strom (A) beider PV-Strings sowie Batteriezell-Temperatur und DC-Spannung.",
               "<strong>BYD Turm 1 &amp; 2 (Modul-Deltas M1–M4):</strong> Zellspannungs-Differenz pro Modul farbcodiert — <strong>Grün ≤ 5 mV</strong> (top), <strong>Orange 6–11 mV</strong>, <strong>Rot ≥ 12 mV</strong>.",
-              "<strong>3-Stufen-Kalibrierung:</strong> Lädt bei Bedarf gezielt auf 100 % und balanciert die Module automatisch aus (Start mit Bestätigung oder Sofort-Stopp).",
+              "<strong>3-Stufen-Kalibrierung &amp; Nachlauf:</strong> Lädt gezielt auf 100 % und hält danach im <strong>30-Min.-Balancing-Nachlauf</strong> kurz die Entladesperre für den Zellausgleich aktiv, bevor der Speicher automatisch wieder entlädt.",
             ],
           },
           {
@@ -5855,11 +5930,27 @@
           : "● Ausgeglichen";
       const gridCls = gridImport ? "is-import" : gridExport ? "is-export" : "";
 
+      const bydFlowObj = extra.byd && typeof extra.byd === "object" ? extra.byd : null;
+      const balInfoFlow = getBydBalancingInfo(bydFlowObj && bydFlowObj.calibration);
+      const manualBlockFlow = Boolean(
+        !balInfoFlow.active &&
+          !(bydFlowObj && bydFlowObj.calibration && bydFlowObj.calibration.active) &&
+          bydFlowObj &&
+          bydFlowObj.controls &&
+          bydFlowObj.controls.discharge_block_active
+      );
+
       const battDir = battCharge
         ? `▲ Lädt +${formatPower(Math.abs(battW))}`
         : battDischarge
           ? `▼ Entlädt −${formatPower(Math.abs(battW))}`
-          : extra.storage_charge_state || "● Bereit";
+          : balInfoFlow.active
+            ? balInfoFlow.remainingMin > 0
+              ? `🔒 Balancing (noch ${balInfoFlow.remainingMin} Min.)`
+              : "🔒 Balancing (endet gleich)"
+            : manualBlockFlow
+              ? "🔒 Entladesperre aktiv"
+              : extra.storage_charge_state || "● Bereit";
       const battCls = battCharge ? "is-charge" : battDischarge ? "is-discharge" : "";
 
       sections.push(`
@@ -6061,6 +6152,7 @@
         if (cal) {
           const calActive = Boolean(cal.active);
           const calAuto = Boolean(cal.auto_monthly);
+          const balInfo = getBydBalancingInfo(cal);
           const calStatusText = cal.status || (calActive ? "Aktiv" : "Bereit");
           const isNotAus = calStatusText.toLowerCase().includes("not-aus") || calStatusText.toLowerCase().includes("fehler");
           const statusCls = isNotAus ? "is-error" : calActive ? "is-active" : "is-idle";
@@ -6084,6 +6176,32 @@
             }
           }
           const intervalDays = typeof cal.interval_days === "number" ? cal.interval_days : null;
+          const nachlaufBannerHtml = balInfo.active
+            ? `
+              <div class="fronius-nachlauf-banner">
+                <div class="fronius-nachlauf-head">
+                  <span>⚖ Balancing-Nachlauf · Entladesperre aktiv</span>
+                  <span class="fronius-nachlauf-pill">${
+                    balInfo.remainingMin > 0
+                      ? `noch ca. ${balInfo.remainingMin} Min.`
+                      : balInfo.remainingMin === 0
+                        ? "endet gleich"
+                        : `ca. ${balInfo.durationMin} Min.`
+                  }</span>
+                </div>
+                <div class="fronius-nachlauf-text">
+                  Der Speicher ist voll und hält die Entladesperre für den Zellausgleich aktiv${
+                    balInfo.endsAtLabel ? ` (Ende ca. ${escapeHtml(balInfo.endsAtLabel)} Uhr)` : ""
+                  }. Danach entlädt der BYD automatisch wieder.
+                </div>
+                ${
+                  balInfo.elapsedPct !== null
+                    ? `<div class="fronius-nachlauf-bar" aria-hidden="true"><div class="fronius-nachlauf-fill" style="width:${balInfo.elapsedPct}%"></div></div>`
+                    : ""
+                }
+              </div>
+            `
+            : "";
 
           sections.push(`
             <div class="detail-section fronius-cal-box ${calActive ? "is-cal-active" : ""}">
@@ -6095,6 +6213,7 @@
                 <span>Letzte Vollladung: <strong>${escapeHtml(lastChargeText)}</strong></span>
                 ${intervalDays !== null ? `<span class="fronius-cal-interval">Intervall: ${intervalDays} Tage</span>` : ""}
               </div>
+              ${nachlaufBannerHtml}
               <div class="detail-pill-row">
                 ${
                   calActive
@@ -6119,13 +6238,18 @@
         const ctrls = byd.controls && typeof byd.controls === "object" ? byd.controls : null;
         if (ctrls) {
           const calActive = Boolean(byd.calibration && byd.calibration.active);
+          const balInfoCtrl = getBydBalancingInfo(byd.calibration);
           const disBlockOn = Boolean(ctrls.discharge_block_active);
           const minRes = typeof ctrls.min_reserve_pct === "number" ? ctrls.min_reserve_pct : null;
-          const disSubText = calActive
-            ? "🔒 Gesperrt während aktiver Kalibrierung"
-            : disBlockOn
-              ? "Akku wird gehalten (Entladegrenze 0 %)"
-              : "Normale Akku-Entladung aktiv";
+          const disSubText = balInfoCtrl.active
+            ? balInfoCtrl.remainingMin > 0
+              ? `🔒 Balancing-Nachlauf – noch ca. ${balInfoCtrl.remainingMin} Min. (hebt sich automatisch auf)`
+              : "🔒 Balancing-Nachlauf endet gleich (hebt sich automatisch auf)"
+            : calActive
+              ? "🔒 Gesperrt während aktiver Kalibrierung"
+              : disBlockOn
+                ? "Akku wird gehalten (Entladegrenze 0 %)"
+                : "Normale Akku-Entladung aktiv";
 
           sections.push(`
             <div class="detail-section">
@@ -10752,4 +10876,25 @@
   initFamilyMode();
   loadDevices();
   connectWebSocket();
+
+  window.setInterval(() => {
+    const activeBal = state.devices.some(
+      (d) =>
+        d.type === "fronius" &&
+        getBydBalancingInfo(d.extra && d.extra.byd && d.extra.byd.calibration).active
+    );
+    if (!activeBal) return;
+    renderDevices();
+    if (activeDetailDeviceId) {
+      const openDev = state.devices.find((d) => d.id === activeDetailDeviceId);
+      const isFocusedInput =
+        document.activeElement &&
+        (document.activeElement.tagName === "INPUT" ||
+          document.activeElement.tagName === "SELECT" ||
+          document.activeElement.tagName === "TEXTAREA");
+      if (openDev && openDev.type === "fronius" && !isFocusedInput) {
+        renderDetailModal(openDev);
+      }
+    }
+  }, 20000);
 })();
