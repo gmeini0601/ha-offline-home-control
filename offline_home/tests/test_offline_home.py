@@ -6224,6 +6224,67 @@ def test_safety_category_in_ui_and_store_preservation(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
+def test_contextual_help_system_markup_and_coverage() -> None:
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+    # 1) HTML markup: help buttons & panels present, accessible in all modes (not admin-only)
+    for required_id in (
+        'id="detail-help-btn"',
+        'id="detail-help-panel"',
+        'id="camera-help-btn"',
+        'id="camera-help-panel"',
+    ):
+        assert required_id in index_html
+
+    for line in index_html.splitlines():
+        if 'id="detail-help-btn"' in line or 'id="camera-help-btn"' in line:
+            assert "admin-only" not in line
+
+    # 2) JS module coverage & cleanup of legacy Fronius bottom guide
+    for token in (
+        "function renderHelpPanelHtml(",
+        "function getDeviceHelpContent(",
+        "function getCameraHelpContent(",
+        "function setDetailHelpOpen(",
+        "function setCameraHelpOpen(",
+        "Fronius GEN24 & BYD HVS Speicher",
+        "Viessmann Vitocal Wärmepumpe",
+        "Shelly BLU TRV Heizkörper-Thermostat",
+        "FRITZ!Box 6591 Router & Heimnetz",
+        "Fronius Wattpilot Wallbox",
+        "Bluetti Powerstation",
+        "RGBW2 Farb- & Weißkanal-Steuerung",
+        "RGB- & Weißlicht-Steuerung",
+        "Shelly BLU Gateway (Lokale Brücke)",
+        "Rauchmelder-Übersicht (6× Shelly Plus Smoke)",
+        "Shelly Button1 (Funk-Taster)",
+        "Keller PC (Wake-on-LAN)",
+        "Kamera-Hilfe:",
+    ):
+        assert token in app_js
+
+    assert "fronius-help-details" not in app_js
+    assert "froniusHelpOpen" not in app_js
+
+    # 3) CSS coverage: dark/light styles + fullscreen suppression + legacy cleanup
+    for css_token in (
+        ".modal-help-btn",
+        ".detail-help-panel",
+        ".help-block",
+        ".help-warn-box",
+        "#camera-modal-backdrop.is-fullscreen .modal-help-btn",
+        'html[data-theme="light"] .detail-help-panel',
+        'html[data-theme="light"] .help-warn-box',
+    ):
+        assert css_token in styles_css
+
+    assert ".fronius-help-block" not in styles_css
+
+
+
 
 
 

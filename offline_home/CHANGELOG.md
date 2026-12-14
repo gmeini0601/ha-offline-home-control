@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.19.0
+
+- **📖 Einheitliche „?“-Hilfe-Funktion in allen 10 komplexen Detail-Kacheln & Kameras (`index.html`, `styles.css`, `app.js`):**
+  - **Direkt oben im Header (neben `✕`):** Ein Tipp auf **`?`** klappt direkt oben im Fenster ein kompaktes Hilfe-Panel mit 2–4 praxisnahen Blöcken und farblich hervorgehobenen **`⚠`-Warnhinweisen** auf — ohne Scrollen und **flackerfrei bei laufenden Live-Updates**.
+  - **Umfangreiche Anlagen-Abdeckung:** *Fronius GEN24 & BYD HVS* (inkl. Modul-Deltas, Kalibrierung, Schnellaktionen, Flash-Schutz & PV-Reserve-Automatik), *Fronius Symo*, *Viessmann Vitocal*, *Shelly BLU TRV*, *FRITZ!Box 6591* (`gmeini-ha.duckdns.org` & Mesh), *Wattpilot*, *Bluetti Powerstation*, *RGB / RGBW2 Farblichter*, *Shelly BLU Gateway*, *Rauchmelder-Sammelkachel*, *Shelly Button1*, *Keller PC (WoL)* sowie die *Kamera-Live-Ansicht* (inkl. automatischem Ausblenden im Vollbildmodus).
+  - **Aufgeräumt & für alle nutzbar:** Einfache Schalter & Drucker bleiben bewusst ohne `?`-Symbol; die Hilfe steht in allen Modi (auch im Familien-Modus) zur Verfügung und ersetzt die bisherige Fronius-Kurzanleitung ganz unten.
+
 ## 1.18.2
 
 - **🔋 Fix für Shelly Button1 Akku- & Statusdaten aus der Shelly Cloud (`shelly_cloud.py`, `ha_rich.py`):**

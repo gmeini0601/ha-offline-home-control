@@ -771,12 +771,27 @@
           <h2 id="camera-modal-title">Kamera</h2>
           <p class="modal-subtitle" id="camera-modal-subtitle">Live-Ansicht</p>
         </div>
-        <button type="button" class="icon-close-btn" id="camera-close-btn" aria-label="Schließen">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-            <path d="M18 6 6 18M6 6l12 12"/>
-          </svg>
-        </button>
+        <div class="modal-header-actions">
+          <button
+            type="button"
+            class="icon-close-btn modal-help-btn"
+            id="camera-help-btn"
+            aria-expanded="false"
+            aria-controls="camera-help-panel"
+            aria-label="Hilfe zur Kamera-Ansicht"
+            title="Hilfe &amp; Anleitung"
+          >
+            ?
+          </button>
+          <button type="button" class="icon-close-btn" id="camera-close-btn" aria-label="Schließen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
       </div>
+
+      <section class="detail-help-panel camera-help-panel hidden" id="camera-help-panel" aria-label="Hilfe zur Kamera-Ansicht"></section>
 
       <div class="camera-stage" id="camera-stage">
         <video id="camera-video" autoplay playsinline muted></video>
@@ -897,12 +912,26 @@
           <h2 id="detail-modal-title">Gerätesteuerung</h2>
           <p class="modal-subtitle" id="detail-modal-subtitle"></p>
         </div>
-        <button type="button" class="icon-close-btn" id="detail-close-btn" aria-label="Schließen">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-            <path d="M18 6 6 18M6 6l12 12"/>
-          </svg>
-        </button>
+        <div class="modal-header-actions">
+          <button
+            type="button"
+            class="icon-close-btn modal-help-btn hidden"
+            id="detail-help-btn"
+            aria-expanded="false"
+            aria-controls="detail-help-panel"
+            aria-label="Hilfe zu dieser Kachel"
+            title="Hilfe &amp; Anleitung"
+          >
+            ?
+          </button>
+          <button type="button" class="icon-close-btn" id="detail-close-btn" aria-label="Schließen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
       </div>
+      <section class="detail-help-panel hidden" id="detail-help-panel" aria-label="Hilfe zur Kachel"></section>
       <div class="detail-modal-body" id="detail-modal-body"></div>
     </div>
   </div>

@@ -188,7 +188,9 @@
   const elCameraDoorbellTitle = document.getElementById("camera-doorbell-title");
   const elCameraTitle = document.getElementById("camera-modal-title");
   const elCameraSubtitle = document.getElementById("camera-modal-subtitle");
+  const elCameraHelpBtn = document.getElementById("camera-help-btn");
   const elCameraCloseBtn = document.getElementById("camera-close-btn");
+  const elCameraHelpPanel = document.getElementById("camera-help-panel");
   const elCameraStage = document.getElementById("camera-stage");
   const elCameraVideo = document.getElementById("camera-video");
   const elCameraSnapshot = document.getElementById("camera-snapshot");
@@ -243,7 +245,9 @@
   const elDetailBackdrop = document.getElementById("detail-modal-backdrop");
   const elDetailTitle = document.getElementById("detail-modal-title");
   const elDetailSubtitle = document.getElementById("detail-modal-subtitle");
+  const elDetailHelpBtn = document.getElementById("detail-help-btn");
   const elDetailCloseBtn = document.getElementById("detail-close-btn");
+  const elDetailHelpPanel = document.getElementById("detail-help-panel");
   const elDetailBody = document.getElementById("detail-modal-body");
 
   let activeDetailDeviceId = null;
@@ -3801,6 +3805,17 @@
       elCameraOpenDoorBtn.classList.add("hidden");
     }
 
+    if (elCameraHelpPanel) {
+      elCameraHelpPanel.innerHTML = renderHelpPanelHtml(
+        getCameraHelpContent(device, {
+          isNestCam,
+          hasDoorOpener: Boolean(state.activeCameraDoorOpenerId),
+        }),
+        "camera"
+      );
+    }
+    setCameraHelpOpen(false);
+
     elCameraBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
     // Doorbell pop-up MUST stay silent/muted (DND-safe); manual tile tap starts with audio enabled!
@@ -3814,6 +3829,9 @@
   function setCameraFullscreen(active, { skipNative = false } = {}) {
     if (!elCameraBackdrop) return;
     const on = Boolean(active);
+    if (on) {
+      setCameraHelpOpen(false);
+    }
     elCameraBackdrop.classList.toggle("is-fullscreen", on);
     elCameraBackdrop.classList.remove("fs-ui-hidden");
     if (!on && elCameraStage) {
@@ -3874,6 +3892,7 @@
   }
 
   function closeCameraModal() {
+    setCameraHelpOpen(false);
     setCameraFullscreen(false);
     stopCameraStream();
     state.activeCameraId = null;
@@ -4876,13 +4895,458 @@
   let froniusSocDraft = null;
   let vitocalHistoryOpen = false;
   let vitocalHistoryTab = "winter";
-  let froniusHelpOpen = false;
   let lightActiveTab = "color";
   let lightEffectsOpen = false;
   let lightWheelDragging = false;
   let lightWheelThrottleTimer = null;
   let lightWheelLastSentAt = 0;
   let lightWheelPendingPayload = null;
+
+  function renderHelpPanelHtml(help, scope) {
+    if (!help) return "";
+    const blocksHtml = Array.isArray(help.blocks)
+      ? `<div class="help-blocks-list">
+          ${help.blocks
+            .map(
+              (blk) => `
+                <div class="help-block">
+                  <strong>${blk.heading}</strong>
+                  <ul>
+                    ${(blk.items || []).map((item) => `<li>${item}</li>`).join("")}
+                  </ul>
+                </div>
+              `
+            )
+            .join("")}
+        </div>`
+      : "";
+    const warnHtml = help.warning
+      ? `<div class="help-warn-box">${help.warning}</div>`
+      : "";
+    return `
+      <div class="help-panel-head">
+        <span class="help-panel-title">📖 ${escapeHtml(help.title || "Hilfe & Anleitung")}</span>
+        <button type="button" class="help-panel-close-btn" data-help-close="${escapeHtml(scope)}">Ausblenden</button>
+      </div>
+      ${help.intro ? `<p class="help-panel-intro">${help.intro}</p>` : ""}
+      ${blocksHtml}
+      ${warnHtml}
+    `;
+  }
+
+  function getDeviceHelpContent(device) {
+    if (!device) return null;
+    const extra = device.extra || {};
+
+    // 1) Fronius GEN24 & BYD HVS (or Symo without battery)
+    if (device.type === "fronius") {
+      const hasBattery = Boolean(
+        extra.byd ||
+          extra.soc_limits ||
+          extra.soc_auto ||
+          extra.battery_soc !== undefined
+      );
+      if (!hasBattery) {
+        return {
+          title: "Fronius Wechselrichter (Live-Diagnose)",
+          intro:
+            "Zeigt die aktuelle PV-Erzeugung, Einspeisung bzw. Netzbezug sowie die einzelnen DC-Strings direkt lokal vom Wechselrichter.",
+          blocks: [
+            {
+              heading: "☀️ Energiefluss & MPPT-Strings",
+              items: [
+                "<strong>4-Knoten-Fluss:</strong> PV-Erzeugung, aktueller Hausverbrauch und Netz (positiv = Bezug, negativ = Einspeisung).",
+                "<strong>MPPT String 1 &amp; 2:</strong> Zeigt Spannung (V), Stromstärke (A) und Leistung (W) getrennt je Dachfläche — hilfreich bei Teilverschattung.",
+                "<strong>Statuscode:</strong> Zeigt Betrieb, Nacht/Standby oder eventuelle Wechselrichter-Fehlercodes.",
+              ],
+            },
+          ],
+          warning: null,
+        };
+      }
+      return {
+        title: "Fronius GEN24 & BYD HVS Speicher",
+        intro:
+          "Kombinierte Live-Steuerung deines Hybrid-Wechselrichters und beider BYD-Batterietürme — funktioniert bei lokalem WLAN auch komplett offline.",
+        blocks: [
+          {
+            heading: "☀️ 1. Live-Fluss, MPPT-Strings & BYD-Türme",
+            items: [
+              "<strong>MPPT String 1 &amp; 2:</strong> Zeigt Leistung, Spannung (V) und Strom (A) beider PV-Strings sowie Batteriezell-Temperatur und DC-Spannung.",
+              "<strong>BYD Turm 1 &amp; 2 (Modul-Deltas M1–M4):</strong> Zellspannungs-Differenz pro Modul farbcodiert — <strong>Grün ≤ 5 mV</strong> (top), <strong>Orange 6–11 mV</strong>, <strong>Rot ≥ 12 mV</strong>.",
+              "<strong>3-Stufen-Kalibrierung:</strong> Lädt bei Bedarf gezielt auf 100 % und balanciert die Module automatisch aus (Start mit Bestätigung oder Sofort-Stopp).",
+            ],
+          },
+          {
+            heading: "⚡ 2. Speicher-Schnellaktionen",
+            items: [
+              "<strong>Entladesperre (Akku halten):</strong> Setzt die Akku-Entladung sofort auf 0 W und friert den Ladestand ein (z. B. vor angekündigtem Unwetter).",
+              "<strong>Notstrom-Mindestreserve (5 / 20 / 50 %):</strong> Schnelle Reserve-Grenze über Home Assistant ohne Flash-Schreibvorgang am GEN24.",
+              "<strong>Zusammenspiel:</strong> Im Betrieb gilt immer der <strong>höhere</strong> Wert aus Notstrom-Mindestreserve und GEN24 Min SoC.",
+            ],
+          },
+          {
+            heading: "🔋 3. GEN24 Ladebereich & PV-Reserve-Automatik",
+            items: [
+              "<strong>Manuell vs. Automatisch:</strong> <em>Manuell</em> hält feste Min/Max-SoC-Grenzen im GEN24; <em>Automatisch</em> übergibt wieder der Fronius-Standardsteuerung.",
+              "<strong>PV-Reserve-Automatik (06:00 &amp; 17:00 Uhr):</strong> Vergleicht PV-Prognose (morgens <em>Heute</em>, abends <em>Morgen</em>) mit deiner 3-Tage-Basislast (Vitocal + Haus, ohne Wattpilot).",
+              "<strong>Winter vs. Sonne:</strong> Bei wenig Sonne bleibt die <strong>Max. Winter-Notstromreserve</strong> erhalten; bei guter Prognose öffnet sich Min SoC schrittweise bis 5 % (inkl. optionalem Handy-Push).",
+            ],
+          },
+        ],
+        warning:
+          "<strong>⚠ Flash-Schutz &amp; Kalibrierung:</strong> Änderungen im Ladebereich werden erst nach Tipp auf <strong>„💾 Am GEN24 speichern“</strong> geschrieben, um den Speicher zu schonen. Während aktiver BYD-Kalibrierung sind Entladesperre und Automatik automatisch gesperrt.",
+      };
+    }
+
+    // 2) Viessmann Vitocal Wärmepumpe
+    if (device.type === "ha_climate" && hasCapability(device, "water_heater")) {
+      return {
+        title: "Viessmann Vitocal Wärmepumpe",
+        intro:
+          "Steuert Raumheizung, Warmwasserbereitung und Heizkurve direkt über die Viessmann-/HA-Anbindung und zeigt dein Langzeit-Archiv.",
+        blocks: [
+          {
+            heading: "🌡️ Heizung, Programme & Heizkurve",
+            items: [
+              "<strong>Raum-Soll &amp; Programme:</strong> Wechsel zwischen <em>Komfort</em>, <em>Normal</em> und <em>Reduziert</em>; Betriebsart <em>Heizen</em> oder <em>Standby</em>.",
+              "<strong>Steigung (0,2–3,5):</strong> Bestimmt, wie stark die Vorlauftemperatur bei fallender Außentemperatur ansteigt.",
+              "<strong>Niveau (−13 bis +40 K):</strong> Hebt oder senkt die gesamte Heizkurve gleichmäßig über alle Außentemperaturen an.",
+            ],
+          },
+          {
+            heading: "🚿 Warmwasser & Auswertung",
+            items: [
+              "<strong>Warmwasser-Modi:</strong> <em>Effizient</em> (Eco), <em>Komfort</em> oder <em>Aus</em> — plus <strong>Einmalige Aufladung (Boost)</strong> für sofortiges Nachheizen.",
+              "<strong>Monats- &amp; Wintervergleich:</strong> Vergleicht Stromverbrauch, erzeugte Wärme und Arbeitszahl (COP/JAZ) dynamisch zwischen aktuellem und letztem Winter.",
+            ],
+          },
+        ],
+        warning:
+          "<strong>⚠ Geduld bei der Heizkurve:</strong> Fußboden-/Gebäudeheizungen reagieren sehr träge. Steigung oder Niveau immer nur in kleinen Schritten (0,1 bzw. 1 K) ändern und <strong>24–48 Stunden</strong> beobachten.",
+      };
+    }
+
+    // 3) Shelly BLU TRV Heizkörper-Thermostat
+    if (device.type === "ha_climate") {
+      return {
+        title: "Shelly BLU TRV Heizkörper-Thermostat",
+        intro:
+          "Regelt deinen Heizkörper direkt lokal per RPC-Befehl über das Shelly BLU Gateway — auch ohne Internetverbindung.",
+        blocks: [
+          {
+            heading: "🔥 Temperatur, Boost & Fenster-Automatik",
+            items: [
+              "<strong>Soll-Temperatur (+ / −):</strong> Sendet den Zielwert mit kurzer Sammelverzögerung direkt ans Ventil (mit Live-Bestätigung).",
+              "<strong>Boost (100 % Ventil):</strong> Öffnet das Ventil zeitlich begrenzt voll, um den Raum schnell aufzuheizen.",
+              "<strong>Fenster-auf-Automatik:</strong> Fährt den Thermostat automatisch herunter, solange ein verknüpfter Tür-/Fenstersensor geöffnet meldet.",
+            ],
+          },
+          {
+            heading: "⚙️ Geräteeinstellungen (Lokal RPC)",
+            items: [
+              "<strong>Leisemodus &amp; Energiesparmodus:</strong> Reduziert Motorgeräusche bzw. verlängert die Batterielaufzeit.",
+              "<strong>Verkalkungsschutz &amp; Kindersicherung:</strong> Bewegt das Ventil regelmäßig gegen Festsetzen; Kindersicherung sperrt die Tasten am Gerät; <strong>Display 180°</strong> dreht die Anzeige.",
+            ],
+          },
+        ],
+        warning:
+          "<strong>⚠ Ventil-Kalibrierung (~10 Sek.):</strong> Der Motor fährt das Ventil einmal komplett auf und zu. Nur nach Neumontage, Batteriewechsel oder wenn der Heizkörper nicht richtig schließt starten.",
+      };
+    }
+
+    // 4) FRITZ!Box 6591 Router
+    if (hasCapability(device, "router_guest_wifi") || hasCapability(device, "router_diag")) {
+      return {
+        title: "FRITZ!Box 6591 Router & Heimnetz",
+        intro:
+          "Diagnose, WLAN-Schalter, Besucher-QR-Code, dein komplettes Mesh-Heimnetz und Sicherheitsfunktionen in einer Ansicht.",
+        blocks: [
+          {
+            heading: "📶 WLAN, Gastzugang & Mesh",
+            items: [
+              "<strong>2,4 GHz &amp; 5 GHz:</strong> Beide WLAN-Bänder getrennt ein-/ausschaltbar (z. B. 5 GHz sparen oder zum Koppeln von Smart-Home-Geräten kurz nur 2,4 GHz nutzen).",
+              "<strong>Gast-WLAN &amp; QR-Code:</strong> Eigenes Besuchernetz mit direktem QR-Code zum Abscannen.",
+              "<strong>Mesh-Heimnetz (ausklappbar):</strong> Zeigt alle verbundenen Teilnehmer und Repeater direkt mit deinen vergebenen Gerätenamen aus Offline Home.",
+            ],
+          },
+          {
+            heading: "🛡️ Anrufsperre & HTTPS-Portfreigabe",
+            items: [
+              "<strong>Anonyme Anrufer:</strong> Weist eingehende Anrufe mit unterdrückter Rufnummer direkt ab.",
+              "<strong>HTTPS-Portfreigabe (Port 443):</strong> Steuert die externe Erreichbarkeit von Home Assistant über <code>gmeini-ha.duckdns.org</code>.",
+            ],
+          },
+        ],
+        warning:
+          "<strong>⚠ Wichtige Sicherheitshinweise:</strong> Wird die <strong>HTTPS-Portfreigabe</strong> gesperrt, ist Home Assistant von unterwegs nicht mehr über DuckDNS erreichbar (Zugriff nur noch im Heimnetz oder per WireGuard-VPN). Ein <strong>FRITZ!Box-Neustart</strong> trennt Internet, WLAN und Telefon für ca. 2–3 Minuten.",
+      };
+    }
+
+    // 5) Fronius Wattpilot Wallbox
+    if (device.type === "ha_wallbox") {
+      return {
+        title: "Fronius Wattpilot Wallbox",
+        intro:
+          "Steuert Lademodus, Phasenwahl und Ladestrom für dein E-Auto inkl. PV-Überschussladen.",
+        blocks: [
+          {
+            heading: "⚡ Lademodi & Stromstärke",
+            items: [
+              "<strong>Standard:</strong> Lädt direkt mit der eingestellten Stromstärke bis zum Ziel.",
+              "<strong>Eco (PV-Überschuss):</strong> Nutzt bevorzugt kostenlosen Solarstrom vom Dach bzw. günstige Phasen.",
+              "<strong>Next Trip:</strong> Plant die gewünschte Energiemenge (kWh) pünktlich zur eingestellten Abfahrtszeit.",
+            ],
+          },
+          {
+            heading: "🔌 Phasen, PV-Überschuss & Boost",
+            items: [
+              "<strong>Phasen (Auto / 1P / 3P):</strong> 1-phasig startet bereits ab ca. 1,4 kW PV-Überschuss; 3-phasig lädt mit bis zu 11 kW; <em>Auto</em> schaltet automatisch um.",
+              "<strong>Ladestrom (6–16 A) &amp; Sofortladen:</strong> Passt die maximale Ladeleistung an oder startet den Ladevorgang sofort.",
+            ],
+          },
+        ],
+        warning:
+          "<strong>ℹ Zusammenspiel mit der PV-Reserve:</strong> Hohe Wallbox-Ladevorgänge werden von der PV-Reserve-Automatik automatisch aus der Haus-Basislast herausgerechnet, damit die BYD-Notstromreserve nicht verfälscht wird.",
+      };
+    }
+
+    // 6) Bluetti Powerstation
+    if (device.type === "ha_powerstation") {
+      return {
+        title: "Bluetti Powerstation",
+        intro:
+          "Überwacht Akkustand, Ein-/Ausgangsleistung und steuert AC- und DC-Ausgänge unabhängig voneinander.",
+        blocks: [
+          {
+            heading: "🔌 Ausgänge & Schaltschutz",
+            items: [
+              "<strong>AC-Ausgang (230 V):</strong> Schaltet den eingebauten Wechselrichter für normale Steckdosen-Verbraucher.",
+              "<strong>DC-Ausgang (12 V / USB):</strong> Versorgt Kleinverbraucher und USB-Geräte verlustarm ohne Wechselrichter.",
+              "<strong>Getrennter Schaltschutz:</strong> Im Bearbeiten-Dialog kannst du AC und DC unabhängig schützen (z. B. DC nur messen, AC schaltbar).",
+            ],
+          },
+          {
+            heading: "⚙️ Arbeitsmodi",
+            items: [
+              "<strong>Standard / Silent / Turbo:</strong> Regelt die Ladegeschwindigkeit und Lüfterlautstärke je nach Situation (<em>Silent</em> = besonders leise nachts).",
+            ],
+          },
+        ],
+        warning:
+          "<strong>⚠ Tipp zum Eigenverbrauch:</strong> Schalte den <strong>AC-Ausgang</strong> bei Nichtgebrauch ab — der 230-V-Wechselrichter verbraucht auch im Leerlauf kontinuierlich Strom.",
+      };
+    }
+
+    // 7) RGB & RGBW2 Farblichter (Shelly Color Bulb, Govee LAN, Shelly RGBW2)
+    if (
+      isSwitchable(device) &&
+      (hasCapability(device, "rgb") ||
+        hasCapability(device, "white_channel") ||
+        device.type === "govee_lan")
+    ) {
+      const isRgbw = hasCapability(device, "white_channel");
+      if (isRgbw) {
+        return {
+          title: "RGBW2 Farb- & Weißkanal-Steuerung",
+          intro:
+            "Steuert deinen RGBW2-Controller (z. B. Barbeleuchtung) mit getrenntem Farb- und Weiß-LED-Kanal lokal im WLAN.",
+          blocks: [
+            {
+              heading: "🎨 Farbrad, Weißkanal & Schnell-Buttons",
+              items: [
+                "<strong>Power-Kreis &amp; Farbrad:</strong> Oben links direkt schalten; im Farbrad jeden Farbton stufenlos ziehen.",
+                "<strong>Farb-Helligkeit (0–100 %):</strong> Regelt die RGB-Farben — funktioniert bis komplett <strong>0 %</strong> herunter.",
+                "<strong>Weiß-Kanal &amp; 1-Klick-Buttons:</strong> Separater Regler für warmes Weiß plus <strong>„☀️ Nur Weiß“</strong> (RGB 0 %, Weiß 100 %) und <strong>„🎨 Nur Farbe“</strong> (Weiß 0 %).",
+              ],
+            },
+            {
+              heading: "✨ Effekte & Timer",
+              items: [
+                "<strong>Effekte &amp; Ausschalt-Timer:</strong> Farbwechsel-Effekte im eingeklappten Bereich wählen oder automatisches Ausschalten per Timer setzen.",
+              ],
+            },
+          ],
+          warning: null,
+        };
+      }
+      return {
+        title: "RGB- & Weißlicht-Steuerung",
+        intro:
+          "Steuert Farblicht und Weißtemperatur (z. B. im Partykeller oder im Raum Marcus) direkt lokal über Farbrad & Weißrad.",
+        blocks: [
+          {
+            heading: "🎨 Tabs FARBE | WEISS & Ringe",
+            items: [
+              "<strong>Modus-Tabs:</strong> Wechsel zwischen buntem <strong>FARBE</strong>-Rad und <strong>WEISS</strong>-Temperaturrad (Warm ↔ Neutral ↔ Kalt). Wenn die Lampe an ist, schaltet sie sofort um.",
+              "<strong>Power-Ring &amp; Helligkeit:</strong> Runder Power-Button mit Leuchtring; getrennte Helligkeitsregelung je Modus.",
+              "<strong>Schnellfarben:</strong> Die 4 klassischen Shelly-Tasten (<em>Rot · Grün · Blau · Gelb</em>) bzw. <em>Warm · Weiß · Kalt</em> auf einen Tipp.",
+            ],
+          },
+          {
+            heading: "🔗 Raum-Sync, Effekte & Timer",
+            items: [
+              "<strong>1-Klick-Raum-Sync:</strong> Überträgt bei mehreren RGB-Lampen im selben Raum Modus, Farbe und Helligkeit sofort auf alle Lampen im Raum.",
+              "<strong>Effekte &amp; Timer:</strong> Ausklappbare Lichteffekte sowie automatischer Ausschalt-Timer direkt darunter.",
+            ],
+          },
+        ],
+        warning: null,
+      };
+    }
+
+    // 8) Shelly BLU Gateway Gen3
+    if (hasCapability(device, "blu_gateway")) {
+      return {
+        title: "Shelly BLU Gateway (Lokale Brücke)",
+        intro:
+          "Verbindet deine Bluetooth-Heizkörperthermostate und BTHome-Sensoren per WLAN mit Home Assistant und Offline Home.",
+        blocks: [
+          {
+            heading: "📡 Gekoppelte TRVs & BTHome-Sensoren",
+            items: [
+              "<strong>100 % Offlinefähig:</strong> Befehle an deine <strong>Shelly BLU TRVs</strong> laufen direkt lokal über das Gateway per RPC-Schnittstelle.",
+              "<strong>Sensor-Übersicht:</strong> Zeigt Temperatur, Luftfeuchte, Tür-/Fensterkontakt, Helligkeit (Lux) und Bewegung inkl. direkter Batterie-Warnungen (< 20 %).",
+            ],
+          },
+        ],
+        warning:
+          "<strong>⚠ Bei Gateway-Neustart:</strong> Die Bluetooth-Verbindung zu gekoppelten TRVs und Sensoren ist während des Neustarts für ca. 10–15 Sekunden unterbrochen.",
+      };
+    }
+
+    // 9a) Shelly Plus Smoke Sammel-Kachel
+    if (device.type === "ha_smoke") {
+      return {
+        title: "Rauchmelder-Übersicht (6× Shelly Plus Smoke)",
+        intro:
+          "Bündelt alle Rauchmelder im Haus in einer gemeinsamen Sicherheits-Kachel — Status, Raum, Empfang und Batterie auf einen Blick.",
+        blocks: [
+          {
+            heading: "🛡️ Ampelstatus & Datenquellen",
+            items: [
+              "<strong>Status-Ampel:</strong> Zeigt sofort <em>✓ OK</em>, <em>⚠ Offline</em>, <em>🪫 Batterie</em> oder einen pulsierenden <em>🔥 RAUCHALARM</em>.",
+              "<strong>Hybrid-Abgleich:</strong> Kombiniert Home Assistant, <strong>Shelly Cloud</strong> (Batterie %, RSSI, letzter Check-in) und FRITZ!Box.",
+              "<strong>„🔄 Aktualisieren“:</strong> Lädt die neuesten Cloud-Meldungen manuell nach.",
+            ],
+          },
+        ],
+        warning:
+          "<strong>⚠ Schlafmodus beachten:</strong> Shelly Plus Smoke schalten ihr WLAN im Normalbetrieb stromsparend ab und melden sich ca. 1× täglich (oder sofort bei Alarm/Tastendruck). Zeigt ein Melder dauerhaft <em>Offline</em>, prüfe bitte die Batterie oder drücke kurz die Testtaste am Gerät.",
+      };
+    }
+
+    // 9b) Shelly Button1 (Weiß / Schwarz)
+    if (device.type === "shelly_button") {
+      return {
+        title: "Shelly Button1 (Funk-Taster)",
+        intro:
+          "Überwacht Akkustand, USB-Ladezustand und den zuletzt gemeldeten Tastendruck deines mobilen Shelly Buttons.",
+        blocks: [
+          {
+            heading: "🔋 Akku, Tastendruck & Aktualisierung",
+            items: [
+              "<strong>Akku &amp; USB-Laden:</strong> Zeigt den Ladestand aus Home Assistant (Live) bzw. Shelly Cloud; unter 20 % erscheint automatisch eine rote Ladewarnung.",
+              "<strong>Tastendruck-Signale:</strong> Unterscheidet <em>1× Kurz</em>, <em>2× Kurz</em>, <em>3× Kurz</em> und <em>Lang</em> inkl. Zähler.",
+            ],
+          },
+        ],
+        warning:
+          "<strong>⚠ Warum der Button „schläft“:</strong> Im Akkubetrieb trennt der Shelly Button1 das WLAN direkt nach jedem Tastendruck wieder. Die <strong>lokale Weboberfläche</strong> lässt sich daher nur öffnen, wenn du den Button kurz drückst oder er am Micro-USB-Kabel hängt.",
+      };
+    }
+
+    // 10) Keller PC (Wake-on-LAN)
+    if (device.type === "ha_pc") {
+      return {
+        title: "Keller PC (Wake-on-LAN)",
+        intro:
+          "Weckt deinen Rechner direkt über ein lokales Netzwerkpaket (Magic Packet) auf und erkennt An, Standby und Aus automatisch.",
+        blocks: [
+          {
+            heading: "⚡ Aufwecken, Standby & Herunterfahren",
+            items: [
+              "<strong>Aufwecken (WoL):</strong> Sendet ein Wake-on-LAN-Paket lokal an die Netzwerkkarte — funktioniert auch ohne Internet.",
+              "<strong>Status-Erkennung:</strong> Unterscheidet automatisch zwischen <em>An</em>, <em>🌙 Standby</em> und <em>Aus</em>.",
+              "<strong>Standby / Herunterfahren:</strong> Fährt den PC gezielt über die verknüpften Home-Assistant-Kommandos in den Ruhezustand oder komplett herunter.",
+            ],
+          },
+        ],
+        warning:
+          "<strong>⚠ Versehentliches Ausschalten verhindern:</strong> Aktiviere im Bearbeiten-Dialog (Stift-Symbol) den <strong>Schaltschutz</strong> („Bestätigung fragen“ oder „Nur Messen“), damit der PC nicht aus Versehen per Fingertipp heruntergefahren wird.",
+      };
+    }
+
+    return null;
+  }
+
+  function getCameraHelpContent(device, { isNestCam = false, hasDoorOpener = false } = {}) {
+    const blocks = [
+      {
+        heading: "🎥 Live-Bild, Vollbild & Zoom",
+        items: [
+          "<strong>Vollbild (⛶):</strong> Vergrößert das Kamerabild auf den gesamten Bildschirm (Querformat optimal).",
+          "<strong>Einpassen / Ausfüllen (⤢ / ⊡):</strong> Im Vollbild oben rechts umschaltbar zwischen vollständigem Bild und bildschirmfüllendem Zuschnitt.",
+          "<strong>↻ Neu verbinden:</strong> Baut den WebRTC-Live-Stream bei Verbindungsabbruch oder Netzwechsel sofort neu auf.",
+        ],
+      },
+      {
+        heading: "⏺ Aufnehmen vs. Vorlauf-Archiv",
+        items: [
+          "<strong>⏺ Aufnehmen:</strong> Speichert ab sofort manuell einen Video-Clip als MP4 in der Galerie <em>🎬 Aufnahmen</em>.",
+          "<strong>Automatisches Vorlauf-Archiv:</strong> Bei Bewegung oder Türklingeln sichert Home Assistant automatisch einen Clip inklusive Vorlauf in der Aufnahmen-Galerie.",
+        ],
+      },
+      {
+        heading: "🔊 Ton & Klingel-Pop-up",
+        items: [
+          "<strong>Ton ein/aus:</strong> Beim Öffnen von Hand startet der Live-Ton; bei automatischem Klingel-Pop-up bleibt der Ton stumm (respektiert „Nicht stören“).",
+          ...(isNestCam
+            ? [
+                "<strong>🎙️ Sprechen:</strong> Live-Ton hören direkt hier — echtes Gegensprechen erlaubt Google Nest aus API-Gründen nur über den direkten Sprung in die Google Home App.",
+              ]
+            : []),
+          ...(hasDoorOpener
+            ? [
+                "<strong>🔓 Haustüre öffnen:</strong> Betätigt direkt den verknüpften Türöffner aus dieser Kamera-Ansicht.",
+              ]
+            : []),
+        ],
+      },
+    ];
+    return {
+      title: `Kamera-Hilfe: ${(device && device.name) || "Live-Ansicht"}`,
+      intro:
+        "Alle Funktionen für Live-Stream, Aufnahmen, Vollbild und Türklingel auf einen Blick.",
+      blocks,
+      warning: null,
+    };
+  }
+
+  function setDetailHelpOpen(open) {
+    if (!elDetailHelpPanel || !elDetailHelpBtn) return;
+    const canShow = !elDetailHelpBtn.classList.contains("hidden");
+    const isOpen = Boolean(open) && canShow;
+    elDetailHelpPanel.classList.toggle("hidden", !isOpen);
+    elDetailHelpBtn.classList.toggle("active", isOpen);
+    elDetailHelpBtn.setAttribute("aria-expanded", String(isOpen));
+    if (isOpen && elDetailBackdrop) {
+      const sheet = elDetailBackdrop.querySelector(".detail-sheet");
+      if (sheet) sheet.scrollTop = 0;
+    }
+  }
+
+  function setCameraHelpOpen(open) {
+    if (!elCameraHelpPanel || !elCameraHelpBtn) return;
+    const isOpen = Boolean(open);
+    elCameraHelpPanel.classList.toggle("hidden", !isOpen);
+    elCameraHelpBtn.classList.toggle("active", isOpen);
+    elCameraHelpBtn.setAttribute("aria-expanded", String(isOpen));
+    if (isOpen && elCameraBackdrop) {
+      const sheet = elCameraBackdrop.querySelector(".camera-sheet");
+      if (sheet) sheet.scrollTop = 0;
+    }
+  }
 
   function openDetailModal(device) {
     if (!elDetailBackdrop || !device) return;
@@ -4893,7 +5357,6 @@
     froniusSocDraft = null;
     vitocalHistoryOpen = false;
     vitocalHistoryTab = "winter";
-    froniusHelpOpen = false;
     const ex = device.extra || {};
     const isRgbwDev = hasCapability(device, "white_channel");
     const isDualModeDev =
@@ -4909,6 +5372,14 @@
       lightWheelThrottleTimer = null;
     }
     lightWheelPendingPayload = null;
+
+    const help = getDeviceHelpContent(device);
+    if (elDetailHelpBtn && elDetailHelpPanel) {
+      elDetailHelpBtn.classList.toggle("hidden", !help);
+      elDetailHelpPanel.innerHTML = help ? renderHelpPanelHtml(help, "detail") : "";
+      setDetailHelpOpen(false);
+    }
+
     renderDetailModal(device, { resetScroll: true });
     elDetailBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
@@ -4920,7 +5391,7 @@
     routerMeshOpen = false;
     froniusSocDraft = null;
     vitocalHistoryOpen = false;
-    froniusHelpOpen = false;
+    setDetailHelpOpen(false);
     lightWheelDragging = false;
     if (lightWheelThrottleTimer) {
       clearTimeout(lightWheelThrottleTimer);
@@ -5987,44 +6458,6 @@
                 ▶ Jetzt prüfen &amp; anwenden (${tgtMin} %)
               </button>
             </div>
-          </div>
-        `);
-      }
-
-      if (extra.byd || extra.soc_limits || extra.soc_auto || extra.battery_soc !== undefined) {
-        sections.push(`
-          <div class="detail-section">
-            <details class="detail-collapsible fronius-help-details" ${froniusHelpOpen ? "open" : ""}>
-              <summary class="detail-collapsible-summary">
-                📖 Kurzanleitung: Schnellaktionen, Ladebereich &amp; Automatik
-              </summary>
-              <div class="detail-collapsible-body fronius-help-body">
-                <div class="fronius-help-block">
-                  <strong>⚡ 1. Speicher-Schnellaktionen</strong>
-                  <ul>
-                    <li><strong>Entladesperre (Akku halten):</strong> Setzt die Akku-Entladung sofort auf 0 W und friert den aktuellen Ladestand ein (z. B. vor Unwetter). Während aktiver BYD-Kalibrierung automatisch gesperrt.</li>
-                    <li><strong>Notstrom-Mindestreserve (5 / 20 / 50 %):</strong> Schnelle Reserve-Grenze direkt über Home Assistant, ohne Flash-Schreibvorgang am GEN24.</li>
-                    <li><strong>Zusammenspiel:</strong> Im Betrieb gilt immer der <strong>höhere</strong> Wert aus Notstrom-Mindestreserve und GEN24 Min SoC.</li>
-                  </ul>
-                </div>
-                <div class="fronius-help-block">
-                  <strong>🔋 2. BYD Ladebereich (GEN24)</strong>
-                  <ul>
-                    <li><strong>Manuell:</strong> Feste Grenzen für Min SoC (5–95 %) und Max SoC (10–100 %) direkt im Wechselrichter – funktioniert auch 100 % offline.</li>
-                    <li><strong>Automatisch:</strong> Übergibt das Ladefenster wieder der Fronius-Standardsteuerung (typisch 5–100 %).</li>
-                    <li><strong>Flash-Schutz:</strong> Änderungen werden erst nach Tipp auf <strong>„💾 Am GEN24 speichern“</strong> geschrieben, um den Wechselrichter-Speicher zu schonen.</li>
-                  </ul>
-                </div>
-                <div class="fronius-help-block">
-                  <strong>🤖 3. PV-Reserve-Automatik</strong>
-                  <ul>
-                    <li><strong>Ablauf (06:00 &amp; 17:00 Uhr):</strong> Vergleicht die PV-Prognose (morgens <em>Heute</em>, abends <em>Morgen</em>) mit deiner 3-Tage-Basislast (Vitocal + Haushalt, ohne Wattpilot).</li>
-                    <li><strong>Winter / wenig Sonne:</strong> Hält die eingestellte <strong>Max. Winter-Notstromreserve</strong> (z. B. 70 % ≈ 14,3 kWh).</li>
-                    <li><strong>Sonnige Tage:</strong> Öffnet den Min SoC schrittweise bis 5 %, damit PV-Überschuss voll geladen werden kann. Schreibt nur bei Wertänderung und pausiert bei BYD-Kalibrierung.</li>
-                  </ul>
-                </div>
-              </div>
-            </details>
           </div>
         `);
       }
@@ -7833,9 +8266,6 @@
           <div class="smoke-detector-list">
             ${rowsHtml || `<p class="detail-pc-hint">Noch keine Rauchmelder gefunden.</p>`}
           </div>
-          <p class="detail-pc-hint" style="margin-top:10px">
-            Hinweis: Shelly Plus Smoke schlafen im Normalbetrieb batterieschonend (WLAN aus) und melden sich 1× täglich oder sofort bei Rauchalarm bzw. Tastendruck.
-          </p>
         </div>
       `);
     }
@@ -7912,9 +8342,6 @@
           <div class="detail-pill-row" style="margin-top:10px">
             <button type="button" class="detail-pill" data-ctrl-action="shelly_cloud_refresh">🔄 Status &amp; Akku aktualisieren</button>
           </div>
-          <p class="detail-pc-hint" style="margin-top:8px">
-            Hinweis: Im Akkubetrieb schläft der Shelly Button1 und ist per IP/Weboberfläche nur erreichbar, wenn er kurz gedrückt wird oder per USB am Strom hängt.
-          </p>
         </div>
       `);
     }
@@ -7935,6 +8362,21 @@
     }
   }
 
+  if (elDetailHelpBtn) {
+    elDetailHelpBtn.addEventListener("click", () => {
+      const nextOpen = elDetailHelpPanel ? elDetailHelpPanel.classList.contains("hidden") : false;
+      setDetailHelpOpen(nextOpen);
+      hapticTap();
+    });
+  }
+  if (elDetailHelpPanel) {
+    elDetailHelpPanel.addEventListener("click", (event) => {
+      if (event.target.closest("[data-help-close]")) {
+        setDetailHelpOpen(false);
+        hapticTap();
+      }
+    });
+  }
   if (elDetailCloseBtn) {
     elDetailCloseBtn.addEventListener("click", closeDetailModal);
   }
@@ -7955,9 +8397,6 @@
         }
         if (det && det.classList && det.classList.contains("vitocal-history-details")) {
           vitocalHistoryOpen = Boolean(det.open);
-        }
-        if (det && det.classList && det.classList.contains("fronius-help-details")) {
-          froniusHelpOpen = Boolean(det.open);
         }
         if (det && det.classList && det.classList.contains("light-effects-details")) {
           lightEffectsOpen = Boolean(det.open);
@@ -9433,6 +9872,21 @@
   }
 
   // Camera Modal Listeners
+  if (elCameraHelpBtn) {
+    elCameraHelpBtn.addEventListener("click", () => {
+      const nextOpen = elCameraHelpPanel ? elCameraHelpPanel.classList.contains("hidden") : false;
+      setCameraHelpOpen(nextOpen);
+      hapticTap();
+    });
+  }
+  if (elCameraHelpPanel) {
+    elCameraHelpPanel.addEventListener("click", (event) => {
+      if (event.target.closest("[data-help-close]")) {
+        setCameraHelpOpen(false);
+        hapticTap();
+      }
+    });
+  }
   if (elCameraCloseBtn) {
     elCameraCloseBtn.addEventListener("click", () => {
       if (isCameraFullscreen()) {

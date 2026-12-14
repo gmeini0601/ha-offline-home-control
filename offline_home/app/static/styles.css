@@ -6112,46 +6112,6 @@ html[data-theme="light"] .vh-summary-strip {
   border-color: rgba(234, 88, 12, 0.24);
 }
 
-/* Fronius GEN24 / BYD Collapsible Guide */
-.fronius-help-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.fronius-help-block {
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-  font-size: 0.77rem;
-  line-height: 1.44;
-  color: var(--text-secondary);
-}
-
-.fronius-help-block > strong {
-  display: block;
-  margin-bottom: 5px;
-  font-size: 0.8rem;
-  color: var(--text-primary);
-}
-
-.fronius-help-block ul {
-  margin: 0;
-  padding-left: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.fronius-help-block li strong {
-  color: var(--text-primary);
-}
-
-html[data-theme="light"] .fronius-help-block {
-  background: #f8fafc;
-}
-
 /* ==========================================================================
    Shelly BLU Gateway Overview & Shelly Firmware Center (v1.11.0)
    ========================================================================== */
@@ -7558,6 +7518,208 @@ html[data-theme="light"] .button-bat-big.is-low,
 html[data-theme="light"] .smoke-bat-wrap.is-low .smoke-bat-val {
   color: #dc2626;
 }
+
+/* ============================================================================
+   Unified Contextual "?" Help System (Detail Modals & Camera Live View, v1.19.0)
+   ============================================================================ */
+
+.modal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.modal-help-btn {
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 800;
+  line-height: 1;
+  border: 1px solid transparent;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.modal-help-btn.hidden {
+  display: none;
+}
+
+.modal-help-btn.active {
+  background: var(--bg-pill-active);
+  color: var(--accent-blue);
+  border-color: rgba(138, 180, 248, 0.42);
+}
+
+@keyframes helpPanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.detail-help-panel {
+  margin-bottom: 14px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(138, 180, 248, 0.12), rgba(15, 23, 42, 0.72) 48%);
+  border: 1px solid rgba(138, 180, 248, 0.34);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: helpPanelIn 0.16s ease-out;
+}
+
+.detail-help-panel.hidden {
+  display: none;
+}
+
+.camera-help-panel {
+  margin-top: 8px;
+  margin-bottom: 12px;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+.help-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.help-panel-title {
+  font-size: 0.9rem;
+  font-weight: 750;
+  color: var(--accent-blue);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.help-panel-close-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 650;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.help-panel-close-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--text-primary);
+}
+
+.help-panel-intro {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.help-blocks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.help-block {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.78rem;
+  line-height: 1.46;
+  color: var(--text-secondary);
+}
+
+.help-block > strong {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 0.82rem;
+  color: var(--text-primary);
+}
+
+.help-block ul {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.help-block li strong {
+  color: var(--text-primary);
+}
+
+.help-warn-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.44);
+  color: #fde68a;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.help-warn-box strong {
+  color: #fef3c7;
+}
+
+#camera-modal-backdrop.is-fullscreen .modal-help-btn,
+#camera-modal-backdrop.is-fullscreen .camera-help-panel {
+  display: none !important;
+}
+
+/* Light Theme Overrides for Help System */
+html[data-theme="light"] .modal-help-btn.active {
+  background: #dbeafe;
+  color: #1d4ed8;
+  border-color: rgba(29, 78, 216, 0.35);
+}
+
+html[data-theme="light"] .detail-help-panel {
+  background: linear-gradient(180deg, #eff6ff, #f8fafc 60%);
+  border-color: rgba(29, 78, 216, 0.28);
+}
+
+html[data-theme="light"] .help-panel-title {
+  color: #1d4ed8;
+}
+
+html[data-theme="light"] .help-panel-close-btn {
+  border-color: rgba(15, 23, 42, 0.14);
+  background: #ffffff;
+  color: #475569;
+}
+
+html[data-theme="light"] .help-panel-close-btn:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+html[data-theme="light"] .help-block {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+html[data-theme="light"] .help-warn-box {
+  background: #fef3c7;
+  border-color: rgba(217, 119, 6, 0.42);
+  color: #78350f;
+}
+
+html[data-theme="light"] .help-warn-box strong {
+  color: #451a03;
+}
+
 
 
 
