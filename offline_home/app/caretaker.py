@@ -153,8 +153,8 @@ def is_caretaker_light_device(
 
 def compute_door_open(raw_val: bool, *, invert: bool = False) -> bool:
     """Convert Shelly Add-on raw digital input boolean to door_open boolean."""
-    # Default: raw_val True (closed magnetic circuit) -> door_open False; raw False -> door_open True
-    open_state = not bool(raw_val)
+    # Live Garagentor 1 (Gen1 ext_switch) & Garagentor 2 (Gen2 input:100) report False when closed, True when open.
+    open_state = bool(raw_val)
     return (not open_state) if invert else open_state
 
 
@@ -645,7 +645,7 @@ class CaretakerStore:
             logger.debug("Konnte caretaker.json nicht speichern: %s", exc)
 
 
-def _state_map_from(
+def state_map_from(
     ha_states: list[dict[str, Any]] | dict[str, dict[str, Any]] | None,
 ) -> dict[str, dict[str, Any]]:
     if isinstance(ha_states, dict):
@@ -657,6 +657,9 @@ def _state_map_from(
             if isinstance(s, dict) and s.get("entity_id")
         }
     return {}
+
+
+_state_map_from = state_map_from
 
 
 def _find_outdoor_temp(
@@ -993,13 +996,13 @@ def evaluate_caretaker_snapshot(
                 if not has_sensor:
                     any_missing_sensor = True
                     continue
-                if "door_open" in ex and isinstance(ex["door_open"], bool):
-                    is_open = bool(ex["door_open"])
-                else:
+                if "door_sensor_raw" in ex:
                     is_open = compute_door_open(
-                        bool(ex.get("door_sensor_raw", True)),
+                        bool(ex.get("door_sensor_raw", False)),
                         invert=bool(invert_map.get(gd.id, False)),
                     )
+                else:
+                    is_open = bool(ex.get("door_open", False))
                 cond_key = f"garage_open:{gd.id}"
                 if (
                     is_open
@@ -2366,9 +2369,9 @@ class CaretakerEngine:
             if not eval_res.get("checked_at"):
                 eval_res = await self.run_check(session=sess, allow_actions=False, ha_states=ha_states)
             devices = await self.device_store.list_devices()
-            states = ha_states or {}
+            states = state_map_from(ha_states)
             if not states and getattr(self.ha_client, "enabled", False):
-                states = await self.ha_client.fetch_all_states(sess, timeout=6.0) or {}
+                states = state_map_from(await self.ha_client.fetch_all_states(sess, timeout=6.0))
             now_local = _local_now()
             today_str = now_local.strftime("%Y-%m-%d")
 

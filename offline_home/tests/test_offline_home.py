@@ -6751,10 +6751,10 @@ async def test_shelly_garage_door_addon_sensors(tmp_path: Path) -> None:
     assert ex2["door_sensor_present"] is True
     assert ex2["door_sensor_raw"] is True
 
-    assert compute_door_open(True, invert=False) is False
-    assert compute_door_open(False, invert=False) is True
-    assert compute_door_open(True, invert=True) is True
-    assert compute_door_open(False, invert=True) is False
+    assert compute_door_open(False, invert=False) is False
+    assert compute_door_open(True, invert=False) is True
+    assert compute_door_open(False, invert=True) is True
+    assert compute_door_open(True, invert=True) is False
 
     store = DeviceStore(tmp_path / "devices.json")
     store.load_sync()
@@ -6769,12 +6769,12 @@ async def test_shelly_garage_door_addon_sensors(tmp_path: Path) -> None:
     )
     await store.merge_scan_results([door])
 
-    patch_same = {"door_sensor_present": True, "door_sensor_raw": True}
+    patch_same = {"door_sensor_present": True, "door_sensor_raw": False}
     await _enrich_door_sensor_extra(store, "tor-1", patch_same, lambda _did: False)
     assert patch_same["door_open"] is False
     assert "door_state_changed_at" not in patch_same
 
-    patch_flipped = {"door_sensor_present": True, "door_sensor_raw": True}
+    patch_flipped = {"door_sensor_present": True, "door_sensor_raw": False}
     await _enrich_door_sensor_extra(store, "tor-1", patch_flipped, lambda _did: True)
     assert patch_flipped["door_open"] is True
     assert "door_state_changed_at" in patch_flipped
@@ -7148,6 +7148,13 @@ async def test_caretaker_api_and_admin_only_ui_markers(tmp_path: Path) -> None:
     )
     app = create_app(settings)
     app.state.runtime.store.load_sync()
+    app.state.runtime.controllers._last_ha_states = [
+        {
+            "entity_id": "media_player.nestmini6152",
+            "state": "idle",
+            "attributes": {"friendly_name": "Nest Mini Garage"},
+        }
+    ]
 
     with TestClient(app) as client:
         r_get = client.get("/api/caretaker")
@@ -7156,6 +7163,7 @@ async def test_caretaker_api_and_admin_only_ui_markers(tmp_path: Path) -> None:
         assert body["status"] == "ok"
         assert len(body["findings"]) == 18
         assert body["config"]["watchers"]["byd_health"]["params"]["max_cell_delta_mv"] == 120
+        assert any(m["entity_id"] == "media_player.nestmini6152" for m in body["media_players"])
 
         r_put = client.put(
             "/api/caretaker/config",

@@ -1176,6 +1176,7 @@ class DeviceControllerManager:
             connector=aiohttp.TCPConnector(limit=64, ssl=False)
         )
         await self.reconcile_devices()
+        await self.recompute_door_polarities()
         if self.vitocal_history.has_data:
             await self._attach_vitocal_history_to_devices(
                 build_vitocal_history_payload(self.vitocal_history.data)

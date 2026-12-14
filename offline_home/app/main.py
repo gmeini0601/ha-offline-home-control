@@ -26,6 +26,7 @@ from .caretaker import (
     is_caretaker_light_device,
     is_in_quiet_hours,
     sanitize_caretaker_config,
+    state_map_from,
 )
 from .config import AppSettings, load_settings
 from .controllers import ClientWSManager, DeviceControllerManager
@@ -414,13 +415,14 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
     async def _build_caretaker_payload() -> dict[str, Any]:
         engine = runtime.controllers.caretaker
-        ha_states = dict(runtime.controllers._last_ha_states or {})
+        ha_states = state_map_from(runtime.controllers._last_ha_states)
         notify_set: set[str] = set(engine.persistence.config.get("notify_services") or [])
         if runtime.ha_client.enabled:
             async with aiohttp.ClientSession() as sess:
                 if not ha_states:
-                    ha_states = await runtime.ha_client.fetch_all_states(sess, timeout=5.0) or {}
-                    runtime.controllers._last_ha_states = ha_states
+                    raw_states = await runtime.ha_client.fetch_all_states(sess, timeout=5.0) or []
+                    runtime.controllers._last_ha_states = raw_states
+                    ha_states = state_map_from(raw_states)
                 svcs = await runtime.ha_client.fetch_services(sess, timeout=5.0)
                 for nsvc in svcs.get("notify") or ():
                     if nsvc.startswith("mobile_app_") or nsvc in notify_set:
@@ -624,9 +626,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 "detail": "Home Assistant API im Standalone-Modus nicht verbunden.",
             }
         async with aiohttp.ClientSession() as sess:
-            ha_states = dict(runtime.controllers._last_ha_states or {})
+            ha_states = state_map_from(runtime.controllers._last_ha_states)
             if not ha_states:
-                ha_states = await runtime.ha_client.fetch_all_states(sess, timeout=5.0) or {}
+                raw_states = await runtime.ha_client.fetch_all_states(sess, timeout=5.0)
+                ha_states = state_map_from(raw_states)
             spoken = await engine.speak_tts_warning(
                 sess,
                 ha_states,
