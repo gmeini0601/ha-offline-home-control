@@ -11319,7 +11319,7 @@
             {
               heading: "📊 Tab 1 · Live-Checks & Anwesenheit",
               items: [
-                "<strong>Familien-Anwesenheit:</strong> Zeigt anhand der FRITZ!Box-Tracker (Ivonne S23, Marcus S24, Ralf Fold 8, opt. Simon A56), wer gerade daheim ist.",
+                "<strong>Familien-Anwesenheit:</strong> Kombiniert FRITZ!Box- und devolo-WLAN pro Handy (Ivonne S23, Marcus S24, Ralf Fold 8, opt. Simon A56) mit persönlichen <em>Lebenszeichen</em> (TV, Zimmerlicht, Capsule, Watch Ultra, PC-Start, GPS) sowie hausweiten Signalen (Google-Befehle, manuelles Schalten).",
                 "<strong>Live-Befunde:</strong> Kritische Meldungen, Warnungen und Hinweise lassen sich mit einem Tipp prüfen oder direkt zur betroffenen Kachel öffnen.",
               ],
             },
@@ -11566,20 +11566,32 @@
           t.state === "home" ? "is-home" : t.state === "away" ? "is-away" : "is-unknown";
         const stLbl =
           t.state === "home" ? "🏠 Daheim" : t.state === "away" ? "🚗 Weg" : "❓ Unbekannt";
+        const reasonTxt = t.reason && !(t.state === "away" && t.reason === "Nicht im WLAN")
+          ? `<span class="caretaker-presence-reason">${escapeHtml(t.reason)}</span>`
+          : "";
         return `
           <div class="caretaker-presence-chip ${stCls}">
-            <span class="caretaker-presence-name">${escapeHtml(t.label || t.entity_id)}</span>
+            <div class="caretaker-presence-left">
+              <span class="caretaker-presence-name">${escapeHtml(t.label || t.entity_id)}</span>
+              ${reasonTxt}
+            </div>
             <span class="caretaker-presence-state">${stLbl}</span>
           </div>
         `;
       })
       .join("");
 
+    const vetoBanner = presence.house_veto && presence.house_veto_reason
+      ? `<div class="caretaker-veto-banner">🛡️ <strong>Haus bewohnt (Abwesenheit pausiert):</strong> ${escapeHtml(presence.house_veto_reason)}</div>`
+      : "";
+
     const awayNote = presence.all_away
       ? `Alle abwesend seit ${Math.round(Number(presence.away_minutes || 0))} Min.${
           presence.heating_setback_active ? " · 🌡️ Heizungs-Absenkung aktiv" : ""
         }`
-      : `${presence.home_count || 0} von ${presence.total_enabled || 0} Personen daheim`;
+      : presence.house_veto && (presence.home_count || 0) === 0
+        ? `Haus bewohnt (${presence.house_veto_reason || "Lebenszeichen"})`
+        : `${presence.home_count || 0} von ${presence.total_enabled || 0} Personen daheim`;
 
     const doorsHtml = doors.length
       ? `<div class="detail-section">
@@ -11654,6 +11666,7 @@
           <span class="detail-section-val">${escapeHtml(awayNote)}</span>
         </div>
         <div class="caretaker-presence-grid">${trackerCards || `<div class="blu-empty">Keine Smartphone-Tracker konfiguriert.</div>`}</div>
+        ${vetoBanner}
       </div>
 
       ${doorsHtml}
@@ -11984,10 +11997,10 @@
 
       <div class="detail-section">
         <div class="detail-section-head">
-          <span class="detail-section-title">🏠 Anwesenheit, Licht &amp; Heizungs-Absenkung</span>
+          <span class="detail-section-title">🏠 Anwesenheit, Lebenszeichen, Licht &amp; Heizung</span>
         </div>
         <div class="caretaker-subblock">
-          <div class="caretaker-subhead"><span>Überwachte Familien-Smartphones (FRITZ!Box Tracker)</span></div>
+          <div class="caretaker-subhead"><span>Überwachte Familien-Smartphones (FRITZ!Box &amp; devolo-WLAN)</span></div>
           <div class="caretaker-check-list">
             ${candTrackers
               .map((tr) => {
@@ -12000,16 +12013,66 @@
                     : rawSt === "not_home" || rawSt === "away"
                       ? "🚗 Unterwegs"
                       : "Unbekannt";
+                const viaNote = tr.reason && rawSt === "home" ? ` · ${tr.reason}` : "";
                 return `
                   <label class="caretaker-check-row compact">
                     <input type="checkbox" data-ct-tracker="${escapeHtml(tr.entity_id)}" data-tlabel="${escapeHtml(tr.name || tr.entity_id)}" ${checked ? "checked" : ""}>
-                    <span>${escapeHtml(tr.name || tr.entity_id)} <small>(${stText})</small></span>
+                    <span>${escapeHtml(tr.name || tr.entity_id)} <small>(${stText}${escapeHtml(viaNote)})</small></span>
                   </label>
                 `;
               })
               .join("")}
           </div>
+          <div class="caretaker-form-grid" style="margin-top:8px">
+            <label class="caretaker-check-row compact">
+              <input type="checkbox" data-ct-pr-bool="merge_mac_trackers" ${pr.merge_mac_trackers !== false ? "checked" : ""}>
+              <span>FRITZ!Box &amp; devolo-WLAN automatisch per MAC zusammenführen</span>
+            </label>
+          </div>
         </div>
+        ${(() => {
+          const sigCatalog = data.presence_signal_catalog || {};
+          const sigCfg = pr.signals || {};
+          const liveById = new Map(((data.presence || {}).signals || []).map((s) => [s.id, s]));
+          const ownerOrder = ["Ivonne", "Marcus", "Ralf", "Hausweit"];
+          const groupsHtml = ownerOrder
+            .map((owner) => {
+              const entries = Object.entries(sigCatalog).filter(([, m]) => m.owner_label === owner);
+              if (!entries.length) return "";
+              const rows = entries
+                .map(([sid, meta]) => {
+                  const enabled = sigCfg[sid] !== undefined ? Boolean(sigCfg[sid]) : meta.default_enabled !== false;
+                  const live = liveById.get(sid);
+                  let statusPill = "";
+                  if (live && live.active_now) {
+                    statusPill = `<span class="caretaker-pill is-ok">aktiv</span>`;
+                  } else if (live && live.valid && live.age_min !== null) {
+                    statusPill = `<span class="caretaker-pill is-info">vor ${Math.round(live.age_min)} Min.</span>`;
+                  }
+                  return `
+                    <label class="caretaker-check-row compact" title="${escapeHtml(meta.description || "")}">
+                      <input type="checkbox" data-ct-pr-signal="${escapeHtml(sid)}" ${enabled ? "checked" : ""}>
+                      <span>${escapeHtml(meta.label || sid)} ${statusPill}</span>
+                    </label>
+                  `;
+                })
+                .join("");
+              return `<div class="caretaker-signal-group"><div class="caretaker-signal-owner">${escapeHtml(owner)}</div>${rows}</div>`;
+            })
+            .join("");
+          return groupsHtml
+            ? `<div class="caretaker-subblock">
+                <div class="caretaker-subhead"><span>🔍 Lebenszeichen-Erkennung (Schutz gegen Fehl-Abwesenheit)</span></div>
+                <div class="caretaker-params-grid" style="margin-bottom:8px">
+                  <label class="caretaker-field">
+                    <span>Haltezeit nach letztem Zeichen (Min.)</span>
+                    <input type="number" min="5" max="240" step="5" value="${escapeHtml(String(pr.signal_hold_minutes ?? 60))}" data-ct-pr-num="signal_hold_minutes">
+                  </label>
+                </div>
+                <div class="caretaker-signal-groups">${groupsHtml}</div>
+              </div>`
+            : "";
+        })()}
         <div class="caretaker-params-grid">
           <label class="caretaker-field">
             <span>Lichter bei Abwesenheit</span>
@@ -12409,6 +12472,12 @@
       } else if (target.dataset.ctPrBool) {
         const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
         pr[target.dataset.ctPrBool] = Boolean(target.checked);
+        modified = true;
+      } else if (target.dataset.ctPrSignal) {
+        const sid = target.dataset.ctPrSignal;
+        const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
+        const sigs = (pr.signals = Object.assign({}, pr.signals || {}));
+        sigs[sid] = Boolean(target.checked);
         modified = true;
       } else if (target.dataset.ctGaStr) {
         const ga = (caretakerDraft.garage = caretakerDraft.garage || {});

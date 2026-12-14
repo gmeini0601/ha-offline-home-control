@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .caretaker import (
     DOMAIN_LABELS,
+    PRESENCE_SIGNAL_CATALOG,
     WATCHER_CATALOG,
     is_caretaker_light_device,
     is_in_quiet_hours,
@@ -452,7 +453,13 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                     if nsvc.startswith("mobile_app_") or nsvc in notify_set:
                         notify_set.add(nsvc)
 
-        if not engine.latest_eval.get("checked_at"):
+        checked_at = str(engine.latest_eval.get("checked_at") or "")
+        sig_rt = (engine.persistence.runtime.get("presence_signals") or {}) if isinstance(engine.persistence.runtime, dict) else {}
+        has_newer_signal = any(
+            isinstance(v, dict) and str(v.get("last_seen") or "") > checked_at
+            for v in sig_rt.values()
+        )
+        if not checked_at or has_newer_signal:
             await engine.run_check(
                 allow_actions=False,
                 ha_states=ha_states or None,
@@ -472,14 +479,22 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "device_tracker.galaxy_s24": 2,
             "device_tracker.a56_von_simon_2": 3,
         }
+        eval_tracker_by_id = {
+            str(t.get("entity_id") or ""): t
+            for t in ((eval_res.get("presence") or {}).get("trackers") or [])
+            if isinstance(t, dict)
+        }
         trackers_map: dict[str, dict[str, Any]] = {}
         for tr in (cfg.get("presence") or {}).get("trackers") or []:
             eid = str((tr or {}).get("entity_id") or "").strip()
             if eid in family_order:
+                ev_tr = eval_tracker_by_id.get(eid) or {}
                 trackers_map[eid] = {
                     "entity_id": eid,
                     "name": str((tr or {}).get("label") or eid),
-                    "state": "unknown",
+                    "state": str(ev_tr.get("state") or "unknown"),
+                    "reason": str(ev_tr.get("reason") or ""),
+                    "via": str(ev_tr.get("via") or ""),
                     "configured": True,
                 }
         for eid, st in ha_states.items():
@@ -492,7 +507,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                         "state": str((st or {}).get("state") or "unknown"),
                     }
                 )
-            elif eid in trackers_map:
+            elif eid in trackers_map and not trackers_map[eid].get("via"):
                 trackers_map[eid]["state"] = str((st or {}).get("state") or "unknown")
 
         media_players.sort(key=lambda m: m["name"].lower())
@@ -544,6 +559,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "status": "ok",
             "config": cfg,
             "watcher_catalog": WATCHER_CATALOG,
+            "presence_signal_catalog": PRESENCE_SIGNAL_CATALOG,
             "domain_labels": DOMAIN_LABELS,
             "eval": eval_res,
             "presence": eval_res.get("presence") or {},
@@ -1004,6 +1020,9 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 detail=f"Gerät '{device.name}' ist lokal nicht erreichbar: {exc}",
             ) from exc
 
+        runtime.controllers.caretaker.on_local_switch_toggle(
+            updated, new_is_on=updated.is_on, source="App"
+        )
         return {"device": updated.model_dump(mode="json")}
 
     @application.post("/api/devices/{device_id}/control")
@@ -1034,6 +1053,15 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 detail=f"Steuerung fehlgeschlagen: {exc}",
             ) from exc
 
+        if (body.action or "").strip().lower() not in (
+            "shelly_cloud_refresh",
+            "vitocal_history_sync",
+            "fronius_soc_auto_run",
+            "shelly_update",
+        ):
+            runtime.controllers.caretaker.on_local_switch_toggle(
+                updated, new_is_on=updated.is_on, source="App"
+            )
         return {"device": updated.model_dump(mode="json")}
 
     @application.get("/api/devices/{device_id}/guest-wifi-qr")
@@ -1223,6 +1251,9 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                     )
                 else:
                     updated = await runtime.controllers.toggle_device(dev, on=act.on)
+                runtime.controllers.caretaker.on_local_switch_toggle(
+                    updated, new_is_on=updated.is_on, source="App-Sprache"
+                )
                 executed.append(updated.model_dump(mode="json"))
                 if not act.control:
                     if isinstance(prev_state, bool):

@@ -251,15 +251,32 @@ class HAEventMonitor:
             self._task = None
 
     async def handle_event(
-        self, event_type: str, event_data: dict[str, Any]
+        self,
+        event_type: str,
+        event_data: dict[str, Any],
+        *,
+        context: dict[str, Any] | None = None,
     ) -> bool:
-        """Process a single HA WebSocket event; triggers recorder, control bridge, and doorbell_ring."""
+        """Process a single HA WebSocket event; triggers recorder, control bridge, Caretaker & doorbell_ring."""
         if event_type == "offline_home_control" and self.controllers is not None:
             try:
                 return bool(await self.controllers.handle_ha_control_event(event_data))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("offline_home_control Event-Handler Fehler: %s", exc)
                 return False
+
+        sig_hit = False
+        caretaker = getattr(self.controllers, "caretaker", None) if self.controllers is not None else None
+        if caretaker is not None:
+            try:
+                sig_hit = bool(caretaker.process_ha_event(event_type, event_data, context=context))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Caretaker HA-Event-Handler Fehler: %s", exc)
+                sig_hit = False
+            if event_type == "google_assistant_command":
+                return sig_hit
+        elif event_type == "google_assistant_command":
+            return False
 
         if self.recorder is not None:
             try:
@@ -269,7 +286,7 @@ class HAEventMonitor:
 
         matched, label = is_doorbell_event(event_type, event_data)
         if not matched:
-            return False
+            return sig_hit
 
         now = time.monotonic()
         if now - self._last_ring_monotonic < self.debounce_seconds:
@@ -328,6 +345,15 @@ class HAEventMonitor:
                         }
                     )
                 )
+                await ws.send(
+                    json.dumps(
+                        {
+                            "id": 4,
+                            "type": "subscribe_events",
+                            "event_type": "google_assistant_command",
+                        }
+                    )
+                )
 
                 async for raw in ws:
                     if self._stop_event.is_set():
@@ -343,7 +369,8 @@ class HAEventMonitor:
                         continue
                     ev_type = str(event_obj.get("event_type") or "")
                     ev_data = event_obj.get("data") or {}
-                    await self.handle_event(ev_type, ev_data)
+                    ev_ctx = event_obj.get("context")
+                    await self.handle_event(ev_type, ev_data, context=ev_ctx)
             except asyncio.CancelledError:
                 break
             except Exception as exc:  # noqa: BLE001

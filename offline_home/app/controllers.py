@@ -870,6 +870,7 @@ class _ShellyGen2Connection:
         ws_bridge: ClientWSManager,
         *,
         door_invert_fn: Callable[[str], bool] | None = None,
+        on_switch_change_fn: Callable[[Device, bool], Any] | None = None,
     ) -> None:
         self.device_id = device_id
         self.ip = ip
@@ -877,6 +878,7 @@ class _ShellyGen2Connection:
         self.store = store
         self.ws_bridge = ws_bridge
         self.door_invert_fn = door_invert_fn
+        self.on_switch_change_fn = on_switch_change_fn
         self.component = "Switch"
         self._ws: Any = None
         self._req_id = 1
@@ -1070,6 +1072,9 @@ class _ShellyGen2Connection:
                 self.door_invert_fn,
             )
             if is_on is not None or power_w is not None or extra:
+                prev_dev = await self.store.get_device(self.device_id)
+                prev_online = prev_dev.online if prev_dev else None
+                prev_on = prev_dev.is_on if prev_dev else None
                 dev, changed = await self.store.update_runtime_state(
                     self.device_id,
                     is_on=is_on,
@@ -1080,6 +1085,17 @@ class _ShellyGen2Connection:
                     persist=True,
                 )
                 if dev and changed:
+                    if (
+                        self.on_switch_change_fn is not None
+                        and prev_online is True
+                        and prev_on is not None
+                        and is_on is not None
+                        and prev_on != is_on
+                    ):
+                        try:
+                            self.on_switch_change_fn(dev, is_on)
+                        except Exception:  # noqa: BLE001
+                            pass
                     await self.ws_bridge.broadcast(
                         {"type": "device_update", "device": dev.model_dump(mode="json")}
                     )
@@ -1268,6 +1284,9 @@ class DeviceControllerManager:
                     store=self.store,
                     ws_bridge=self.ws_bridge,
                     door_invert_fn=self.caretaker.is_door_inverted,
+                    on_switch_change_fn=lambda d, new_on: self.caretaker.on_local_switch_toggle(
+                        d, new_is_on=new_on, source="Shelly"
+                    ),
                 )
                 self._gen2_conns[dev_id] = conn
                 conn.start()
@@ -1316,6 +1335,9 @@ class DeviceControllerManager:
                     extra,
                     self.caretaker.is_door_inverted,
                 )
+                prev_dev = await self.store.get_device(device.id)
+                prev_online = prev_dev.online if prev_dev else None
+                prev_on = prev_dev.is_on if prev_dev else None
                 updated, changed = await self.store.update_runtime_state(
                     device.id,
                     is_on=is_on,
@@ -1326,6 +1348,18 @@ class DeviceControllerManager:
                     persist=True,
                 )
                 if updated and changed:
+                    if (
+                        prev_online is True
+                        and prev_on is not None
+                        and is_on is not None
+                        and prev_on != is_on
+                    ):
+                        try:
+                            self.caretaker.on_local_switch_toggle(
+                                updated, new_is_on=is_on, source="Shelly"
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
                     await self.ws_bridge.broadcast(
                         {"type": "device_update", "device": updated.model_dump(mode="json")}
                     )
@@ -1521,6 +1555,8 @@ class DeviceControllerManager:
                                 extra["rgb"] = st.rgb
                             if st.color_temp is not None:
                                 extra["color_temp"] = st.color_temp
+                            prev_online = dev.online
+                            prev_on = dev.is_on
                             updated, changed = await self.store.update_runtime_state(
                                 dev.id,
                                 is_on=st.is_on,
@@ -1530,6 +1566,18 @@ class DeviceControllerManager:
                                 persist=True,
                             )
                             if updated and changed:
+                                if (
+                                    prev_online is True
+                                    and prev_on is not None
+                                    and st.is_on is not None
+                                    and prev_on != st.is_on
+                                ):
+                                    try:
+                                        self.caretaker.on_local_switch_toggle(
+                                            updated, new_is_on=st.is_on, source="Govee"
+                                        )
+                                    except Exception:  # noqa: BLE001
+                                        pass
                                 await self.ws_bridge.broadcast(
                                     {
                                         "type": "device_update",

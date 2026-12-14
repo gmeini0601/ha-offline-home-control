@@ -7064,8 +7064,9 @@ async def test_caretaker_all_watchers_byd_120mv_quiet_hours_and_report(tmp_path:
     assert byd_ok["severity"] == "ok"
 
     # Now simulate 150 mV drift persisted > 5 min -> triggers warning
+    now_test = datetime(2026, 12, 14, 23, 0, tzinfo=timezone.utc)
     rt2 = default_caretaker_runtime()
-    rt2["condition_since"]["byd_drift"] = (datetime.now(timezone.utc) - timedelta(minutes=8)).isoformat()
+    rt2["condition_since"]["byd_drift"] = (now_test - timedelta(minutes=8)).isoformat()
     gen24_150mv = gen24_12mv.model_copy(
         update={"extra": {"battery_soc": 55, "day_kwh": 14.2, "byd": {"error_number": 0, "towers": [{"tower": 1, "cell_delta_mv": 150}]}}}
     )
@@ -7083,7 +7084,7 @@ async def test_caretaker_all_watchers_byd_120mv_quiet_hours_and_report(tmp_path:
         runtime_state=rt2,
         devices=[gen24_150mv, smoke_alarm],
         ha_states=ha_base,
-        now_utc=datetime(2026, 12, 14, 23, 0, tzinfo=timezone.utc),
+        now_utc=now_test,
     )
     assert next(f for f in res_warn["findings"] if f["watcher_id"] == "byd_health")["severity"] == "warning"
     assert next(f for f in res_warn["findings"] if f["watcher_id"] == "smoke_detectors")["severity"] == "critical"
@@ -7661,3 +7662,274 @@ def test_google_assistant_ui_is_edit_mode_only() -> None:
     assert open_fn.index("state.familyMode") < 200
     save_fn = js[js.index("async function saveGoogleAssistantConfig"):]
     assert save_fn.index("state.familyMode") < 200
+
+
+# ---------------------------------------------------------------------------------------
+# v1.23.0 – Anwesenheit mit „Lebenszeichen“ (FRITZ + devolo, Watch Ultra, TV/Licht/Events)
+# ---------------------------------------------------------------------------------------
+
+
+def test_caretaker_lebenszeichen_mac_merge_tv_lights_pc_watch_gps() -> None:
+    from datetime import datetime, timedelta, timezone
+    from app.caretaker import (
+        default_caretaker_config,
+        default_caretaker_runtime,
+        evaluate_caretaker_snapshot,
+        sanitize_caretaker_config,
+    )
+    from app.storage import Device
+
+    cfg = sanitize_caretaker_config(
+        {
+            "presence": {
+                "signal_hold_minutes": 60,
+                "merge_mac_trackers": True,
+                "signals": {"ralf_watch": True, "marcus_lights": True},
+            }
+        },
+        base=default_caretaker_config(),
+    )
+    assert cfg["presence"]["signal_hold_minutes"] == 60
+    t0 = datetime(2026, 12, 15, 18, 0, tzinfo=timezone.utc)
+
+    marcus_bulb = Device(
+        id="34:94:54:6b:6b:bb",
+        ip="192.168.178.88",
+        type="shelly_gen1",
+        name="Shelly Duo RGBW GU10 - 1",
+        room="Marcus",
+        category="light",
+        visible=True,
+        online=True,
+        is_on=False,
+    )
+
+    # 1) All FRITZ trackers say not_home, EXCEPT Ivonne's S23 is home via devolo MAC match
+    rt = default_caretaker_runtime()
+    ha_states = {
+        "device_tracker.s23_von_ivonne": {"entity_id": "device_tracker.s23_von_ivonne", "state": "not_home"},
+        "device_tracker.8a_94_e3_10_00_a3_3": {
+            "entity_id": "device_tracker.8a_94_e3_10_00_a3_3",
+            "state": "home",
+            "attributes": {"mac": "8A:94:E3:10:00:A3"},
+        },
+        "device_tracker.galaxy_s24": {"entity_id": "device_tracker.galaxy_s24", "state": "not_home"},
+        "device_tracker.galaxy_z_fold8": {"entity_id": "device_tracker.galaxy_z_fold8", "state": "not_home"},
+        # mgpc already home at boot -> MUST NOT spuriously mark Marcus home
+        "device_tracker.mgpc": {"entity_id": "device_tracker.mgpc", "state": "home"},
+    }
+    res1 = evaluate_caretaker_snapshot(
+        config=cfg, runtime_state=rt, devices=[marcus_bulb], ha_states=ha_states, now_utc=t0
+    )
+    rt = res1["next_runtime"]
+    by_eid = {t["entity_id"]: t for t in res1["presence"]["trackers"]}
+    assert by_eid["device_tracker.s23_von_ivonne"]["state"] == "home"
+    assert by_eid["device_tracker.s23_von_ivonne"]["via"] == "devolo"
+    assert by_eid["device_tracker.galaxy_s24"]["state"] == "away"
+    assert res1["presence"]["all_away"] is False
+
+    # 2) Devolo drops, Watch Ultra was reachable 20m ago + Living Room TV turns playing -> Ralf + Ivonne home!
+    ha_states["device_tracker.8a_94_e3_10_00_a3_3"]["state"] = "not_home"
+    ha_states["media_player.fernseher_im_wohnzimmer_3"] = {
+        "entity_id": "media_player.fernseher_im_wohnzimmer_3",
+        "state": "playing",
+        "attributes": {"friendly_name": "Fernseher im Wohnzimmer"},
+    }
+    ha_states["device_tracker.sm_l705f"] = {
+        "entity_id": "device_tracker.sm_l705f",
+        "state": "not_home",
+        "attributes": {"last_time_reachable": (t0 - timedelta(minutes=20)).isoformat()},
+    }
+    res2 = evaluate_caretaker_snapshot(
+        config=cfg, runtime_state=rt, devices=[marcus_bulb], ha_states=ha_states, now_utc=t0
+    )
+    rt = res2["next_runtime"]
+    by_eid2 = {t["entity_id"]: t for t in res2["presence"]["trackers"]}
+    assert by_eid2["device_tracker.s23_von_ivonne"]["state"] == "home"
+    assert by_eid2["device_tracker.s23_von_ivonne"]["via"] == "signal"
+    assert "Wohnzimmer-TV" in by_eid2["device_tracker.s23_von_ivonne"]["reason"]
+    assert by_eid2["device_tracker.galaxy_z_fold8"]["state"] == "home"
+    assert "Watch Ultra" in by_eid2["device_tracker.galaxy_z_fold8"]["reason"]
+
+    # 3) 45 min later after Watch Ultra expired (>60m since 20m ago = 65m) and TV turned off:
+    #    TV holds within 60m hold window; Marcus room light on keeps Marcus home; mgpc away -> stays home;
+    #    after 65m from TV off and Marcus light off -> finally all_away!
+    ha_states["media_player.fernseher_im_wohnzimmer_3"]["state"] = "off"
+    marcus_bulb_on = marcus_bulb.model_copy(update={"is_on": True})
+    t45 = t0 + timedelta(minutes=45)
+    res3 = evaluate_caretaker_snapshot(
+        config=cfg, runtime_state=rt, devices=[marcus_bulb_on], ha_states=ha_states, now_utc=t45
+    )
+    rt = res3["next_runtime"]
+    by_eid3 = {t["entity_id"]: t for t in res3["presence"]["trackers"]}
+    assert by_eid3["device_tracker.galaxy_z_fold8"]["state"] == "away"  # Watch 65m old -> expired
+    assert by_eid3["device_tracker.s23_von_ivonne"]["state"] == "home"   # TV turned off 45m ago < 60m
+    assert by_eid3["device_tracker.galaxy_s24"]["state"] == "home"     # Light on now
+
+    # Turn off Marcus light and advance past 60m hold window -> all_away triggers
+    marcus_bulb_off = marcus_bulb.model_copy(update={"is_on": False})
+    res4 = evaluate_caretaker_snapshot(
+        config=cfg,
+        runtime_state=rt,
+        devices=[marcus_bulb_off],
+        ha_states=ha_states,
+        now_utc=t45 + timedelta(minutes=65),
+    )
+    assert res4["presence"]["all_away"] is True
+    assert res4["presence"]["home_count"] == 0
+
+    # 4) Bügelzimmer / Gästezimmer Stick waking (unavailable -> off -> held) & Ralf GPS Dahoam (direct)
+    rt4 = res4["next_runtime"]
+    ha_states["media_player.bugelzimmer_tv"] = {"entity_id": "media_player.bugelzimmer_tv", "state": "unavailable"}
+    res_bg0 = evaluate_caretaker_snapshot(
+        config=cfg, runtime_state=rt4, devices=[marcus_bulb_off], ha_states=ha_states, now_utc=t45 + timedelta(minutes=66)
+    )
+    rt4 = res_bg0["next_runtime"]
+    assert res_bg0["presence"]["all_away"] is True
+    ha_states["media_player.bugelzimmer_tv"]["state"] = "off"
+    res_bg1 = evaluate_caretaker_snapshot(
+        config=cfg, runtime_state=rt4, devices=[marcus_bulb_off], ha_states=ha_states, now_utc=t45 + timedelta(minutes=67)
+    )
+    assert {t["entity_id"]: t for t in res_bg1["presence"]["trackers"]}["device_tracker.s23_von_ivonne"]["state"] == "home"
+
+    # Ralf GPS Dahoam -> home immediately, and drops immediately without 60m hold when GPS goes not_home
+    ha_gps = dict(ha_states)
+    ha_gps.pop("device_tracker.sm_l705f", None)
+    ha_gps["media_player.bugelzimmer_tv"] = {"entity_id": "media_player.bugelzimmer_tv", "state": "unavailable"}
+    rt_gps = default_caretaker_runtime()
+    ha_gps["device_tracker.z_fold_8_ralf"] = {"entity_id": "device_tracker.z_fold_8_ralf", "state": "Dahoam"}
+    res_g1 = evaluate_caretaker_snapshot(config=cfg, runtime_state=rt_gps, devices=[], ha_states=ha_gps, now_utc=t0)
+    assert {t["entity_id"]: t for t in res_g1["presence"]["trackers"]}["device_tracker.galaxy_z_fold8"]["via"] == "gps"
+    ha_gps["device_tracker.z_fold_8_ralf"]["state"] = "not_home"
+    res_g2 = evaluate_caretaker_snapshot(
+        config=cfg, runtime_state=res_g1["next_runtime"], devices=[], ha_states=ha_gps, now_utc=t0 + timedelta(minutes=1)
+    )
+    assert res_g2["presence"]["all_away"] is True
+
+
+@pytest.mark.asyncio
+async def test_caretaker_lebenszeichen_ha_events_and_suppression(tmp_path: Path) -> None:
+    from app.caretaker import CaretakerEngine, evaluate_caretaker_snapshot
+    from app.ha_ws import ClientWSManager, HAEventMonitor
+    from app.storage import Device, DeviceStore
+
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+
+    class _FakeControllers:
+        def __init__(self, caretaker):
+            self.caretaker = caretaker
+
+    class _DummyHa:
+        enabled = False
+
+    async def _noop(dev, req):
+        return dev
+
+    engine = CaretakerEngine(
+        store_path=tmp_path / "caretaker.json",
+        device_store=store,
+        ha_client=_DummyHa(),
+        control_device_fn=_noop,
+    )
+    controllers = _FakeControllers(engine)
+    monitor = HAEventMonitor(
+        token=None, api_base="", store=store, ws_bridge=ClientWSManager(), controllers=controllers
+    )
+
+    # 1) Automated Caretaker target MUST NOT self-trigger manual control signal
+    bulb_dev = Device(
+        id="34:94:54:6b:6b:bb",
+        ip="192.168.178.88",
+        type="shelly_gen1",
+        name="Shelly Duo 1",
+        room="Marcus",
+        visible=True,
+        online=True,
+        is_on=False,
+    )
+    engine.mark_automated_device(bulb_dev)
+    assert await monitor.handle_event(
+        "state_changed",
+        {
+            "entity_id": "light.marcus_zimmer_shellycolorbulb_3494546b6bbb",
+            "old_state": {"state": "on"},
+            "new_state": {"state": "off", "attributes": {"friendly_name": "Marcus Lampe"}},
+        },
+        context={"id": "ctx-auto"},
+    ) is False
+
+    # 2) HA automation (parent_id set) MUST NOT trigger house_manual_control
+    assert await monitor.handle_event(
+        "state_changed",
+        {
+            "entity_id": "light.gaestezimmer_lampe",
+            "old_state": {"state": "off"},
+            "new_state": {"state": "on", "attributes": {"friendly_name": "Gästezimmer Lampe"}},
+        },
+        context={"id": "ctx-sub", "parent_id": "ctx-automation"},
+    ) is False
+    assert "house_manual_control" not in engine.persistence.runtime["presence_signals"]
+
+    # 3) Google Assistant command triggers house_google_assistant and suppresses duplicate manual signal on same ctx
+    assert await monitor.handle_event(
+        "google_assistant_command",
+        {"entity_id": ["cover.haustuer"]},
+        context={"id": "ctx-ga-1"},
+    ) is True
+    assert "house_google_assistant" in engine.persistence.runtime["presence_signals"]
+    await monitor.handle_event(
+        "state_changed",
+        {
+            "entity_id": "cover.haustuer",
+            "old_state": {"state": "closed"},
+            "new_state": {"state": "open", "attributes": {"friendly_name": "Haustür"}},
+        },
+        context={"id": "ctx-ga-1"},
+    )
+    assert "house_manual_control" not in engine.persistence.runtime["presence_signals"]
+
+    # With all phones away, house_veto pauses all_away
+    ha_away = {
+        "device_tracker.s23_von_ivonne": {"entity_id": "device_tracker.s23_von_ivonne", "state": "not_home"},
+        "device_tracker.galaxy_s24": {"entity_id": "device_tracker.galaxy_s24", "state": "not_home"},
+        "device_tracker.galaxy_z_fold8": {"entity_id": "device_tracker.galaxy_z_fold8", "state": "not_home"},
+    }
+    snap = evaluate_caretaker_snapshot(
+        config=engine.persistence.config,
+        runtime_state=engine.persistence.runtime,
+        devices=[],
+        ha_states=ha_away,
+    )
+    assert snap["presence"]["raw_all_away"] is True
+    assert snap["presence"]["house_veto"] is True
+    assert snap["presence"]["all_away"] is False
+
+    # 4) Non-automated state_changed (wall switch / HA UI) triggers house_manual_control, and mgpc edge triggers marcus_pc
+    assert await monitor.handle_event(
+        "state_changed",
+        {
+            "entity_id": "light.flur_eg",
+            "old_state": {"state": "off"},
+            "new_state": {"state": "on", "attributes": {"friendly_name": "Flur EG"}},
+        },
+        context={"id": "ctx-manual"},
+    ) is True
+    assert engine.persistence.runtime["presence_signals"]["house_manual_control"]["detail"] == "Flur EG"
+
+    assert await monitor.handle_event(
+        "state_changed",
+        {
+            "entity_id": "device_tracker.mgpc",
+            "old_state": {"state": "not_home"},
+            "new_state": {"state": "home", "attributes": {"friendly_name": "DESKTOP-Marcus"}},
+        },
+    ) is True
+    assert "marcus_pc" in engine.persistence.runtime["presence_signals"]
+
+    # UI markers sanity check for Lebenszeichen
+    app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "Lebenszeichen-Erkennung" in app_js
+    assert "data-ct-pr-signal" in app_js
+    assert "caretaker-veto-banner" in app_js
+

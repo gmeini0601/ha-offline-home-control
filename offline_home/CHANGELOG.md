@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.23.0
+- **🏠 Anwesenheit mit „Lebenszeichen“-Erkennung (Hausmeister):**
+  - **FRITZ!Box + devolo-WLAN zusammengeführt:** Pro Familien-Handy (Ivonne S23, Marcus S24, Ralf Fold 8, opt. Simon A56) zählen jetzt automatisch alle Home-Assistant-Tracker mit derselben MAC-Adresse – ist das Handy im devolo-WLAN statt direkt an der FRITZ!Box, gilt die Person sofort als daheim (`devolo-WLAN`).
+  - **Persönliche Lebenszeichen (Standard-Haltezeit 60 Min.):**
+    - **Ivonne:** Wohnzimmer-TV & Gästezimmer-/Bügelzimmer-TV (`waipu.tv Stick`, volle Erkennung ab morgen nach Android-TV-Kopplung; bis dahin WLAN-/Start-Erkennung).
+    - **Marcus:** Zimmerlicht (`3× Shelly Duo RGBW GU10`), `Capsule 3 Laser` (`Google TV`) sowie Einschalt-Moment von `DESKTOP-Marcus` (kein Dauer-Online).
+    - **Ralf:** `Samsung Watch Ultra` (WLAN inkl. Überbrückung der Wear-OS-Schlafphasen) & optional `Fold 8 Standort (HA-App GPS)`.
+  - **Hausweite Lebenszeichen (Schutz gegen Fehl-Abwesenheit):** Google-Sprachbefehle (`google_assistant_command`) und manuelles Schalten von Lichtern/Steckdosen (Wandschalter, Offline Home App, HA-App – Automationen & Hausmeister-Aktionen selbst werden ignoriert) pausieren „Alle weg“ für die eingestellte Haltezeit.
+- **Hausmeister-UI (`app.js`, `styles.css`):** Live-Checks zeigen pro Person den Erkennungsgrund (`FRITZ!Box WLAN`, `devolo-WLAN`, `💡 Zimmerlicht`, `⌚ Watch Ultra`, etc.) und bei aktivem Schutz das Haus-Lebenszeichen-Banner; im Bearbeitungsmodus lassen sich alle Indikatoren und die Haltezeit einzeln konfigurieren.
+
 ## 1.22.1
 - **Garagentore schließen ohne PIN:** Haustür und Garagentor 1 & 2 laufen in Google Home jetzt als Tür/Tor (`cover.haustuer` mit `device_class: door`, `cover.garagentor_1`/`cover.garagentor_2` mit `device_class: garage`) statt als Schloss. Google fragt die Sicherheits-PIN **nur beim Öffnen** ab; „Schließe Garagentor 1“ geht ohne PIN.
 - **Garagen-Sicherheitslogik (HA-Template):** Der Shelly-Impuls wird nur gesendet, wenn der Torsensor passt (Öffnen nur bei geschlossenem Tor, Schließen nur bei offenem Tor) – ein „Schließen“ kann ein geschlossenes Tor nie öffnen.
