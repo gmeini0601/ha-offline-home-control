@@ -3900,7 +3900,7 @@ class DeviceControllerManager:
         ha_states: dict[str, dict[str, Any]] | None = None,
         force: bool = False,
     ) -> dict[str, Any]:
-        """Check firmware status for all Shellys (Gen1, Gen2/3, BLU Gateway, BLU TRVs) and attach to devices."""
+        """Check firmware status for all Shellys (Gen1, Gen2/3, Plus Smoke, Buttons, BLU GW/TRVs/Sensors)."""
         now_m = time.monotonic()
         if not force and self._shelly_fw_last_check > 0.0 and (now_m - self._shelly_fw_last_check) < 21600.0:
             return self.latest_shelly_firmware
@@ -3922,20 +3922,49 @@ class DeviceControllerManager:
                 except Exception:  # noqa: BLE001
                     states_map = {}
 
+            if force or self._cloud_battery_cache is None:
+                try:
+                    await self.refresh_shelly_cloud_battery(force=force)
+                except Exception:  # noqa: BLE001
+                    pass
+            cloud_fw = (
+                dict((self._cloud_battery_cache or {}).get("all_firmware") or {})
+                if isinstance(self._cloud_battery_cache, dict)
+                else None
+            )
+
             items = await check_all_shelly_firmware(
-                sess, devices, ha_states=states_map, timeout=4.5
+                sess,
+                devices,
+                ha_states=states_map,
+                cloud_firmware=cloud_fw,
+                timeout=4.5,
             )
             self._shelly_fw_last_check = now_m
-            avail_cnt = sum(1 for item in items if item.get("has_update"))
+            avail_cnt = sum(
+                1
+                for item in items
+                if item.get("has_update") and item.get("online") and item.get("ota_supported", True)
+            )
+            sleep_avail_cnt = sum(
+                1
+                for item in items
+                if item.get("has_update") and item.get("sleeping")
+            )
             report = {
                 "checked_at": utc_now_iso(),
                 "items": items,
                 "updates_available": avail_cnt,
+                "sleeping_updates_available": sleep_avail_cnt,
             }
             self.latest_shelly_firmware = report
 
-            # Attach compact `fw` metadata onto each Shelly device
+            store_by_id = {d.id: d for d in devices}
+            # Attach compact `fw` metadata onto persisted Shelly store devices
             for item in items:
+                did = item.get("device_id")
+                if not did or did not in store_by_id:
+                    continue
                 fw_obj = {
                     "installed": item.get("installed_version"),
                     "latest": item.get("latest_version"),
@@ -3945,7 +3974,7 @@ class DeviceControllerManager:
                     "generation": item.get("generation"),
                 }
                 updated, changed = await self.store.update_runtime_state(
-                    item["device_id"],
+                    did,
                     extra={"fw": fw_obj},
                     persist=True,
                 )
@@ -3955,9 +3984,10 @@ class DeviceControllerManager:
                     )
 
             logger.info(
-                "Shelly-Firmware geprüft: %d Geräte, %d Update(s) verfügbar.",
+                "Shelly-Firmware geprüft: %d Geräte, %d Update(s) verfügbar (%d schlafend).",
                 len(items),
                 avail_cnt,
+                sleep_avail_cnt,
             )
             return report
         finally:
@@ -3980,11 +4010,22 @@ class DeviceControllerManager:
             if isinstance(item, dict) and item.get("device_id")
         }
 
-        selected: list[Device] = [
-            by_id[did]
-            for did in device_ids
-            if did in by_id and is_updatable_shelly(by_id[did])
-        ]
+        selected: list[Device] = []
+        for did in device_ids:
+            if did in by_id and is_updatable_shelly(by_id[did]):
+                selected.append(by_id[did])
+            elif did.startswith("shelly_smoke:"):
+                info = fw_by_id.get(did) or {}
+                ip = str(info.get("ip") or "").strip()
+                if ip:
+                    selected.append(
+                        Device(
+                            id=did,
+                            ip=ip,
+                            type="ha_smoke",
+                            name=str(info.get("name") or did),
+                        )
+                    )
         # Order: BLU TRVs first (0), regular Shellys (1), BLU Gateway last (2)
         selected.sort(
             key=lambda d: 0 if is_blu_trv_device(d) else (2 if is_blu_gateway_device(d) else 1)
@@ -4020,7 +4061,7 @@ class DeviceControllerManager:
                 wave_res = await asyncio.gather(*wave_tasks)
                 for dev, res in zip(wave, wave_res):
                     results.append(res)
-                    if res.get("ok"):
+                    if res.get("ok") and dev.id in by_id:
                         cur_fw = dict((dev.extra or {}).get("fw") or {})
                         cur_fw["updating"] = True
                         updated, _ = await self.store.update_runtime_state(

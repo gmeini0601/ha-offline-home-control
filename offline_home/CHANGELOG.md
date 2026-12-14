@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.20.0
+
+- **🧩 Vollständiges Shelly-Update-Center für alle ~34 Shellys (`shelly_ota.py`, `shelly_cloud.py`, `ha_rich.py`, `controllers.py`, `app.js`, `styles.css`):**
+  - **Alle Gerätetypen abgedeckt:** Neben *Gen1*, *Gen2/3*, *BLU Gateway* und *BLU TRVs* erfasst das Update-Center jetzt auch alle **6× Shelly Plus Smoke**, beide **Shelly Button1** (*Weiß* & *Schwarz*), sämtliche **Shelly BLU / BTHome-Sensoren** (*Door/Window*, *Motion*, *H&T*), **nur in Home Assistant vorhandene Shellys** (z. B. ausgesteckte *Plus Plug S*) sowie **Cloud-Fallback-Stände** für offline/schlafende Gen1- und Gen2-Geräte (inkl. sauberer MAC/IP-Deduplizierung).
+  - **Übersichtliche 5er-Gruppierung im Modal:** Unterteilt Ergebnisse in *Verfügbare Updates*, *Aktuelle Shellys*, **💤 Batterie- / Schlafmodus** (mit Akkustand, installierter FW, Wakeup-Hinweis und bernsteinfarbenem **`⬆ FW … · Wecken`**-Badge bei ausstehenden Updates), **📶 Bluetooth-Sensoren / BLU** (`BLE-App`-Hinweis für Updates über die Shelly Smart Control App) sowie *Offline / nicht erreichbar* (mit letztem bekannten FW-Stand).
+  - **Sicheres Update-Handling:** Schlafende Geräte zählen nicht fälschlich in die aktive Batch-Update-Anzahl hinein; aufgeweckte *Shelly Plus Smoke* und *Button1* lassen sich direkt über lokale HTTP/RPC-Endpunkte oder Home Assistant aktualisieren.
+
 ## 1.19.0
 
 - **📖 Einheitliche „?“-Hilfe-Funktion in allen 10 komplexen Detail-Kacheln & Kameras (`index.html`, `styles.css`, `app.js`):**

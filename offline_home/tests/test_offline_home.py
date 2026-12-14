@@ -6284,6 +6284,353 @@ def test_contextual_help_system_markup_and_coverage() -> None:
     assert ".fronius-help-block" not in styles_css
 
 
+def test_full_shelly_update_center_inventory() -> None:
+    """Verify full ~34 Shelly inventory: Cloud fw extraction, Plus Smoke, Button1, BLU sensors, HA-only Plugs, dedup, and modal UI."""
+    import socket
+    from app.shelly_cloud import (
+        ShellyCloudEntry,
+        ShellyCloudIndex,
+        parse_shelly_cloud_battery_status,
+    )
+    from app.shelly_ota import check_all_shelly_firmware
+
+    # 1) parse_shelly_cloud_battery_status: Gen2 getinfo/available_updates.stable, Gen1 fw_by_mac, BLU sensor detection
+    cloud_idx = ShellyCloudIndex(
+        by_mac={
+            "a0a3b3e6c73c": ShellyCloudEntry(room="Kellerflur", name="Rauchmelder Kellerflur"),
+            "349454772d7f": ShellyCloudEntry(room="Partykeller", name="Button Weiß"),
+            "485519d96397": ShellyCloudEntry(room="Garage", name="Button Schwarz"),
+            "b0c7de112233": ShellyCloudEntry(room="WC", name="BLU Door WC"),
+            "aabbcc112203": ShellyCloudEntry(room="Partykeller", name="Shelly Duo RGBW GU10 - 1"),
+        },
+        by_suffix={},
+        by_ip={},
+        cloud_device_count=5,
+        cloud_room_count=4,
+        names_by_mac={
+            "a0a3b3e6c73c": "Rauchmelder Kellerflur",
+            "349454772d7f": "Button Weiß",
+            "485519d96397": "Button Schwarz",
+            "b0c7de112233": "BLU Door WC",
+            "aabbcc112203": "Shelly Duo RGBW GU10 - 1",
+        },
+        fw_by_mac={"349454772d7f": "20230913-112234/v1.14.0"},
+    )
+    cloud_payload = {
+        "isok": True,
+        "data": {
+            "devices_status": {
+                "a0a3b3e6c73c": {
+                    "_dev_info": {"gen": "G2", "id": "a0a3b3e6c73c", "code": "SNSN-0031Z", "online": False},
+                    "smoke:0": {"alarm": False, "mute": False},
+                    "devicepower:0": {"battery": {"V": 3.0, "percent": 92}},
+                    "wifi": {"sta_ip": "192.168.178.64"},
+                    "getinfo": {"fw_info": {"ver": "1.4.4"}},
+                    "sys": {
+                        "mac": "A0A3B3E6C73C",
+                        "available_updates": {"stable": {"version": "1.5.1"}},
+                    },
+                },
+                "349454772d7f": {
+                    "_dev_info": {"gen": "G1", "id": "349454772d7f", "code": "SHBTN-1", "online": False},
+                    "bat": {"value": 65, "voltage": 3.9},
+                    "charger": False,
+                    "inputs": [{"input": 0, "event": "S", "event_cnt": 5}],
+                },
+                "b0c7de112233": {
+                    "_dev_info": {"gen": "GBLE", "id": "b0c7de112233", "code": "SBDW-002C", "online": True},
+                    "battery": 88,
+                    "sys": {"mac": "B0C7DE112233", "ver": "1.0.16"},
+                },
+                "aabbcc112203": {
+                    "_dev_info": {"gen": "G1", "id": "aabbcc112203", "code": "SHCB-1", "online": False},
+                    "update": {
+                        "old_version": "20230913-112234/v1.14.0",
+                        "new_version": "20231107-162800/v1.14.1",
+                        "has_update": True,
+                    },
+                },
+            }
+        },
+    }
+    parsed = parse_shelly_cloud_battery_status(cloud_payload, cloud_index=cloud_idx)
+    all_fw = parsed["all_firmware"]
+    assert all_fw["a0a3b3e6c73c"]["fw"] == "1.4.4"
+    assert all_fw["a0a3b3e6c73c"]["latest_fw"] == "1.5.1"
+    assert all_fw["a0a3b3e6c73c"]["has_update"] is True
+    assert all_fw["349454772d7f"]["fw"] == "20230913-112234/v1.14.0"
+    assert all_fw["b0c7de112233"]["is_blu_sensor"] is True
+    assert all_fw["b0c7de112233"]["fw"] == "1.0.16"
+    assert parsed["smoke_detectors"][0]["fw"] == "1.4.4"
+    assert parsed["smoke_detectors"][0]["latest_fw"] == "1.5.1"
+    assert parsed["smoke_detectors"][0]["has_update"] is True
+    assert parsed["buttons"][0]["fw"] == "20230913-112234/v1.14.0"
+
+    # 2) check_all_shelly_firmware across all Shelly classes + dedup
+    async def _run() -> None:
+        # Allocate a closed localhost port for instant ECONNREFUSED on offline/sleeping devices
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        closed_port = sock.getsockname()[1]
+        sock.close()
+
+        async def _rpc_handler(request: web.Request) -> web.Response:
+            path = request.path
+            host = request.host or ""
+            if path == "/rpc/Shelly.GetDeviceInfo":
+                if f":{port_gw}" in host:
+                    return web.json_response({"mac": "AABBCC112204", "ver": "1.4.4"})
+                return web.json_response({"mac": "AABBCC112201", "ver": "1.4.4"})
+            if path == "/rpc/Shelly.CheckForUpdate":
+                return web.json_response({"stable": {"version": "1.5.1"}})
+            if path == "/rpc/Shelly.GetStatus":
+                return web.json_response(
+                    {
+                        "sys": {
+                            "available_updates": {"stable": {"version": "1.5.1"}},
+                        }
+                    }
+                )
+            if path == "/rpc/BluTrv.GetStatus":
+                return web.json_response({"id": 200, "current_C": 21.0, "target_C": 21.5})
+            if path == "/rpc/BluTrv.GetRemoteDeviceInfo":
+                return web.json_response({"fw_ver": "v1.2.10", "latest_ver": "v1.2.12"})
+            if path == "/rpc/BluTrv.CheckForUpdates":
+                return web.json_response({"stable": {"version": "v1.2.12"}})
+            if path == "/ota/check":
+                return web.json_response({"status": "ok"})
+            if path == "/status":
+                return web.json_response(
+                    {
+                        "mac": "AABBCC112202",
+                        "update": {
+                            "status": "idle",
+                            "has_update": False,
+                            "old_version": "20230913-112234/v1.14.0",
+                            "new_version": "20230913-112234/v1.14.0",
+                        },
+                    }
+                )
+            if path == "/ota":
+                return web.json_response(
+                    {
+                        "status": "idle",
+                        "has_update": False,
+                        "old_version": "20230913-112234/v1.14.0",
+                        "new_version": "20230913-112234/v1.14.0",
+                    }
+                )
+            if path == "/settings":
+                return web.json_response({"fw": "20230913-112234/v1.14.0"})
+            return web.json_response({}, status=404)
+
+        app = web.Application()
+        app.router.add_get("/rpc/{method}", _rpc_handler)
+        app.router.add_post("/rpc/{method}", _rpc_handler)
+        app.router.add_get("/ota/check", _rpc_handler)
+        app.router.add_get("/status", _rpc_handler)
+        app.router.add_get("/ota", _rpc_handler)
+        app.router.add_get("/settings", _rpc_handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site_gen2 = web.TCPSite(runner, "127.0.0.1", 0)
+        site_gen1 = web.TCPSite(runner, "127.0.0.1", 0)
+        site_gw = web.TCPSite(runner, "127.0.0.1", 0)
+        await site_gen2.start()
+        await site_gen1.start()
+        await site_gw.start()
+        port_gen2 = site_gen2._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        port_gen1 = site_gen1._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        port_gw = site_gw._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+
+        try:
+            gen2_dev = Device(
+                id="shelly-gen2-1",
+                ip=f"127.0.0.1:{port_gen2}",
+                mac="aa:bb:cc:11:22:01",
+                type="shelly_gen2",
+                name="Plus Plug Küche",
+                room="Küche",
+            )
+            gen1_dev = Device(
+                id="shelly-gen1-1",
+                ip=f"127.0.0.1:{port_gen1}",
+                mac="aa:bb:cc:11:22:02",
+                type="shelly_gen1",
+                name="Schalter Flur",
+                room="Flur",
+            )
+            offline_bulb = Device(
+                id="shelly-bulb-off",
+                ip=f"127.0.0.10:{closed_port}",
+                mac="aa:bb:cc:11:22:03",
+                type="shelly_gen1",
+                name="Shelly Duo RGBW GU10 - 1",
+                room="Partykeller",
+            )
+            blu_gw = Device(
+                id="shelly-blu-gw",
+                ip=f"127.0.0.1:{port_gw}",
+                mac="aa:bb:cc:11:22:04",
+                type="shelly_gen2",
+                name="BLU Gateway",
+                room="Heizungskeller",
+                extra={
+                    "blu_gateway": {
+                        "sensors": [
+                            {"id": "bthome_sensor_2233", "name": "BLU Door WC", "room": "WC", "battery_pct": 88},
+                            {"id": "bthome_sensor_2234", "address": "b0:c7:de:11:22:34", "name": "BLU Door Eingang", "room": "Flur", "battery": 95},
+                            {"id": "bthome_sensor_2235", "address": "b0:c7:de:11:22:35", "name": "BLU Motion Bar", "room": "Partykeller", "battery": 90},
+                            {"id": "bthome_sensor_2236", "address": "b0:c7:de:11:22:36", "name": "BLU HT Eingang", "room": "Flur", "battery": 84},
+                            {"id": "bthome_sensor_2237", "address": "b0:c7:de:11:22:37", "name": "BLU HT Keller", "room": "Kellerflur", "battery": 100},
+                        ]
+                    }
+                },
+            )
+            blu_trv = Device(
+                id="climate.shellyblutrv_aabbcc112205",
+                ip="127.0.0.20",
+                mac="aa:bb:cc:11:22:05",
+                type="ha_climate",
+                model="Shelly BLU TRV",
+                name="Heizkörper Partykeller",
+                room="Partykeller",
+                extra={"blu_gw_ip": f"127.0.0.1:{port_gw}", "blu_trv_id": 200, "fw_ver": "v1.2.10"},
+            )
+            smoke_group = Device(
+                id="ha_smoke_group",
+                ip="",
+                type="ha_smoke",
+                name="Rauchmelder (6)",
+                room="Haus",
+                extra={
+                    "detectors": [
+                        {"id": "a0a3b3e6c73c", "mac": "A0:A3:B3:E6:C7:3C", "name": "Rauchmelder Kellerflur", "room": "Kellerflur", "ip": f"127.0.0.11:{closed_port}", "battery_pct": 92, "fw": "1.4.4", "latest_fw": "1.5.1", "has_update": True},
+                        {"id": "a0a3b3b830fc", "mac": "A0:A3:B3:B8:30:FC", "name": "Rauchmelder Schlafzimmer", "room": "Schlafzimmer", "ip": f"127.0.0.12:{closed_port}", "battery_pct": 95, "fw": "1.4.4"},
+                        {"id": "a0a3b3b98b3c", "mac": "A0:A3:B3:B9:8B:3C", "name": "Rauchmelder Flur OG", "room": "Flur OG", "ip": f"127.0.0.13:{closed_port}", "battery_pct": 98, "fw": "1.4.4"},
+                        {"id": "a0a3b3b85f80", "mac": "A0:A3:B3:B8:5F:80", "name": "Rauchmelder Marcus", "room": "Marcus", "ip": f"127.0.0.14:{closed_port}", "battery_pct": 97, "fw": "1.4.4"},
+                        {"id": "a0a3b3b83894", "mac": "A0:A3:B3:B8:38:94", "name": "Rauchmelder Partykeller", "room": "Partykeller", "ip": f"127.0.0.15:{closed_port}", "battery_pct": 91, "fw": "1.4.4"},
+                        {"id": "a0a3b3b987e8", "mac": "A0:A3:B3:B9:87:E8", "name": "Rauchmelder Heizungskeller", "room": "Heizungskeller", "ip": f"127.0.0.16:{closed_port}", "battery_pct": 90, "fw": "1.4.4"},
+                    ]
+                },
+            )
+            btn_white = Device(
+                id="button_white",
+                ip=f"127.0.0.17:{closed_port}",
+                mac="34:94:54:77:2d:7f",
+                type="shelly_button",
+                name="Shelly Button Weiß",
+                room="Partykeller",
+                extra={"battery_pct": 65, "fw": "v1.14.0"},
+            )
+            btn_black = Device(
+                id="button_black",
+                ip=f"127.0.0.18:{closed_port}",
+                mac="48:55:19:d9:63:97",
+                type="shelly_button",
+                name="Shelly Button Schwarz",
+                room="Garage",
+                extra={"battery_pct": 87, "fw": "v1.14.0"},
+            )
+
+            ha_states = {
+                # HA-only unplugged Plus Plug S
+                "update.shellyplusplugs_b0b21cec9acc_firmware": {
+                    "entity_id": "update.shellyplusplugs_b0b21cec9acc_firmware",
+                    "state": "unavailable",
+                    "attributes": {
+                        "friendly_name": "Shelly Plus Plug S Reserve Firmware",
+                        "installed_version": "1.7.5",
+                        "latest_version": "1.7.5",
+                    },
+                },
+                # Duplicate update entity for gen2_dev -> must be deduplicated
+                "update.shellyplusplugs_aabbcc112201_firmware": {
+                    "entity_id": "update.shellyplusplugs_aabbcc112201_firmware",
+                    "state": "on",
+                    "attributes": {
+                        "friendly_name": "Plus Plug Küche Firmware",
+                        "installed_version": "1.4.4",
+                        "latest_version": "1.5.1",
+                    },
+                },
+            }
+
+            async with aiohttp.ClientSession() as sess:
+                items = await check_all_shelly_firmware(
+                    sess,
+                    [gen2_dev, gen1_dev, offline_bulb, blu_gw, blu_trv, smoke_group, btn_white, btn_black],
+                    ha_states=ha_states,
+                    cloud_firmware=all_fw,
+                    timeout=1.5,
+                )
+        finally:
+            await runner.cleanup()
+
+        gens = [i.get("generation") for i in items]
+        assert gens.count("plus_smoke") == 6
+        assert gens.count("button") == 2
+        assert gens.count("blu_sensor") == 5
+        assert "gen1" in gens
+        assert "gen2" in gens
+        assert "blu_trv" in gens
+
+        # Deduplication check: no duplicate device_id or duplicate compact MACs
+        ids = [i["device_id"] for i in items]
+        assert len(ids) == len(set(ids))
+        assert ids.count("shelly_ha:b0b21cec9acc") == 1
+        assert "shelly_ha:aabbcc112201" not in ids
+
+        by_id = {i["device_id"]: i for i in items}
+        # Offline Gen1 bulb inherits last-known FW from Cloud
+        assert by_id["shelly-bulb-off"]["online"] is False
+        assert by_id["shelly-bulb-off"]["installed_version"] == "v1.14.0"
+        assert by_id["shelly-bulb-off"]["latest_version"] == "v1.14.1"
+        assert by_id["shelly-bulb-off"]["has_update"] is True
+        # Plus Smoke & Button1 flagged sleeping (not offline/active)
+        assert by_id["shelly_smoke:a0a3b3e6c73c"]["sleeping"] is True
+        assert by_id["shelly_smoke:a0a3b3e6c73c"]["has_update"] is True
+        assert by_id["button_white"]["sleeping"] is True
+        assert by_id["button_white"]["installed_version"] == "v1.14.0"
+        # BLU sensors flagged is_ble_only + ota_supported=False
+        assert by_id["shelly_blu:b0c7de112233"]["is_ble_only"] is True
+        assert by_id["shelly_blu:b0c7de112233"]["ota_supported"] is False
+        assert by_id["shelly_blu:b0c7de112233"]["installed_version"] == "1.0.16"
+        # HA-only unplugged Plug S keeps 1.7.5
+        assert by_id["shelly_ha:b0b21cec9acc"]["installed_version"] == "1.7.5"
+        assert by_id["shelly-gen1-1"]["online"] is True
+        assert by_id["shelly-gen1-1"]["installed_version"] == "v1.14.0"
+
+    asyncio.run(_run())
+
+    # 3) Frontend JS & CSS markers for sleeping, BLE sensors, and gen badges
+    static_dir = Path(__file__).resolve().parent.parent / "app" / "static"
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+    for js_token in (
+        "bleSensors",
+        "sleeping",
+        "fw-pill-sleep",
+        "fw-pill-ble",
+        "fw-pill-upd-sleep",
+        '"Plus Smoke"',
+        '"Button1"',
+        '"BLU Sensor"',
+    ):
+        assert js_token in app_js
+
+    for css_token in (
+        ".fw-pill-sleep",
+        ".fw-pill-ble",
+        ".fw-pill-upd-sleep",
+        'html[data-theme="light"] .fw-pill-sleep',
+        'html[data-theme="light"] .fw-pill-ble',
+    ):
+        assert css_token in styles_css
+
+
+
 
 
 

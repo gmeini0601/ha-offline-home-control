@@ -10388,26 +10388,51 @@
           })
         : "noch nicht geprüft";
 
+    const withUpdate = items.filter((i) => i.has_update && i.online && i.ota_supported !== false);
+    const upToDate = items.filter((i) => !i.has_update && i.online && !i.is_ble_only && !i.sleeping);
+    const sleeping = items.filter((i) => i.sleeping && !i.online && !i.is_ble_only);
+    const bleSensors = items.filter((i) => Boolean(i.is_ble_only));
+    const offline = items.filter((i) => !i.online && !i.sleeping && !i.is_ble_only);
+    const onlineCount = withUpdate.length + upToDate.length;
+
     if (elShellyFwSubtitle) {
-      elShellyFwSubtitle.textContent = shellyFwLoading
-        ? "Prüfe alle Shellys im Heimnetz…"
-        : `${items.length} Shellys · Stand: ${checkedLabel}`;
+      if (shellyFwLoading) {
+        elShellyFwSubtitle.textContent = "Prüfe alle Shellys im Heimnetz…";
+      } else if (!items.length) {
+        elShellyFwSubtitle.textContent = `0 Shellys · Stand: ${checkedLabel}`;
+      } else {
+        const subParts = [`${items.length} Shellys`];
+        if (onlineCount) subParts.push(`${onlineCount} aktiv`);
+        if (sleeping.length) subParts.push(`${sleeping.length} Batterie`);
+        if (bleSensors.length) subParts.push(`${bleSensors.length} BLU`);
+        if (offline.length) subParts.push(`${offline.length} Offline`);
+        elShellyFwSubtitle.textContent = `${subParts.join(" · ")} · Stand: ${checkedLabel}`;
+      }
     }
 
     if (shellyFwLoading && !items.length) {
-      elShellyFwBody.innerHTML = `<div class="blu-empty">🔍 Prüfe alle Shellys (Gen1, Gen2/3, BLU Gateway &amp; BLU TRVs)…</div>`;
+      elShellyFwBody.innerHTML = `<div class="blu-empty">🔍 Prüfe alle Shellys (Gen1, Gen2/3, Plus Smoke, Button1, BLU Gateway, TRVs &amp; BLU-Sensoren)…</div>`;
       return;
     }
 
-    const withUpdate = items.filter((i) => i.has_update && i.online);
-    const upToDate = items.filter((i) => !i.has_update && i.online);
-    const offline = items.filter((i) => !i.online);
     const selCount = [...shellyFwSelectedIds].filter((id) =>
       withUpdate.some((u) => u.device_id === id && !u.updating)
     ).length;
 
     const genBadge = (g, isGw) =>
-      isGw ? "BLU GW" : g === "blu_trv" ? "BLU TRV" : g === "gen1" ? "Gen1" : "Gen2/3";
+      isGw
+        ? "BLU GW"
+        : g === "blu_trv"
+          ? "BLU TRV"
+          : g === "plus_smoke"
+            ? "Plus Smoke"
+            : g === "button"
+              ? "Button1"
+              : g === "blu_sensor"
+                ? "BLU Sensor"
+                : g === "gen1"
+                  ? "Gen1"
+                  : "Gen2/3";
 
     const updateRowsHtml = withUpdate.length
       ? withUpdate
@@ -10451,19 +10476,68 @@
       )
       .join("");
 
+    const sleepingRowsHtml = sleeping
+      .map((item) => {
+        const battStr = item.battery_pct != null ? ` · 🔋 ${Math.round(Number(item.battery_pct))}%` : "";
+        const fwStr = item.installed_version ? ` · FW ${escapeHtml(item.installed_version)}` : "";
+        const subText = `${escapeHtml(item.room || item.ip || "Schlafmodus")}${battStr}${fwStr}`;
+        const pillHtml =
+          item.has_update && item.latest_version
+            ? `<span class="fw-pill-upd-sleep" title="Gerät kurz per Taste aufwecken, dann erneut prüfen &amp; updaten">⬆ FW ${escapeHtml(item.latest_version)} · Wecken</span>`
+            : `<span class="fw-pill-sleep">💤 Schlafmodus</span>`;
+        return `
+          <div class="fw-item-row${item.has_update ? " has-update" : ""}">
+            <div class="fw-item-info">
+              <span class="fw-item-name">${escapeHtml(item.name)} <span class="fw-gen-tag">${genBadge(item.generation, item.is_blu_gateway)}</span></span>
+              <span class="fw-item-sub">${subText}</span>
+            </div>
+            ${pillHtml}
+          </div>
+        `;
+      })
+      .join("");
+
+    const bleRowsHtml = bleSensors
+      .map((item) => {
+        const battStr = item.battery_pct != null ? ` · 🔋 ${Math.round(Number(item.battery_pct))}%` : "";
+        const fwStr = item.installed_version
+          ? item.has_update && item.latest_version
+            ? ` · FW ${escapeHtml(item.installed_version)} → ${escapeHtml(item.latest_version)}`
+            : ` · FW ${escapeHtml(item.installed_version)}`
+          : " · FW über Bluetooth";
+        const subText = `${escapeHtml(item.room || "Bluetooth LE")}${battStr}${fwStr}`;
+        return `
+          <div class="fw-item-row">
+            <div class="fw-item-info">
+              <span class="fw-item-name">${escapeHtml(item.name)} <span class="fw-gen-tag">${genBadge(item.generation, item.is_blu_gateway)}</span></span>
+              <span class="fw-item-sub">${subText}</span>
+            </div>
+            <span class="fw-pill-ble">BLE-App</span>
+          </div>
+        `;
+      })
+      .join("");
+
     const offRowsHtml = offline
-      .map(
-        (item) => `
+      .map((item) => {
+        const fwPart = item.installed_version
+          ? item.has_update && item.latest_version
+            ? `FW ${escapeHtml(item.installed_version)} → ${escapeHtml(item.latest_version)} · `
+            : `FW ${escapeHtml(item.installed_version)} · `
+          : "";
+        return `
           <div class="fw-item-row is-offline">
             <div class="fw-item-info">
               <span class="fw-item-name">${escapeHtml(item.name)} <span class="fw-gen-tag">${genBadge(item.generation, item.is_blu_gateway)}</span></span>
-              <span class="fw-item-sub">${escapeHtml(item.room || item.ip || "")} · Nicht erreichbar</span>
+              <span class="fw-item-sub">${escapeHtml(item.room || item.ip || "")} · ${fwPart}Nicht erreichbar</span>
             </div>
             <span class="fw-pill-off">Offline</span>
           </div>
-        `
-      )
+        `;
+      })
       .join("");
+
+    const sleepAvailCount = sleeping.filter((i) => i.has_update).length;
 
     elShellyFwBody.innerHTML = `
       <div class="detail-section">
@@ -10502,6 +10576,34 @@
               <details class="detail-collapsible" ${withUpdate.length === 0 ? "open" : ""}>
                 <summary class="detail-collapsible-summary">✓ Aktuelle Shellys (${upToDate.length})</summary>
                 <div class="detail-collapsible-body fw-list">${okRowsHtml}</div>
+              </details>
+            </div>`
+          : ""
+      }
+
+      ${
+        sleeping.length
+          ? `<div class="detail-section">
+              <details class="detail-collapsible" ${sleepAvailCount > 0 ? "open" : ""}>
+                <summary class="detail-collapsible-summary">💤 Batterie- / Schlafmodus (${sleeping.length}${sleepAvailCount ? ` · ${sleepAvailCount} Update` : ""})</summary>
+                <div class="detail-collapsible-body">
+                  <div class="fw-hint">💤 Batteriebetriebene Shellys schlafen zur Stromersparnis. Für ein Update kurz die Taste am Gerät drücken (aufwecken) und danach erneut prüfen.</div>
+                  <div class="fw-list">${sleepingRowsHtml}</div>
+                </div>
+              </details>
+            </div>`
+          : ""
+      }
+
+      ${
+        bleSensors.length
+          ? `<div class="detail-section">
+              <details class="detail-collapsible">
+                <summary class="detail-collapsible-summary">📶 Bluetooth-Sensoren / BLU (${bleSensors.length})</summary>
+                <div class="detail-collapsible-body">
+                  <div class="fw-hint">📶 Reine Bluetooth-Sensoren (Door/Window, Motion, H&amp;T) werden direkt per Bluetooth über die <strong>Shelly Smart Control App</strong> aktualisiert.</div>
+                  <div class="fw-list">${bleRowsHtml}</div>
+                </div>
               </details>
             </div>`
           : ""
