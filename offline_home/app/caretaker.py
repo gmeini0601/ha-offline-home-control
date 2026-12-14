@@ -480,6 +480,11 @@ def sanitize_caretaker_config(
         if "heating_restore_on_return" in pr_in:
             pr["heating_restore_on_return"] = bool(pr_in["heating_restore_on_return"])
 
+    prev_ga_inact = int(cfg["garage"].get("inactivity_minutes") or 20)
+    prev_ga_eve = str(cfg["garage"].get("evening_check_time") or "21:00")
+    ga_inact_override: int | None = None
+    ga_eve_override: str | None = None
+
     if isinstance(raw.get("garage"), dict):
         ga_in = raw["garage"]
         ga = cfg["garage"]
@@ -488,12 +493,18 @@ def sanitize_caretaker_config(
         if "inactivity_minutes" in ga_in:
             v = _safe_int(ga_in["inactivity_minutes"])
             if v is not None:
-                ga["inactivity_minutes"] = max(1, min(240, v))
-                cfg["watchers"]["garage_doors"]["params"]["inactivity_minutes"] = ga["inactivity_minutes"]
+                clamped_v = max(1, min(240, v))
+                ga["inactivity_minutes"] = clamped_v
+                cfg["watchers"]["garage_doors"]["params"]["inactivity_minutes"] = clamped_v
+                if clamped_v != prev_ga_inact:
+                    ga_inact_override = clamped_v
         if "evening_check_time" in ga_in:
             h, m = _parse_hhmm(ga_in["evening_check_time"], (21, 0))
-            ga["evening_check_time"] = f"{h:02d}:{m:02d}"
-            cfg["watchers"]["garage_doors"]["params"]["evening_check_time"] = ga["evening_check_time"]
+            formatted_eve = f"{h:02d}:{m:02d}"
+            ga["evening_check_time"] = formatted_eve
+            cfg["watchers"]["garage_doors"]["params"]["evening_check_time"] = formatted_eve
+            if formatted_eve != prev_ga_eve:
+                ga_eve_override = formatted_eve
         if isinstance(ga_in.get("door_invert"), dict):
             ga["door_invert"] = {
                 str(k): bool(v) for k, v in ga_in["door_invert"].items() if str(k).strip()
@@ -561,14 +572,26 @@ def sanitize_caretaker_config(
                         base_params[pk] = str(pv or "").strip()
                 cur_w["params"] = base_params
 
-        # Keep garage shortcuts synchronized with garage_doors watcher params
+        # Keep garage shortcuts synchronized with garage_doors watcher params without
+        # letting a stale watcher param clobber a freshly edited garage field.
         gd_p = cfg["watchers"]["garage_doors"]["params"]
         if "inactivity_minutes" in gd_p:
-            cfg["garage"]["inactivity_minutes"] = int(gd_p["inactivity_minutes"])
+            wp_inact = max(1, min(240, int(gd_p["inactivity_minutes"])))
+            if ga_inact_override is not None and wp_inact == prev_ga_inact:
+                final_inact = ga_inact_override
+            else:
+                final_inact = wp_inact
+            cfg["garage"]["inactivity_minutes"] = final_inact
+            gd_p["inactivity_minutes"] = final_inact
         if "evening_check_time" in gd_p:
             h, m = _parse_hhmm(gd_p["evening_check_time"], (21, 0))
-            cfg["garage"]["evening_check_time"] = f"{h:02d}:{m:02d}"
-            gd_p["evening_check_time"] = cfg["garage"]["evening_check_time"]
+            wp_eve = f"{h:02d}:{m:02d}"
+            if ga_eve_override is not None and wp_eve == prev_ga_eve:
+                final_eve = ga_eve_override
+            else:
+                final_eve = wp_eve
+            cfg["garage"]["evening_check_time"] = final_eve
+            gd_p["evening_check_time"] = final_eve
 
     return cfg
 

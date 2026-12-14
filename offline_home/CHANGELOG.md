@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.21.3
+- **Hausmeister Bugfix (`Kamera-Inaktivität`):** Die Zeit für die Garagenkamera-Inaktivität (sowie die Abend-Check-Uhrzeit) wird jetzt beim Ändern und Speichern sauber zwischen dem Garagen-Bereich und dem `Garagentore offen`-Wächter synchronisiert und springt nicht mehr auf 20 Min. zurück. Mindestwert auf 1 Min. angeglichen; leere Zahlenfelder beim Tippen werden sauber behandelt.
+
 ## 1.21.2
 
 - **🕒 Zuverlässige Uhrzeit-Auswahl (Stunde : Minute) im Hausmeister (`app.js`, `styles.css`):**

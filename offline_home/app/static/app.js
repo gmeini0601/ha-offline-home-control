@@ -11688,7 +11688,7 @@
           </label>
           <label class="caretaker-field">
             <span>Kamera-Inaktivität (Min.)</span>
-            <input type="number" min="5" max="240" step="1" value="${escapeHtml(String(ga.inactivity_minutes ?? 20))}" data-ct-ga-num="inactivity_minutes">
+            <input type="number" min="1" max="240" step="1" value="${escapeHtml(String(ga.inactivity_minutes ?? 20))}" data-ct-ga-num="inactivity_minutes">
           </label>
           ${renderCaretakerTimePicker(ga.evening_check_time || "21:00", "garage:evening_check_time", "Abend-Check Uhrzeit")}
           <label class="caretaker-field">
@@ -11916,6 +11916,13 @@
               const gw = (caretakerDraft.watchers.garage_doors = caretakerDraft.watchers.garage_doors || {});
               gw.params = gw.params || {};
               gw.params.evening_check_time = hhmm;
+              const mirror = elCaretakerBody.querySelector('[data-ct-time-group="wparam:garage_doors|evening_check_time"]');
+              if (mirror) {
+                const mh = mirror.querySelector('[data-ct-time-part="h"]');
+                const mmSel = mirror.querySelector('[data-ct-time-part="m"]');
+                if (mh) mh.value = hh;
+                if (mmSel) mmSel.value = mm;
+              }
             }
             modified = true;
           } else if (spec.startsWith("wparam:")) {
@@ -11927,6 +11934,13 @@
             if (wid === "garage_doors" && pkey === "evening_check_time") {
               const ga = (caretakerDraft.garage = caretakerDraft.garage || {});
               ga.evening_check_time = hhmm;
+              const mirror = elCaretakerBody.querySelector('[data-ct-time-group="garage:evening_check_time"]');
+              if (mirror) {
+                const mh = mirror.querySelector('[data-ct-time-part="h"]');
+                const mmSel = mirror.querySelector('[data-ct-time-part="m"]');
+                if (mh) mh.value = hh;
+                if (mmSel) mmSel.value = mm;
+              }
             }
             modified = true;
           }
@@ -11935,7 +11949,8 @@
         caretakerDraft[target.dataset.ctPath] = Boolean(target.checked);
         modified = true;
       } else if (target.dataset.ctNum) {
-        const n = Number(target.value);
+        const rawVal = String(target.value ?? "").trim();
+        const n = rawVal === "" ? NaN : Number(rawVal);
         if (!Number.isNaN(n)) {
           caretakerDraft[target.dataset.ctNum] = n;
           modified = true;
@@ -11979,14 +11994,16 @@
         modified = true;
       } else if (target.dataset.ctPrNum) {
         const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
-        const n = Number(target.value);
+        const rawVal = String(target.value ?? "").trim();
+        const n = rawVal === "" ? NaN : Number(rawVal);
         if (!Number.isNaN(n)) {
           pr[target.dataset.ctPrNum] = Math.round(n);
           modified = true;
         }
       } else if (target.dataset.ctPrFloat) {
         const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
-        const n = Number(target.value);
+        const rawVal = String(target.value ?? "").trim();
+        const n = rawVal === "" ? NaN : Number(rawVal);
         if (!Number.isNaN(n)) {
           pr[target.dataset.ctPrFloat] = n;
           modified = true;
@@ -12000,10 +12017,21 @@
         ga[target.dataset.ctGaStr] = String(target.value || "");
         modified = true;
       } else if (target.dataset.ctGaNum) {
+        const gaKey = target.dataset.ctGaNum;
         const ga = (caretakerDraft.garage = caretakerDraft.garage || {});
-        const n = Number(target.value);
+        const rawVal = String(target.value ?? "").trim();
+        const n = rawVal === "" ? NaN : Number(rawVal);
         if (!Number.isNaN(n)) {
-          ga[target.dataset.ctGaNum] = Math.round(n);
+          const rounded = Math.round(n);
+          ga[gaKey] = rounded;
+          if (gaKey === "inactivity_minutes") {
+            caretakerDraft.watchers = caretakerDraft.watchers || {};
+            const gw = (caretakerDraft.watchers.garage_doors = caretakerDraft.watchers.garage_doors || {});
+            gw.params = gw.params || {};
+            gw.params.inactivity_minutes = rounded;
+            const mirror = elCaretakerBody.querySelector('[data-ct-wparam="garage_doors|inactivity_minutes"]');
+            if (mirror && mirror !== target) mirror.value = String(rounded);
+          }
           modified = true;
         }
       } else if (target.dataset.ctGaBool) {
@@ -12029,7 +12057,8 @@
         if (field === "enabled" || field === "emergency") {
           w[field] = Boolean(target.checked);
         } else if (field === "cooldown_min") {
-          const n = Number(target.value);
+          const rawVal = String(target.value ?? "").trim();
+          const n = rawVal === "" ? NaN : Number(rawVal);
           if (!Number.isNaN(n)) w[field] = Math.round(n);
         } else {
           w[field] = String(target.value || "push");
@@ -12042,13 +12071,24 @@
         w.params = w.params || {};
         if (target.dataset.ptype === "bool") {
           w.params[pkey] = Boolean(target.checked);
+          modified = true;
         } else if (target.dataset.ptype === "time") {
           w.params[pkey] = String(target.value || "21:00");
+          modified = true;
         } else {
-          const n = Number(target.value);
-          if (!Number.isNaN(n)) w.params[pkey] = n;
+          const rawVal = String(target.value ?? "").trim();
+          const n = rawVal === "" ? NaN : Number(rawVal);
+          if (!Number.isNaN(n)) {
+            w.params[pkey] = n;
+            if (wid === "garage_doors" && pkey === "inactivity_minutes") {
+              const ga = (caretakerDraft.garage = caretakerDraft.garage || {});
+              ga.inactivity_minutes = Math.round(n);
+              const mirror = elCaretakerBody.querySelector('[data-ct-ga-num="inactivity_minutes"]');
+              if (mirror && mirror !== target) mirror.value = String(Math.round(n));
+            }
+            modified = true;
+          }
         }
-        modified = true;
       }
 
       if (modified) {

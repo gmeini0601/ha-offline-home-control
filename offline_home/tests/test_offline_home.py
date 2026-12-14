@@ -7193,8 +7193,11 @@ async def test_caretaker_api_and_admin_only_ui_markers(tmp_path: Path) -> None:
             "/api/caretaker/config",
             json={
                 "config": {
-                    "garage": {"door_invert": {"tor-1": True}, "action_mode": "push"},
-                    "watchers": {"byd_health": {"params": {"max_cell_delta_mv": 135}}},
+                    "garage": {"door_invert": {"tor-1": True}, "action_mode": "push", "inactivity_minutes": 10},
+                    "watchers": {
+                        "byd_health": {"params": {"max_cell_delta_mv": 135}},
+                        "garage_doors": {"params": {"inactivity_minutes": 20}},
+                    },
                 }
             },
         )
@@ -7202,6 +7205,23 @@ async def test_caretaker_api_and_admin_only_ui_markers(tmp_path: Path) -> None:
         upd = r_put.json()
         assert upd["config"]["watchers"]["byd_health"]["params"]["max_cell_delta_mv"] == 135
         assert upd["config"]["garage"]["door_invert"]["tor-1"] is True
+        assert upd["config"]["garage"]["inactivity_minutes"] == 10
+        assert upd["config"]["watchers"]["garage_doors"]["params"]["inactivity_minutes"] == 10
+
+        # Updating from watcher params while garage holds previous value also syncs both
+        r_put2 = client.put(
+            "/api/caretaker/config",
+            json={
+                "config": {
+                    "garage": {"inactivity_minutes": 10},
+                    "watchers": {"garage_doors": {"params": {"inactivity_minutes": 7}}},
+                }
+            },
+        )
+        assert r_put2.status_code == 200
+        upd2 = r_put2.json()
+        assert upd2["config"]["garage"]["inactivity_minutes"] == 7
+        assert upd2["config"]["watchers"]["garage_doors"]["params"]["inactivity_minutes"] == 7
 
         r_chk = client.post("/api/caretaker/check", json={"allow_actions": False})
         assert r_chk.status_code == 200
