@@ -257,6 +257,8 @@
     ha_climate: "Heizung / Thermostat",
     ha_powerstation: "Powerstation (Bluetti)",
     ha_pc: "Computer (Wake-on-LAN)",
+    ha_smoke: "Rauchmelder (Shelly Plus Smoke)",
+    shelly_button: "Shelly Button1 (Taster)",
   };
 
   function isSwitchable(device) {
@@ -290,7 +292,9 @@
       device.type === "ha_wallbox" ||
       device.type === "ha_climate" ||
       device.type === "ha_powerstation" ||
-      device.type === "ha_pc"
+      device.type === "ha_pc" ||
+      device.type === "ha_smoke" ||
+      device.type === "shelly_button"
     );
   }
 
@@ -301,6 +305,8 @@
       device.type === "ha_climate" ||
       device.type === "ha_powerstation" ||
       device.type === "ha_pc" ||
+      device.type === "ha_smoke" ||
+      device.type === "shelly_button" ||
       hasCapability(device, "blu_gateway") ||
       hasCapability(device, "printer_ink") ||
       hasCapability(device, "router_guest_wifi")
@@ -422,6 +428,23 @@
         <rect x="3" y="4" width="18" height="12" rx="2"/>
         <path d="M8 20h8"/>
         <path d="M12 16v4"/>
+      </svg>`;
+    }
+
+    if (device.type === "ha_smoke") {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9"/>
+        <circle cx="12" cy="12" r="5"/>
+        <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/>
+        <path d="M12 3v2M12 19v2M3 12h2M19 12h2"/>
+      </svg>`;
+    }
+
+    if (device.type === "shelly_button") {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="4" width="16" height="16" rx="5"/>
+        <circle cx="12" cy="12" r="4"/>
+        <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/>
       </svg>`;
     }
 
@@ -588,13 +611,18 @@
     { id: "climate", label: "Heizung & Klima", shortLabel: "Heizung", icon: "🌡️" },
     { id: "energy", label: "Energie & Laden", shortLabel: "Energie", icon: "☀️" },
     { id: "camera", label: "Kameras", shortLabel: "Kameras", icon: "📷" },
+    { id: "safety", label: "Sicherheit & Taster", shortLabel: "Sicherheit", icon: "🛡️" },
     { id: "network", label: "Netzwerk & Gateways", shortLabel: "Netzwerk", icon: "🌐" },
     { id: "media", label: "Medien, PC & Drucker", shortLabel: "Medien & PC", icon: "🖥️" },
   ];
   const DEVICE_CATEGORY_IDS = new Set(DEVICE_CATEGORIES.map((c) => c.id));
 
   function getCategoryMeta(catId) {
-    return DEVICE_CATEGORIES.find((c) => c.id === catId) || DEVICE_CATEGORIES[5];
+    return (
+      DEVICE_CATEGORIES.find((c) => c.id === catId) ||
+      DEVICE_CATEGORIES.find((c) => c.id === "network") ||
+      DEVICE_CATEGORIES[0]
+    );
   }
 
   function getDeviceCategory(device) {
@@ -605,6 +633,7 @@
     }
     const type = String(device.type || "").toLowerCase();
     if (type === "ha_camera") return "camera";
+    if (type === "ha_smoke" || type === "shelly_button") return "safety";
     if (type === "ha_climate") return "climate";
     if (type === "fronius" || type === "ha_wallbox" || type === "ha_powerstation") return "energy";
     if (type === "ha_pc" || hasCapability(device, "printer_ink")) return "media";
@@ -621,6 +650,9 @@
       return "switch";
     }
 
+    if (/(rauchmelder|smoke|taster|button|alarm|sirene|sicherheit)/.test(hay)) {
+      return "safety";
+    }
     if (/(fronius|wattpilot|bluetti|symo|gen\s?24|solar|wechselrichter)/.test(hay)) {
       return "energy";
     }
@@ -639,11 +671,19 @@
     const cat = getCategoryMeta(getDeviceCategory(device));
     const isOnline = device.online !== false;
     const isActive = isOnline && device.is_on === true;
+    const extra = device.extra || {};
+    const detectorTokens =
+      device.type === "ha_smoke" && Array.isArray(extra.detectors)
+        ? extra.detectors
+            .map((det) => `${det.name || ""} ${det.room || ""} ${det.ip || ""} ${det.mac || ""}`)
+            .join(" ")
+        : "";
     const statusTokens = [
       isOnline ? "online" : "offline",
       isActive ? "aktiv an ein eingeschaltet" : "aus ausgeschaltet",
       device.favorite ? "favorit stern" : "",
       device.is_new ? "neu" : "",
+      detectorTokens,
     ].join(" ");
     const haystack = [
       device.name || "",
@@ -1630,6 +1670,23 @@
           tileClasses.push("type-pc");
           if (!isOn && extra.pc_state === "standby") tileClasses.push("is-standby");
         }
+        else if (device.type === "ha_smoke") {
+          tileClasses.push("type-smoke");
+          if ((extra.alarm_count || 0) > 0) tileClasses.push("is-alarm");
+          else if (
+            (extra.low_battery_count || 0) > 0 ||
+            (extra.offline_count || 0) > 0 ||
+            (extra.mute_count || 0) > 0
+          ) {
+            tileClasses.push("is-warn");
+          }
+        }
+        else if (device.type === "shelly_button") {
+          tileClasses.push("type-button");
+          if (extra.button_color === "white") tileClasses.push("is-button-white");
+          else if (extra.button_color === "black") tileClasses.push("is-button-black");
+          if (extra.low_battery) tileClasses.push("is-warn");
+        }
         else if (!switchable) tileClasses.push("type-web");
         if (!isOnline) tileClasses.push("is-offline");
         if (isBusy) tileClasses.push("is-busy");
@@ -1794,6 +1851,44 @@
           if (isOnline && pvVal !== null) {
             rightBadgeHtml = `<span class="tile-power" title="Aktuelle PV-Erzeugung">PV ${escapeHtml(pvVal)}</span>`;
           }
+        } else if (device.type === "ha_smoke") {
+          const total = typeof extra.total_count === "number" ? extra.total_count : (Array.isArray(extra.detectors) ? extra.detectors.length : 0);
+          const okCnt = typeof extra.ok_count === "number" ? extra.ok_count : total;
+          const alarmCnt = extra.alarm_count || 0;
+          const offCnt = extra.offline_count || 0;
+          const lowCnt = extra.low_battery_count || 0;
+          if (alarmCnt > 0) {
+            stateLabel = `🔥 RAUCHALARM (${alarmCnt})`;
+          } else if (offCnt > 0 || lowCnt > 0) {
+            stateLabel = `${okCnt}/${total} OK`;
+          } else if (total > 0) {
+            stateLabel = `Alle ${total} OK`;
+          } else {
+            stateLabel = "Aktiv";
+          }
+          if (typeof extra.min_battery_pct === "number") {
+            const isLow = extra.min_battery_pct < 20;
+            rightBadgeHtml = `<span class="tile-power ${isLow ? "is-low-bat" : ""}" title="Niedrigster Batteriestand aller Rauchmelder">${isLow ? "🪫" : "🔋"} Min. ${extra.min_battery_pct} %</span>`;
+          } else if (total > 0) {
+            rightBadgeHtml = `<span class="tile-power" title="Anzahl überwachter Rauchmelder">${total} Melder</span>`;
+          }
+        } else if (device.type === "shelly_button") {
+          const batPct = typeof extra.battery_pct === "number" ? extra.battery_pct : null;
+          if (extra.charger) {
+            stateLabel = "⚡ USB-Laden";
+          } else if (extra.awake) {
+            stateLabel = "Wach · Aktiv";
+          } else if (extra.last_event_label) {
+            stateLabel = `Schlafmodus · ${extra.last_event_label}`;
+          } else {
+            stateLabel = "Schlafmodus";
+          }
+          if (batPct !== null) {
+            const isLow = Boolean(extra.low_battery || batPct < 20);
+            rightBadgeHtml = `<span class="tile-power ${isLow ? "is-low-bat" : ""}" title="Batteriestand">${isLow ? "🪫" : "🔋"} ${batPct} %</span>`;
+          } else if (device.ip) {
+            rightBadgeHtml = `<span class="tile-power">${escapeHtml(device.ip)}</span>`;
+          }
         } else {
           stateLabel = "Weboberfläche ↗";
         }
@@ -1842,6 +1937,26 @@
               socLim.mode === "manual"
                 ? `<span class="fronius-tile-badge is-info" title="${autoIcon === "🤖" ? "PV-Reserve-Automatik aktiv" : "BYD Ladebereich (GEN24 Manuell)"}">${autoIcon} ${socLim.soc_min}–${socLim.soc_max} %</span>`
                 : `<span class="fronius-tile-badge is-neutral" title="BYD Ladebereich (GEN24 Automatisch)">${autoIcon} Auto</span>`;
+          }
+        } else if (device.type === "ha_smoke") {
+          if ((extra.alarm_count || 0) > 0) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-error">🔥 RAUCHALARM</span>`;
+          } else if ((extra.low_battery_count || 0) > 0) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-error">🪫 ${extra.low_battery_count}× Batterie</span>`;
+          } else if ((extra.offline_count || 0) > 0) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-calibrating">⚠ ${extra.offline_count} Offline</span>`;
+          } else {
+            froniusTileBadge = `<span class="fronius-tile-badge is-ok">🛡️ Sicher</span>`;
+          }
+        } else if (device.type === "shelly_button") {
+          if (extra.low_battery) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-error">🪫 Akku laden!</span>`;
+          } else if (extra.charger) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-ok">⚡ USB</span>`;
+          } else if (extra.button_color === "white") {
+            froniusTileBadge = `<span class="fronius-tile-badge is-neutral">⚪ Weiß</span>`;
+          } else if (extra.button_color === "black") {
+            froniusTileBadge = `<span class="fronius-tile-badge is-neutral">⚫ Schwarz</span>`;
           }
         } else if (device.type === "ha_climate" && hasCapability(device, "water_heater")) {
           if (extra.frost_protection) {
@@ -7538,6 +7653,217 @@
       `);
     }
 
+    const fmtRelativeTs = (raw) => {
+      if (!raw) return "–";
+      const normalized = String(raw).trim().replace(" ", "T");
+      const dt = new Date(normalized);
+      if (Number.isNaN(dt.getTime())) return String(raw);
+      const diffMs = Date.now() - dt.getTime();
+      const diffMin = Math.floor(diffMs / 60000);
+      if (diffMin >= 0 && diffMin < 2) return "gerade eben";
+      if (diffMin >= 2 && diffMin < 60) return `vor ${diffMin} Min.`;
+      const diffH = Math.floor(diffMin / 60);
+      if (diffH >= 1 && diffH < 24) return `vor ${diffH} Std.`;
+      const diffD = Math.floor(diffH / 24);
+      if (diffD >= 1 && diffD <= 14) return `vor ${diffD} ${diffD === 1 ? "Tag" : "Tagen"}`;
+      return dt.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    };
+
+    // 9) Shelly Plus Smoke Group Sheet (all smoke detectors in one overview)
+    if (device.type === "ha_smoke") {
+      const detectors = Array.isArray(extra.detectors) ? extra.detectors : [];
+      const total = typeof extra.total_count === "number" ? extra.total_count : detectors.length;
+      const okCnt = typeof extra.ok_count === "number" ? extra.ok_count : 0;
+      const alarmCnt = extra.alarm_count || 0;
+      const lowBatCnt = extra.low_battery_count || 0;
+      const offCnt = extra.offline_count || 0;
+      const minBat = typeof extra.min_battery_pct === "number" ? `${extra.min_battery_pct} %` : "–";
+
+      let bannerClass = "is-ok";
+      let bannerTitle = `🛡️ Alle ${total} Rauchmelder aktiv & OK`;
+      let bannerSub = extra.cloud_synced
+        ? `Shelly Cloud synchronisiert${extra.updated_at ? ` · ${fmtRelativeTs(extra.updated_at)}` : ""}`
+        : "Überwachung via Home Assistant / FRITZ!Box aktiv";
+      if (alarmCnt > 0) {
+        bannerClass = "is-alarm";
+        bannerTitle = `🔥 RAUCHALARM AUSGELÖST (${alarmCnt} Melder)!`;
+        bannerSub = "Bitte sofort die betroffenen Räume prüfen!";
+      } else if (lowBatCnt > 0 || offCnt > 0) {
+        bannerClass = "is-warn";
+        const warns = [];
+        if (lowBatCnt > 0) warns.push(`${lowBatCnt}× Batterie schwach`);
+        if (offCnt > 0) warns.push(`${offCnt}× Offline / nicht erreichbar`);
+        bannerTitle = `⚠ Aufmerksamkeit erforderlich`;
+        bannerSub = warns.join(" · ");
+      }
+
+      const sourceLabels = { ha: "HA Lokal", cloud: "Shelly Cloud", fritz: "FRITZ!Box" };
+      const statusBadgeMap = {
+        alarm: `<span class="smoke-status-pill is-alarm">🔥 ALARM</span>`,
+        mute: `<span class="smoke-status-pill is-warn">🔇 Stumm</span>`,
+        low_battery: `<span class="smoke-status-pill is-warn">🪫 Batterie</span>`,
+        offline: `<span class="smoke-status-pill is-offline">⚠ Offline</span>`,
+        ok: `<span class="smoke-status-pill is-ok">✓ OK</span>`,
+      };
+
+      const rowsHtml = detectors
+        .map((det) => {
+          const st = det.status || "ok";
+          const bat = typeof det.battery_pct === "number" ? det.battery_pct : null;
+          const batCls =
+            bat === null ? "" : bat < 20 ? "is-low" : bat < 40 ? "is-mid" : "is-high";
+          const roomChip = det.room
+            ? `<span class="smoke-room-chip">${escapeHtml(det.room)}</span>`
+            : "";
+          const metaParts = [];
+          if (det.ip) metaParts.push(det.ip);
+          if (typeof det.rssi === "number") metaParts.push(`${det.rssi} dBm`);
+          if (det.last_seen) metaParts.push(`Aktiv: ${fmtRelativeTs(det.last_seen)}`);
+          if (det.source) metaParts.push(sourceLabels[det.source] || det.source);
+          return `
+            <div class="smoke-detector-row status-${escapeHtml(st)}">
+              <div class="smoke-detector-top">
+                <div class="smoke-detector-title-wrap">
+                  <span class="smoke-detector-name">${escapeHtml(det.name || "Rauchmelder")}</span>
+                  ${roomChip}
+                </div>
+                ${statusBadgeMap[st] || statusBadgeMap.ok}
+              </div>
+              <div class="smoke-detector-bottom">
+                <span class="smoke-detector-meta">${escapeHtml(metaParts.join(" · ") || det.mac || "")}</span>
+                ${
+                  bat !== null
+                    ? `<span class="smoke-bat-wrap ${batCls}" title="${typeof det.battery_v === "number" ? `${det.battery_v} V` : ""}">
+                        <span class="smoke-bat-track"><span class="smoke-bat-fill" style="width:${Math.max(4, Math.min(100, bat))}%"></span></span>
+                        <span class="smoke-bat-val">${bat} %</span>
+                      </span>`
+                    : `<span class="smoke-bat-unknown" title="Melder im Schlafmodus – Batteriestand nach nächstem Cloud-Check-in">Batterie –</span>`
+                }
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      sections.push(`
+        <div class="detail-section">
+          <div class="smoke-hero-banner ${bannerClass}">
+            <div class="smoke-hero-title">${escapeHtml(bannerTitle)}</div>
+            <div class="smoke-hero-sub">${escapeHtml(bannerSub)}</div>
+          </div>
+          <div class="detail-kpi-grid" style="margin-top:10px">
+            <div class="detail-kpi">
+              <span class="detail-kpi-label">Melder gesamt</span>
+              <span class="detail-kpi-val">${total}</span>
+            </div>
+            <div class="detail-kpi">
+              <span class="detail-kpi-label">Status OK</span>
+              <span class="detail-kpi-val">${okCnt}/${total}</span>
+            </div>
+            <div class="detail-kpi">
+              <span class="detail-kpi-label">Min. Batterie</span>
+              <span class="detail-kpi-val">${escapeHtml(minBat)}</span>
+            </div>
+            <div class="detail-kpi">
+              <span class="detail-kpi-label">Warnung / Offline</span>
+              <span class="detail-kpi-val">${alarmCnt + lowBatCnt + offCnt}</span>
+            </div>
+          </div>
+        </div>
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">Alle Rauchmelder (${total})</span>
+            <button type="button" class="detail-pill" style="flex:0 0 auto" data-ctrl-action="shelly_cloud_refresh">🔄 Aktualisieren</button>
+          </div>
+          <div class="smoke-detector-list">
+            ${rowsHtml || `<p class="detail-pc-hint">Noch keine Rauchmelder gefunden.</p>`}
+          </div>
+          <p class="detail-pc-hint" style="margin-top:10px">
+            Hinweis: Shelly Plus Smoke schlafen im Normalbetrieb batterieschonend (WLAN aus) und melden sich 1× täglich oder sofort bei Rauchalarm bzw. Tastendruck.
+          </p>
+        </div>
+      `);
+    }
+
+    // 10) Shelly Button1 Sheet (battery gauge, low-battery warning, USB charger, last click event)
+    if (device.type === "shelly_button") {
+      const batPct = typeof extra.battery_pct === "number" ? extra.battery_pct : null;
+      const isLow = Boolean(extra.low_battery || (batPct !== null && batPct < 20));
+      const batCls = batPct === null ? "" : isLow ? "is-low" : batPct < 40 ? "is-mid" : "is-high";
+      const colorBadge =
+        extra.button_color === "white"
+          ? "⚪ Weiß"
+          : extra.button_color === "black"
+            ? "⚫ Schwarz"
+            : "Taster";
+      const stateBadge = extra.charger
+        ? "⚡ USB-Laden"
+        : extra.awake
+          ? "🟢 Wach · Verbunden"
+          : "🌙 Schlafmodus";
+      const batSourceLabel =
+        extra.battery_source === "ha"
+          ? "Home Assistant (Live)"
+          : extra.battery_source === "cloud"
+            ? "Shelly Cloud"
+            : "Noch nicht gemeldet";
+      const lastEvText = extra.last_event_label
+        ? `${extra.last_event_label}${typeof extra.event_cnt === "number" ? ` (#${extra.event_cnt})` : ""}`
+        : "–";
+
+      sections.push(`
+        <div class="detail-section">
+          <div class="button-detail-hero ${isLow ? "is-warn" : ""}">
+            <div class="button-hero-top">
+              <span class="button-color-pill">${colorBadge}</span>
+              <span class="button-state-pill ${extra.awake || extra.charger ? "is-awake" : ""}">${stateBadge}</span>
+            </div>
+            <div class="button-bat-row">
+              <div class="button-bat-big ${batCls}">${batPct !== null ? `${isLow ? "🪫" : "🔋"} ${batPct} %` : "🔋 –"}</div>
+              <div class="button-bat-meta">
+                <span>${escapeHtml(batSourceLabel)}</span>
+                ${typeof extra.battery_v === "number" ? `<span>${extra.battery_v.toLocaleString("de-DE", { maximumFractionDigits: 2 })} V</span>` : ""}
+              </div>
+            </div>
+            ${
+              batPct !== null
+                ? `<div class="smoke-bat-track is-large ${batCls}"><div class="smoke-bat-fill" style="width:${Math.max(4, Math.min(100, batPct))}%"></div></div>`
+                : ""
+            }
+            ${
+              isLow
+                ? `<div class="button-low-bat-alert">⚠ Akku niedrig (${batPct} %) – bitte zeitnah per Micro-USB laden!</div>`
+                : ""
+            }
+          </div>
+          <div class="detail-kpi-grid" style="margin-top:10px">
+            <div class="detail-kpi">
+              <span class="detail-kpi-label">Letzter Tastendruck</span>
+              <span class="detail-kpi-val">${escapeHtml(lastEvText)}</span>
+            </div>
+            <div class="detail-kpi">
+              <span class="detail-kpi-label">Zuletzt aktiv</span>
+              <span class="detail-kpi-val">${escapeHtml(fmtRelativeTs(extra.last_seen))}</span>
+            </div>
+            <div class="detail-kpi">
+              <span class="detail-kpi-label">IP-Adresse</span>
+              <span class="detail-kpi-val">${escapeHtml(device.ip || "–")}</span>
+            </div>
+            <div class="detail-kpi">
+              <span class="detail-kpi-label">WLAN / RSSI</span>
+              <span class="detail-kpi-val">${typeof extra.rssi === "number" ? `${extra.rssi} dBm` : "–"}</span>
+            </div>
+          </div>
+          <div class="detail-pill-row" style="margin-top:10px">
+            <button type="button" class="detail-pill" data-ctrl-action="shelly_cloud_refresh">🔄 Status &amp; Akku aktualisieren</button>
+          </div>
+          <p class="detail-pc-hint" style="margin-top:8px">
+            Hinweis: Im Akkubetrieb schläft der Shelly Button1 und ist per IP/Weboberfläche nur erreichbar, wenn er kurz gedrückt wird oder per USB am Strom hängt.
+          </p>
+        </div>
+      `);
+    }
+
     // Optional Direct Local Web-UI Button
     if (device.web_url) {
       sections.push(`
@@ -7957,6 +8283,8 @@
             }),
         });
         return;
+      } else if (action === "shelly_cloud_refresh") {
+        toastMsg = "🔄 Status & Batteriewerte aktualisiert";
       } else if (action === "water_heater_boost") {
         toastMsg = "Warmwasser-Boost gestartet";
       } else if (action === "water_heater_boost_stop") {

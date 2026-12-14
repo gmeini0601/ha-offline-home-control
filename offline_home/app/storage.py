@@ -30,6 +30,8 @@ DeviceType = Literal[
     "ha_wallbox",
     "ha_powerstation",
     "ha_pc",
+    "ha_smoke",
+    "shelly_button",
 ]
 SafetyMode = Literal["normal", "confirm", "readonly"]
 
@@ -536,6 +538,8 @@ class DeviceStore:
                     "ha_wallbox",
                     "ha_powerstation",
                     "ha_pc",
+                    "ha_smoke",
+                    "shelly_button",
                 ):
                     existing.type = candidate.type
 

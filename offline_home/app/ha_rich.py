@@ -1469,3 +1469,443 @@ def extract_byd_fronius_enrichment(
 
     return byd_payload
 
+
+_BUTTON_EVENT_LABELS: dict[str, str] = {
+    "S": "1× Kurz",
+    "SS": "2× Kurz",
+    "SSS": "3× Kurz",
+    "L": "Lang",
+}
+
+# Initial default labels/rooms for known Shelly Button1 devices (user edits always win via DeviceStore).
+_KNOWN_SHELLY_BUTTON_DEFAULTS: dict[str, dict[str, str]] = {
+    "349454772d7f": {
+        "name": "Shelly Button Weiß",
+        "room": "Partykeller",
+        "ip": "192.168.178.175",
+        "button_color": "white",
+    },
+    "485519d96397": {
+        "name": "Shelly Button Schwarz",
+        "room": "Garage",
+        "ip": "192.168.178.61",
+        "button_color": "black",
+    },
+}
+
+
+def _compact_mac12(raw: Any) -> str:
+    if not raw:
+        return ""
+    h = re.sub(r"[^0-9a-fA-F]", "", str(raw)).lower()
+    return h if len(h) == 12 else ""
+
+
+def _colon_mac(mac12: str) -> str:
+    if len(mac12) != 12:
+        return ""
+    return ":".join(mac12[i : i + 2] for i in range(0, 12, 2)).upper()
+
+
+def build_smoke_and_button_devices(
+    states: list[dict[str, Any]],
+    *,
+    cloud_battery: dict[str, Any] | None = None,
+    area_by_entity: dict[str, str] | None = None,
+) -> list[Device]:
+    """Build combined Rauchmelder group tile (ha_smoke) and individual Shelly Button tiles (shelly_button)."""
+    areas = area_by_entity or {}
+    cloud = cloud_battery if isinstance(cloud_battery, dict) else {}
+    cloud_smokes = cloud.get("smoke_detectors") if isinstance(cloud.get("smoke_detectors"), list) else []
+    cloud_buttons = cloud.get("buttons") if isinstance(cloud.get("buttons"), list) else []
+    cloud_updated_at = cloud.get("updated_at")
+
+    state_map: dict[str, dict[str, Any]] = {
+        str(s.get("entity_id") or ""): s for s in states if isinstance(s, dict)
+    }
+
+    devices: list[Device] = []
+
+    # ── 1) Combined Rauchmelder tile (Shelly Plus Smoke / HA smoke sensors) ──
+    detectors_by_key: dict[str, dict[str, Any]] = {}
+
+    # 1a) FRITZ!Box trackers (lowest priority, ensures all 6 known detectors always appear)
+    for st in states:
+        eid = str(st.get("entity_id") or "")
+        m = re.match(r"^device_tracker\.shelly(?:plus)?smoke_([0-9a-f]{12})(?:_\d+)?$", eid, re.I)
+        if not m:
+            continue
+        attrs = st.get("attributes") or {}
+        mac12 = _compact_mac12(attrs.get("mac")) or m.group(1).lower()
+        ip = str(attrs.get("ip") or "").strip()
+        tracker_state = str(st.get("state") or "").strip().lower()
+        friendly = str(attrs.get("friendly_name") or "").strip()
+        if not friendly or friendly.lower().startswith("shelly"):
+            friendly = f"Rauchmelder {mac12[-4:].upper()}"
+        room = areas.get(eid) or ""
+        detectors_by_key[mac12] = {
+            "id": mac12,
+            "mac": _colon_mac(mac12),
+            "name": friendly,
+            "room": room,
+            "model": "Shelly Plus Smoke",
+            "ip": ip,
+            "alarm": False,
+            "mute": False,
+            "battery_pct": None,
+            "battery_v": None,
+            "rssi": None,
+            "fw": None,
+            "online": tracker_state == "home",
+            "tracker_state": tracker_state,
+            "last_seen": str(st.get("last_changed") or "").strip() or None,
+            "source": "fritz",
+        }
+
+    # 1b) Shelly Cloud /device/all_status (enriches room, name, battery %, alarm, mute, last_seen, RSSI)
+    for item in cloud_smokes:
+        if not isinstance(item, dict):
+            continue
+        mac12 = _compact_mac12(item.get("id") or item.get("mac"))
+        if not mac12:
+            continue
+        base = detectors_by_key.get(mac12) or {
+            "id": mac12,
+            "mac": _colon_mac(mac12),
+            "model": "Shelly Plus Smoke",
+            "ip": "",
+            "tracker_state": None,
+        }
+        cloud_name = str(item.get("name") or "").strip()
+        cloud_room = str(item.get("room") or "").strip()
+        detectors_by_key[mac12] = {
+            **base,
+            "id": mac12,
+            "mac": item.get("mac") or _colon_mac(mac12),
+            "name": cloud_name or base.get("name") or f"Rauchmelder {mac12[-4:].upper()}",
+            "room": cloud_room or base.get("room") or "",
+            "model": str(item.get("model") or base.get("model") or "Shelly Plus Smoke"),
+            "ip": str(item.get("ip") or base.get("ip") or "").strip(),
+            "alarm": bool(item.get("alarm", False)),
+            "mute": bool(item.get("mute", False)),
+            "battery_pct": _safe_int(item.get("battery_pct")),
+            "battery_v": _safe_float(item.get("battery_v")),
+            "rssi": _safe_int(item.get("rssi")),
+            "fw": item.get("fw") or base.get("fw"),
+            "online": bool(item.get("online", base.get("online", False))),
+            "last_seen": item.get("last_seen") or base.get("last_seen"),
+            "source": "cloud",
+        }
+
+    # 1c) Local HA smoke binary_sensors (highest priority when configured locally in HA)
+    for st in states:
+        eid = str(st.get("entity_id") or "")
+        if not eid.startswith("binary_sensor."):
+            continue
+        attrs = st.get("attributes") or {}
+        dev_class = str(attrs.get("device_class") or "").strip().lower()
+        if dev_class != "smoke" and "shellyplussmoke" not in eid.lower() and "shellysmoke" not in eid.lower():
+            continue
+        # Match MAC if embedded in entity_id, otherwise slug key
+        m_mac = re.search(r"([0-9a-f]{12})", eid, re.I)
+        key = m_mac.group(1).lower() if m_mac else eid
+        base = detectors_by_key.get(key) or {
+            "id": key,
+            "mac": _colon_mac(key) if len(key) == 12 else "",
+            "model": "Shelly Plus Smoke",
+            "ip": "",
+            "tracker_state": None,
+        }
+        ha_state = str(st.get("state") or "").strip().lower()
+        friendly = str(attrs.get("friendly_name") or "").strip()
+        # Clean trailing " Smoke" / " Rauch" from HA friendly_name
+        friendly = re.sub(r"\s+(smoke|rauch|alarm)$", "", friendly, flags=re.I).strip()
+        prefix = eid.split(".", 1)[1]
+        prefix_base = re.sub(r"_(smoke|rauch|alarm)$", "", prefix, flags=re.I)
+
+        bat_st = (
+            state_map.get(f"sensor.{prefix_base}_battery")
+            or state_map.get(f"sensor.{prefix_base}_batterie")
+        )
+        bat_pct = _safe_int((bat_st or {}).get("state")) if bat_st else base.get("battery_pct")
+        room = areas.get(eid) or base.get("room") or infer_room_from_name(friendly) or ""
+
+        detectors_by_key[key] = {
+            **base,
+            "id": key,
+            "name": friendly or base.get("name") or f"Rauchmelder {key[-4:].upper()}",
+            "room": room,
+            "alarm": ha_state == "on",
+            "mute": bool(base.get("mute", False)),
+            "battery_pct": bat_pct,
+            "online": ha_state not in ("unavailable", "unknown"),
+            "ha_state": ha_state,
+            "ha_entity_id": eid,
+            "last_seen": str(st.get("last_changed") or "").strip() or base.get("last_seen"),
+            "source": "ha",
+        }
+
+    if detectors_by_key:
+        detectors: list[dict[str, Any]] = []
+        alarm_count = 0
+        mute_count = 0
+        low_battery_count = 0
+        offline_count = 0
+        ok_count = 0
+        bat_values: list[int] = []
+
+        for det in detectors_by_key.values():
+            bat = _safe_int(det.get("battery_pct"))
+            det["battery_pct"] = bat
+            if bat is not None:
+                bat_values.append(bat)
+
+            is_alarm = bool(det.get("alarm"))
+            is_mute = bool(det.get("mute"))
+            is_low_bat = bat is not None and bat < 20
+            is_offline = (
+                (det.get("source") == "fritz" and det.get("tracker_state") == "unavailable")
+                or (det.get("source") == "ha" and det.get("ha_state") == "unavailable")
+            )
+
+            if is_alarm:
+                det_status = "alarm"
+                alarm_count += 1
+            elif is_mute:
+                det_status = "mute"
+                mute_count += 1
+            elif is_offline:
+                det_status = "offline"
+                offline_count += 1
+            elif is_low_bat:
+                det_status = "low_battery"
+                low_battery_count += 1
+            else:
+                det_status = "ok"
+                ok_count += 1
+
+            det["status"] = det_status
+            detectors.append(det)
+
+        status_prio = {"alarm": 0, "mute": 1, "low_battery": 2, "offline": 3, "ok": 4}
+        detectors.sort(
+            key=lambda d: (
+                status_prio.get(str(d.get("status") or "ok"), 9),
+                (str(d.get("room") or "zzz")).lower(),
+                (str(d.get("name") or "")).lower(),
+            )
+        )
+
+        smoke_extra: dict[str, Any] = {
+            "detectors": detectors,
+            "total_count": len(detectors),
+            "ok_count": ok_count,
+            "alarm_count": alarm_count,
+            "mute_count": mute_count,
+            "low_battery_count": low_battery_count,
+            "offline_count": offline_count,
+            "min_battery_pct": min(bat_values) if bat_values else None,
+            "cloud_synced": bool(cloud_smokes),
+            "updated_at": cloud_updated_at,
+        }
+
+        devices.append(
+            Device(
+                id="shelly_smoke_group",
+                ip="",
+                vendor="Shelly",
+                type="ha_smoke",
+                name="Rauchmelder",
+                room="Haus",
+                category="safety",
+                favorite=True,
+                visible=True,
+                is_on=alarm_count > 0,
+                power_w=0.0,
+                model="Shelly Plus Smoke",
+                capabilities=["smoke_group"],
+                extra=smoke_extra,
+                online=True,
+            )
+        )
+
+    # ── 2) Individual Shelly Button tiles (Shelly Button1) ──
+    buttons_by_mac: dict[str, dict[str, Any]] = {}
+
+    # 2a) Discover from HA entities (sensor.shellybutton1_*, device_tracker.shellybutton1_*, binary_sensor.shellybutton1_*)
+    for st in states:
+        eid = str(st.get("entity_id") or "")
+        m = re.match(
+            r"^(sensor|binary_sensor|device_tracker)\.shellybutton[0-9]*_([0-9a-f]{12})(?:_(.*))?$",
+            eid,
+            re.I,
+        )
+        if not m:
+            continue
+        domain, mac12, suffix = m.group(1).lower(), m.group(2).lower(), (m.group(3) or "").lower()
+        attrs = st.get("attributes") or {}
+        entry = buttons_by_mac.setdefault(
+            mac12,
+            {
+                "mac12": mac12,
+                "mac": _colon_mac(mac12),
+                "ip": "",
+                "room": "",
+                "name": "",
+                "ha_battery_pct": None,
+                "ha_battery_entity": None,
+                "ha_battery_updated": None,
+                "ha_charger": None,
+                "tracker_state": None,
+                "tracker_updated": None,
+                "rssi": None,
+                "fw": None,
+            },
+        )
+        if areas.get(eid) and not entry["room"]:
+            entry["room"] = areas[eid]
+
+        if domain == "device_tracker":
+            ip_val = str(attrs.get("ip") or "").strip()
+            if ip_val:
+                entry["ip"] = ip_val
+            entry["tracker_state"] = str(st.get("state") or "").strip().lower()
+            entry["tracker_updated"] = str(st.get("last_changed") or "").strip() or None
+        elif domain == "sensor" and (
+            "batter" in suffix
+            or str(attrs.get("device_class") or "").lower() == "battery"
+        ):
+            bat_val = _safe_int(st.get("state"))
+            if bat_val is not None:
+                entry["ha_battery_pct"] = bat_val
+            entry["ha_battery_entity"] = eid
+            entry["ha_battery_updated"] = str(st.get("last_changed") or "").strip() or None
+        elif domain == "sensor" and ("rssi" in suffix or "signal" in suffix):
+            rssi_val = _safe_int(st.get("state"))
+            if rssi_val is not None:
+                entry["rssi"] = rssi_val
+        elif domain == "binary_sensor" and (
+            "external_power" in suffix or "charger" in suffix or "usb" in suffix or "strom" in suffix
+        ):
+            st_low = str(st.get("state") or "").strip().lower()
+            if st_low in ("on", "off"):
+                entry["ha_charger"] = st_low == "on"
+
+    # 2b) Enrich / discover from Shelly Cloud buttons
+    cloud_btn_by_mac: dict[str, dict[str, Any]] = {}
+    for item in cloud_buttons:
+        if not isinstance(item, dict):
+            continue
+        mac12 = _compact_mac12(item.get("id") or item.get("mac"))
+        if not mac12:
+            continue
+        cloud_btn_by_mac[mac12] = item
+        buttons_by_mac.setdefault(
+            mac12,
+            {
+                "mac12": mac12,
+                "mac": _colon_mac(mac12),
+                "ip": "",
+                "room": "",
+                "name": "",
+                "ha_battery_pct": None,
+                "ha_battery_entity": None,
+                "ha_battery_updated": None,
+                "ha_charger": None,
+                "tracker_state": None,
+                "tracker_updated": None,
+                "rssi": None,
+                "fw": None,
+            },
+        )
+
+    for mac12, ha_info in sorted(buttons_by_mac.items()):
+        c_info = cloud_btn_by_mac.get(mac12) or {}
+        known = _KNOWN_SHELLY_BUTTON_DEFAULTS.get(mac12) or {}
+
+        ip = str(ha_info.get("ip") or c_info.get("ip") or known.get("ip") or "").strip()
+        cloud_name = str(c_info.get("name") or "").strip()
+        cloud_room = str(c_info.get("room") or "").strip()
+
+        name = known.get("name") or cloud_name or f"Shelly Button {mac12[-4:].upper()}"
+        room = known.get("room") or ha_info.get("room") or cloud_room or "Sonstige"
+        button_color = known.get("button_color") or (
+            "white"
+            if "weiß" in name.lower() or "weiss" in name.lower() or "white" in name.lower()
+            else ("black" if "schwarz" in name.lower() or "black" in name.lower() else "default")
+        )
+
+        # Prefer live HA battery when available, fallback to Shelly Cloud battery
+        ha_bat = ha_info.get("ha_battery_pct")
+        cloud_bat = _safe_int(c_info.get("battery_pct"))
+        battery_pct = ha_bat if ha_bat is not None else cloud_bat
+        battery_source = "ha" if ha_bat is not None else ("cloud" if cloud_bat is not None else None)
+        battery_v = _safe_float(c_info.get("battery_v"))
+
+        charger = (
+            ha_info.get("ha_charger")
+            if ha_info.get("ha_charger") is not None
+            else c_info.get("charger")
+        )
+        tracker_state = ha_info.get("tracker_state")
+        cloud_online = bool(c_info.get("online", False))
+        awake = bool(tracker_state == "home" or cloud_online or charger is True)
+        sleeping = not awake
+
+        last_event_code = str(c_info.get("last_event") or "").strip().upper() or None
+        last_event_label = _BUTTON_EVENT_LABELS.get(last_event_code or "", last_event_code)
+        event_cnt = _safe_int(c_info.get("event_cnt"))
+        rssi = ha_info.get("rssi") if ha_info.get("rssi") is not None else _safe_int(c_info.get("rssi"))
+        fw = c_info.get("fw") or ha_info.get("fw")
+        last_seen = (
+            c_info.get("last_seen")
+            or ha_info.get("ha_battery_updated")
+            or ha_info.get("tracker_updated")
+        )
+
+        btn_extra: dict[str, Any] = {
+            "battery_pct": battery_pct,
+            "battery_v": battery_v,
+            "battery_source": battery_source,
+            "low_battery": bool(battery_pct is not None and battery_pct < 20),
+            "charger": charger,
+            "sleeping": sleeping,
+            "awake": awake,
+            "tracker_state": tracker_state,
+            "button_color": button_color,
+            "last_event": last_event_code,
+            "last_event_label": last_event_label,
+            "event_cnt": event_cnt,
+            "rssi": rssi,
+            "fw": fw,
+            "last_seen": last_seen,
+            "cloud_synced": bool(c_info),
+            "cloud_name": cloud_name or None,
+            "updated_at": cloud_updated_at,
+        }
+
+        devices.append(
+            Device(
+                id=f"shelly_button:{mac12}",
+                ip=ip,
+                mac=_colon_mac(mac12),
+                vendor="Shelly",
+                type="shelly_button",
+                name=name,
+                room=room,
+                category="safety",
+                visible=True,
+                is_on=awake,
+                power_w=0.0,
+                model=str(c_info.get("model") or "Shelly Button1"),
+                web_url=f"http://{ip}" if ip else None,
+                ha_entity_id=ha_info.get("ha_battery_entity"),
+                capabilities=["battery", "button_events"],
+                extra=btn_extra,
+                online=True,
+            )
+        )
+
+    return devices
+
+

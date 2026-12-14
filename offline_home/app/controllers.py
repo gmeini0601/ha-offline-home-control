@@ -23,7 +23,11 @@ from .govee_lan import (
     send_govee_turn,
 )
 from .ha_client import HomeAssistantClient
-from .ha_rich import build_rich_ha_devices_from_states, build_web_enrichments_from_states
+from .ha_rich import (
+    build_rich_ha_devices_from_states,
+    build_smoke_and_button_devices,
+    build_web_enrichments_from_states,
+)
 from .soc_automation import (
     SocAutomationStore,
     active_schedule_slot,
@@ -46,6 +50,11 @@ from .shelly_blu import (
     set_blu_trv_flag_local,
     set_blu_trv_target_local,
     set_blu_trv_ui_local,
+)
+from .shelly_cloud import (
+    ShellyCloudIndex,
+    fetch_shelly_cloud_battery_status,
+    fetch_shelly_cloud_rooms,
 )
 from .shelly_ota import (
     check_all_shelly_firmware,
@@ -1021,6 +1030,8 @@ class DeviceControllerManager:
         ha_rich_poll_interval: int = 15,
         fronius_web_user: str = "technician",
         fronius_web_password: str = "",
+        shelly_cloud_server: str = "",
+        shelly_cloud_key: str = "",
     ) -> None:
         self.store = store
         self.ws_bridge = ws_bridge
@@ -1030,6 +1041,14 @@ class DeviceControllerManager:
         self.ha_rich_poll_interval = ha_rich_poll_interval
         self.fronius_web_user = (fronius_web_user or "technician").strip().lower()
         self.fronius_web_password = (fronius_web_password or "").strip()
+        self.shelly_cloud_server = (shelly_cloud_server or "").strip()
+        self.shelly_cloud_key = (shelly_cloud_key or "").strip()
+
+        self._cloud_room_index: ShellyCloudIndex | None = None
+        self._cloud_room_index_ts: float = 0.0
+        self._cloud_battery_cache: dict[str, Any] | None = None
+        self._cloud_battery_ts: float = 0.0
+        self._cloud_battery_lock = asyncio.Lock()
 
         self._fronius_web = FroniusGen24WebClient()
         self._fronius_soc_cache: dict[str, dict[str, Any]] = {}
@@ -1428,8 +1447,65 @@ class DeviceControllerManager:
 
             await asyncio.sleep(6)
 
+    async def refresh_shelly_cloud_battery(
+        self, *, force: bool = False
+    ) -> dict[str, Any] | None:
+        """Fetch cached Shelly Cloud battery status (Plus Smoke & Button1), respecting rate limits."""
+        if not self.shelly_cloud_server or not self.shelly_cloud_key:
+            return self._cloud_battery_cache
+        now = time.monotonic()
+        if not force and self._cloud_battery_cache is not None and (now - self._cloud_battery_ts) < 600.0:
+            return self._cloud_battery_cache
+        # Avoid hammering Cloud on transient errors (min 120s backoff unless forced)
+        if not force and self._cloud_battery_ts > 0.0 and (now - self._cloud_battery_ts) < 120.0:
+            return self._cloud_battery_cache
+
+        async with self._cloud_battery_lock:
+            now = time.monotonic()
+            if not force and self._cloud_battery_cache is not None and (now - self._cloud_battery_ts) < 600.0:
+                return self._cloud_battery_cache
+            self._cloud_battery_ts = now
+            try:
+                fetched_rooms = False
+                if (
+                    self._cloud_room_index is None
+                    or (now - self._cloud_room_index_ts) > 21600.0
+                    or force
+                ):
+                    try:
+                        self._cloud_room_index = await fetch_shelly_cloud_rooms(
+                            self.shelly_cloud_server,
+                            self.shelly_cloud_key,
+                            timeout=20.0,
+                        )
+                        self._cloud_room_index_ts = time.monotonic()
+                        fetched_rooms = True
+                    except Exception as room_exc:  # noqa: BLE001
+                        logger.debug(
+                            "Shelly Cloud Raumindex für Batterie-Sync nicht geladen: %s",
+                            room_exc,
+                        )
+
+                if fetched_rooms:
+                    await asyncio.sleep(1.5)
+
+                battery_data = await fetch_shelly_cloud_battery_status(
+                    self.shelly_cloud_server,
+                    self.shelly_cloud_key,
+                    cloud_index=self._cloud_room_index,
+                    timeout=20.0,
+                )
+                self._cloud_battery_cache = battery_data
+                self._cloud_battery_ts = time.monotonic()
+                return battery_data
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Shelly Cloud Batteriestatus-Sync fehlgeschlagen: %s", exc)
+                return self._cloud_battery_cache
+
     async def refresh_ha_rich_devices(self, *, merge_new: bool = False) -> None:
-        """Fetch live HA states to update Wallboxes, Climate/TRVs, Powerstations, Epson ink & FRITZ!Box Guest Wi-Fi."""
+        """Fetch live HA states to update Wallboxes, Climate/TRVs, Powerstations, Smoke/Buttons, Epson ink & FRITZ!Box."""
         if not self.ha_client.enabled:
             return
         session = self._http_session
@@ -1448,9 +1524,16 @@ class DeviceControllerManager:
                 areas = await self.ha_client.fetch_entity_areas(session, timeout=5.0)
             services_by_domain = await self.ha_client.fetch_services(session, timeout=4.0)
 
+            cloud_battery = await self.refresh_shelly_cloud_battery(force=False)
+
             rich_devices = build_rich_ha_devices_from_states(
                 states, area_by_entity=areas, services_by_domain=services_by_domain
             )
+            smoke_and_buttons = build_smoke_and_button_devices(
+                states, cloud_battery=cloud_battery, area_by_entity=areas
+            )
+            rich_devices.extend(smoke_and_buttons)
+
             if merge_new and rich_devices:
                 all_devs, _, new_cnt = await self.store.merge_scan_results(rich_devices)
                 if new_cnt > 0:
@@ -1464,9 +1547,12 @@ class DeviceControllerManager:
                         }
                     )
             else:
+                missing_safety: list[Device] = []
                 for cand in rich_devices:
                     existing = await self.store.get_device(cand.id)
                     if existing is None:
+                        if cand.type in ("ha_smoke", "shelly_button"):
+                            missing_safety.append(cand)
                         continue
                     updated, changed = await self.store.update_runtime_state(
                         cand.id,
@@ -1480,6 +1566,18 @@ class DeviceControllerManager:
                     if updated and changed:
                         await self.ws_bridge.broadcast(
                             {"type": "device_update", "device": updated.model_dump(mode="json")}
+                        )
+                if missing_safety:
+                    all_devs, _, new_cnt = await self.store.merge_scan_results(missing_safety)
+                    if new_cnt > 0:
+                        rooms = await self.store.list_rooms()
+                        await self.ws_bridge.broadcast(
+                            {
+                                "type": "devices_sync",
+                                "devices": [d.model_dump(mode="json") for d in all_devs],
+                                "rooms": rooms,
+                                "new_count": new_cnt,
+                            }
                         )
 
             # Enrich existing web devices (Epson ink levels, FRITZ!Box Guest Wi-Fi & Mesh)
@@ -1833,6 +1931,30 @@ class DeviceControllerManager:
     ) -> Device:
         """Execute a rich control action (brightness, color, timer, wallbox, climate, powerstation, router)."""
         action = (req.action or "").strip().lower()
+
+        if action == "shelly_cloud_refresh" and device.type in ("ha_smoke", "shelly_button"):
+            cloud_battery = await self.refresh_shelly_cloud_battery(force=True)
+            if self.ha_client.enabled:
+                await self.refresh_ha_rich_devices(merge_new=True)
+            elif cloud_battery:
+                cands = build_smoke_and_button_devices([], cloud_battery=cloud_battery)
+                for cand in cands:
+                    if cand.id == device.id:
+                        await self.store.update_runtime_state(
+                            cand.id,
+                            is_on=cand.is_on,
+                            online=cand.online,
+                            capabilities=cand.capabilities,
+                            extra=cand.extra,
+                            persist=True,
+                        )
+            refreshed = await self.store.get_device(device.id)
+            if refreshed is not None:
+                await self.ws_bridge.broadcast(
+                    {"type": "device_update", "device": refreshed.model_dump(mode="json")}
+                )
+                return refreshed
+            return device
 
         # Powerstation supports independent Schaltschutz per AC (230 V) and DC (12 V / USB) output
         if action == "powerstation_ac":

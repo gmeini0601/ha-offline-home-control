@@ -7053,4 +7053,398 @@ html[data-theme="light"] .light-room-sync-btn {
   color: #0369a1;
 }
 
+/* ============================================================================
+   Shelly Plus Smoke Group & Shelly Button1 Tiles + Detail Sheets (v1.18.0)
+   ============================================================================ */
+
+.device-tile.type-smoke {
+  border-color: rgba(52, 211, 153, 0.32);
+  background: linear-gradient(155deg, rgba(16, 185, 129, 0.14), rgba(15, 23, 42, 0.92) 64%);
+}
+
+.device-tile.type-smoke .tile-icon {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+.device-tile.type-smoke.is-warn {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: linear-gradient(155deg, rgba(245, 158, 11, 0.16), rgba(15, 23, 42, 0.92) 64%);
+}
+
+.device-tile.type-smoke.is-warn .tile-icon {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+}
+
+@keyframes smokeAlarmPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(239, 68, 68, 0);
+  }
+}
+
+.device-tile.type-smoke.is-alarm {
+  border-color: rgba(239, 68, 68, 0.85);
+  background: linear-gradient(155deg, rgba(239, 68, 68, 0.34), rgba(127, 29, 29, 0.72) 70%);
+  animation: smokeAlarmPulse 1.5s ease-in-out infinite;
+}
+
+.device-tile.type-smoke.is-alarm .tile-icon {
+  background: rgba(239, 68, 68, 0.32);
+  color: #fecaca;
+}
+
+.device-tile.type-button {
+  border-color: rgba(148, 163, 184, 0.34);
+  background: linear-gradient(155deg, rgba(99, 102, 241, 0.12), rgba(15, 23, 42, 0.92) 64%);
+}
+
+.device-tile.type-button.is-button-white .tile-icon {
+  background: rgba(248, 250, 252, 0.92);
+  color: #0f172a;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.14);
+}
+
+.device-tile.type-button.is-button-black .tile-icon {
+  background: #1e293b;
+  color: #e2e8f0;
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.38);
+}
+
+.device-tile.type-button.is-warn {
+  border-color: rgba(239, 68, 68, 0.55);
+}
+
+.tile-power.is-low-bat {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.smoke-hero-banner {
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(52, 211, 153, 0.38);
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.smoke-hero-banner.is-warn {
+  border-color: rgba(245, 158, 11, 0.48);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.smoke-hero-banner.is-alarm {
+  border-color: rgba(239, 68, 68, 0.72);
+  background: rgba(239, 68, 68, 0.24);
+}
+
+.smoke-hero-title {
+  font-size: 0.96rem;
+  font-weight: 750;
+  color: var(--text-primary);
+}
+
+.smoke-hero-sub {
+  margin-top: 3px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.smoke-detector-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.smoke-detector-row {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.smoke-detector-row.status-alarm {
+  border-color: rgba(239, 68, 68, 0.72);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.smoke-detector-row.status-low_battery,
+.smoke-detector-row.status-mute,
+.smoke-detector-row.status-offline {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.smoke-detector-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.smoke-detector-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.smoke-detector-name {
+  font-size: 0.88rem;
+  font-weight: 680;
+  color: var(--text-primary);
+}
+
+.smoke-room-chip {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.15);
+  color: #7dd3fc;
+}
+
+.smoke-status-pill {
+  flex: 0 0 auto;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.smoke-status-pill.is-ok {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+
+.smoke-status-pill.is-warn {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+
+.smoke-status-pill.is-offline {
+  background: rgba(148, 163, 184, 0.22);
+  color: var(--text-secondary);
+}
+
+.smoke-status-pill.is-alarm {
+  background: rgba(239, 68, 68, 0.28);
+  color: #fecaca;
+}
+
+.smoke-detector-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.smoke-detector-meta {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smoke-bat-wrap {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.smoke-bat-track {
+  display: inline-block;
+  width: 44px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.24);
+  overflow: hidden;
+}
+
+.smoke-bat-track.is-large {
+  display: block;
+  width: 100%;
+  height: 10px;
+  margin-top: 8px;
+}
+
+.smoke-bat-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #34d399;
+}
+
+.is-mid .smoke-bat-fill,
+.smoke-bat-track.is-mid .smoke-bat-fill {
+  background: #f59e0b;
+}
+
+.is-low .smoke-bat-fill,
+.smoke-bat-track.is-low .smoke-bat-fill {
+  background: #ef4444;
+}
+
+.smoke-bat-wrap.is-low .smoke-bat-val {
+  color: #fca5a5;
+}
+
+.smoke-bat-unknown {
+  flex: 0 0 auto;
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+  opacity: 0.8;
+}
+
+.button-detail-hero {
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.button-detail-hero.is-warn {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.button-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.button-color-pill,
+.button-state-pill {
+  font-size: 0.75rem;
+  font-weight: 680;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-secondary);
+}
+
+.button-state-pill.is-awake {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+
+.button-bat-row {
+  margin-top: 10px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.button-bat-big {
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.button-bat-big.is-low {
+  color: #f87171;
+}
+
+.button-bat-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.button-low-bat-alert {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+/* Light theme overrides for Smoke & Button */
+html[data-theme="light"] .device-tile.type-smoke {
+  background: linear-gradient(155deg, rgba(16, 185, 129, 0.12), #ffffff 68%);
+  border-color: rgba(16, 185, 129, 0.36);
+}
+
+html[data-theme="light"] .device-tile.type-smoke .tile-icon {
+  background: #d1fae5;
+  color: #047857;
+}
+
+html[data-theme="light"] .device-tile.type-smoke.is-warn {
+  background: linear-gradient(155deg, rgba(245, 158, 11, 0.16), #ffffff 68%);
+  border-color: rgba(217, 119, 6, 0.45);
+}
+
+html[data-theme="light"] .device-tile.type-smoke.is-warn .tile-icon {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+html[data-theme="light"] .device-tile.type-smoke.is-alarm {
+  background: linear-gradient(155deg, rgba(239, 68, 68, 0.25), #fef2f2 70%);
+  border-color: #dc2626;
+}
+
+html[data-theme="light"] .device-tile.type-button {
+  background: linear-gradient(155deg, rgba(99, 102, 241, 0.08), #ffffff 68%);
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+html[data-theme="light"] .tile-power.is-low-bat {
+  background: #fee2e2;
+  color: #b91c1c;
+  border-color: rgba(220, 38, 38, 0.35);
+}
+
+html[data-theme="light"] .smoke-room-chip {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+html[data-theme="light"] .smoke-status-pill.is-ok {
+  background: #d1fae5;
+  color: #047857;
+}
+
+html[data-theme="light"] .smoke-status-pill.is-warn {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+html[data-theme="light"] .smoke-status-pill.is-alarm {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+html[data-theme="light"] .button-low-bat-alert {
+  background: #fee2e2;
+  border-color: rgba(220, 38, 38, 0.38);
+  color: #991b1b;
+}
+
+html[data-theme="light"] .button-bat-big.is-low,
+html[data-theme="light"] .smoke-bat-wrap.is-low .smoke-bat-val {
+  color: #dc2626;
+}
+
+
 

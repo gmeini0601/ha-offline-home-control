@@ -6,7 +6,8 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlencode
 
@@ -53,6 +54,7 @@ class ShellyCloudIndex:
     by_ip: dict[str, ShellyCloudEntry]
     cloud_device_count: int
     cloud_room_count: int
+    names_by_mac: dict[str, str] = field(default_factory=dict)
 
     def match(self, *, mac: str | None = None, ip: str | None = None) -> ShellyCloudEntry | None:
         c_mac = compact_mac(mac)
@@ -329,8 +331,18 @@ async def fetch_shelly_cloud_rooms(
     by_mac: dict[str, ShellyCloudEntry] = {}
     by_suffix: dict[str, ShellyCloudEntry] = {}
     by_ip: dict[str, ShellyCloudEntry] = {}
+    names_by_mac: dict[str, str] = {}
 
     for dev_key, dev in devices_list:
+        cloud_name = str(dev.get("name") or "").strip() or None
+        if cloud_name:
+            for raw_id in (dev_key, dev.get("id"), dev.get("mac")):
+                if not raw_id:
+                    continue
+                hex_only = re.sub(r"[^0-9a-fA-F]", "", str(raw_id)).lower()
+                if len(hex_only) == 12:
+                    names_by_mac[hex_only] = cloud_name
+
         room_id_raw = dev.get("room_id")
         room_name = ""
         if room_id_raw is not None:
@@ -340,7 +352,6 @@ async def fetch_shelly_cloud_rooms(
         if not room_name:
             continue
 
-        cloud_name = str(dev.get("name") or "").strip() or None
         entry = ShellyCloudEntry(room=room_name, name=cloud_name)
 
         # Index all MAC / Device-ID variants
@@ -376,4 +387,267 @@ async def fetch_shelly_cloud_rooms(
         by_ip=by_ip,
         cloud_device_count=len(devices_list),
         cloud_room_count=len(rooms_by_id),
+        names_by_mac=names_by_mac,
     )
+
+
+def _norm_mac12(*candidates: Any) -> str:
+    """Return a lowercase 12-hex compact MAC from the first valid candidate."""
+    for raw in candidates:
+        if not raw:
+            continue
+        hex_only = re.sub(r"[^0-9a-fA-F]", "", str(raw)).lower()
+        if len(hex_only) == 12:
+            return hex_only
+    return ""
+
+
+def _fmt_colon_mac(mac12: str) -> str:
+    if len(mac12) != 12:
+        return ""
+    return ":".join(mac12[i : i + 2] for i in range(0, 12, 2)).upper()
+
+
+def _cloud_float(val: Any, digits: int = 2) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return round(float(val), digits)
+    except (TypeError, ValueError):
+        return None
+
+
+def _cloud_int(val: Any) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return int(round(float(val)))
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_shelly_cloud_battery_status(
+    payload: dict[str, Any],
+    *,
+    cloud_index: ShellyCloudIndex | None = None,
+) -> dict[str, Any]:
+    """Parse /device/all_status payload into normalized smoke_detectors & buttons lists."""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    raw_statuses = data.get("devices_status") if isinstance(data, dict) else None
+    if raw_statuses is None and isinstance(payload, dict):
+        raw_statuses = payload.get("devices_status")
+
+    items: list[tuple[str, dict[str, Any]]] = []
+    if isinstance(raw_statuses, dict):
+        for dev_key, status in raw_statuses.items():
+            if isinstance(status, dict):
+                items.append((str(dev_key), status))
+    elif isinstance(raw_statuses, list):
+        for status in raw_statuses:
+            if isinstance(status, dict):
+                dev_info = status.get("_dev_info") if isinstance(status.get("_dev_info"), dict) else {}
+                items.append((str(dev_info.get("id") or status.get("id") or ""), status))
+
+    smoke_detectors: list[dict[str, Any]] = []
+    buttons: list[dict[str, Any]] = []
+
+    for dev_key, status in items:
+        dev_info = status.get("_dev_info") if isinstance(status.get("_dev_info"), dict) else {}
+        sys_block = status.get("sys") if isinstance(status.get("sys"), dict) else {}
+        wifi_g2 = status.get("wifi") if isinstance(status.get("wifi"), dict) else {}
+        wifi_g1 = status.get("wifi_sta") if isinstance(status.get("wifi_sta"), dict) else {}
+
+        mac12 = _norm_mac12(
+            dev_key,
+            dev_info.get("id"),
+            sys_block.get("mac"),
+            status.get("mac"),
+            status.get("id"),
+        )
+        if not mac12:
+            continue
+
+        code = str(
+            dev_info.get("code")
+            or status.get("code")
+            or status.get("type")
+            or status.get("model")
+            or ""
+        ).strip()
+        code_low = code.lower()
+
+        ip = str(wifi_g2.get("sta_ip") or wifi_g1.get("ip") or status.get("ip") or "").strip()
+        rssi = _cloud_int(wifi_g2.get("rssi") if wifi_g2.get("rssi") is not None else wifi_g1.get("rssi"))
+
+        cloud_entry = cloud_index.match(mac=mac12, ip=ip) if cloud_index else None
+        cloud_name = (
+            (cloud_entry.name if cloud_entry and cloud_entry.name else None)
+            or (cloud_index.names_by_mac.get(mac12) if cloud_index else None)
+            or str(status.get("name") or "").strip()
+            or None
+        )
+        cloud_room = (cloud_entry.room if cloud_entry and cloud_entry.room else "") or ""
+
+        # Battery extraction (Gen2/Plus devicepower:0 vs Gen1 bat)
+        dp = status.get("devicepower:0") if isinstance(status.get("devicepower:0"), dict) else {}
+        dp_bat = dp.get("battery") if isinstance(dp.get("battery"), dict) else {}
+        g1_bat = status.get("bat") if isinstance(status.get("bat"), dict) else {}
+
+        battery_pct = _cloud_int(
+            dp_bat.get("percent") if dp_bat.get("percent") is not None else g1_bat.get("value")
+        )
+        battery_v = _cloud_float(
+            dp_bat.get("V") if dp_bat.get("V") is not None else g1_bat.get("voltage"),
+            2,
+        )
+
+        # Firmware
+        update_g1 = status.get("update") if isinstance(status.get("update"), dict) else {}
+        fw = str(
+            sys_block.get("ver")
+            or update_g1.get("old_version")
+            or status.get("fw_ver")
+            or ""
+        ).strip() or None
+
+        online_raw = dev_info.get("online")
+        if online_raw is None:
+            online_raw = status.get("online")
+        online = bool(online_raw) if isinstance(online_raw, bool) else False
+
+        last_seen = str(
+            status.get("_updated")
+            or dev_info.get("updated")
+            or ""
+        ).strip() or None
+
+        # Detect Shelly Plus Smoke / Shelly Smoke
+        smoke_block = status.get("smoke:0") if isinstance(status.get("smoke:0"), dict) else None
+        is_smoke = (
+            smoke_block is not None
+            or "smoke" in code_low
+            or "snsn-0031z" in code_low
+            or "shsm" in code_low
+            or (cloud_name is not None and "rauchmelder" in cloud_name.lower())
+        )
+        if is_smoke:
+            alarm = bool(
+                (smoke_block.get("alarm") if smoke_block is not None else status.get("smoke"))
+            )
+            mute = bool(
+                (smoke_block.get("mute") if smoke_block is not None else status.get("mute"))
+            )
+            smoke_detectors.append(
+                {
+                    "id": mac12,
+                    "mac": _fmt_colon_mac(mac12),
+                    "name": cloud_name or f"Rauchmelder {mac12[-4:].upper()}",
+                    "room": cloud_room or "",
+                    "model": "Shelly Plus Smoke" if ("snsn" in code_low or smoke_block is not None) else (code or "Shelly Smoke"),
+                    "ip": ip,
+                    "alarm": alarm,
+                    "mute": mute,
+                    "battery_pct": battery_pct,
+                    "battery_v": battery_v,
+                    "rssi": rssi,
+                    "fw": fw,
+                    "online": online,
+                    "last_seen": last_seen,
+                    "source": "cloud",
+                }
+            )
+            continue
+
+        # Detect Shelly Button1 (SHBTN-1 / SHBTN-2)
+        inputs_raw = status.get("inputs")
+        first_input = (
+            inputs_raw[0]
+            if isinstance(inputs_raw, list) and inputs_raw and isinstance(inputs_raw[0], dict)
+            else {}
+        )
+        is_button = (
+            "shbtn" in code_low
+            or ("button" in code_low and (bool(inputs_raw) or "charger" in status))
+        )
+        if is_button:
+            last_event = str(first_input.get("event") or "").strip().upper() or None
+            event_cnt = _cloud_int(first_input.get("event_cnt"))
+            charger = bool(status.get("charger")) if "charger" in status else None
+            buttons.append(
+                {
+                    "id": mac12,
+                    "mac": _fmt_colon_mac(mac12),
+                    "name": cloud_name or f"Shelly Button {mac12[-4:].upper()}",
+                    "room": cloud_room or "",
+                    "model": "Shelly Button1" if "shbtn" in code_low else (code or "Shelly Button"),
+                    "ip": ip,
+                    "battery_pct": battery_pct,
+                    "battery_v": battery_v,
+                    "charger": charger,
+                    "last_event": last_event,
+                    "event_cnt": event_cnt,
+                    "rssi": rssi,
+                    "fw": fw,
+                    "online": online,
+                    "last_seen": last_seen,
+                    "source": "cloud",
+                }
+            )
+
+    return {
+        "smoke_detectors": smoke_detectors,
+        "buttons": buttons,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+async def fetch_shelly_cloud_battery_status(
+    server: str,
+    auth_key: str,
+    *,
+    cloud_index: ShellyCloudIndex | None = None,
+    timeout: float = 25.0,
+    rate_limit_wait: float = DEFAULT_RATE_LIMIT_WAIT_S,
+) -> dict[str, Any]:
+    """Fetch /device/all_status from Shelly Cloud and extract Plus Smoke & Button telemetry."""
+    base_url = normalize_cloud_server(server)
+    clean_key = auth_key.strip()
+    if not base_url or not clean_key:
+        raise ValueError("Shelly Cloud Server oder Auth-Key fehlt.")
+
+    payload: dict[str, Any] | None = None
+    last_error: Exception | None = None
+
+    async with aiohttp.ClientSession(
+        timeout=aiohttp.ClientTimeout(total=timeout, sock_read=12.0)
+    ) as session:
+        for use_bearer in (False, True):
+            try:
+                payload = await _post_form(
+                    session,
+                    base_url,
+                    "device/all_status",
+                    clean_key,
+                    use_bearer=use_bearer,
+                    rate_limit_wait=rate_limit_wait,
+                )
+                break
+            except _ShellyCloudHTTPError as exc:
+                last_error = exc
+                if exc.status != 401:
+                    raise
+                await asyncio.sleep(DEFAULT_REQUEST_DELAY_S)
+
+    if payload is None:
+        if last_error is not None:
+            raise last_error
+        raise RuntimeError("Shelly Cloud /device/all_status lieferte keine Antwort.")
+
+    result = parse_shelly_cloud_battery_status(payload, cloud_index=cloud_index)
+    logger.info(
+        "Shelly Cloud Batteriestatus geladen: %d Rauchmelder, %d Buttons.",
+        len(result["smoke_detectors"]),
+        len(result["buttons"]),
+    )
+    return result
+

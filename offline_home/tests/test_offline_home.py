@@ -5975,6 +5975,236 @@ def test_shelly_gen1_dual_mode_and_rgbw_presets(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
+def test_shelly_cloud_battery_status_parser() -> None:
+    from app.shelly_cloud import (
+        ShellyCloudEntry,
+        ShellyCloudIndex,
+        parse_shelly_cloud_battery_status,
+    )
+
+    cloud_idx = ShellyCloudIndex(
+        by_mac={
+            "a0a3b3e6c73c": ShellyCloudEntry(room="Kellerflur", name="Rauchmelder Kellerflur"),
+            "349454772d7f": ShellyCloudEntry(room="Partykeller", name="Button Partykeller"),
+        },
+        by_suffix={},
+        by_ip={},
+        cloud_device_count=2,
+        cloud_room_count=2,
+        names_by_mac={"a0a3b3e6c73c": "Rauchmelder Kellerflur"},
+    )
+    payload = {
+        "isok": True,
+        "data": {
+            "devices_status": {
+                "a0a3b3e6c73c": {
+                    "_dev_info": {"gen": "G2", "id": "a0a3b3e6c73c", "code": "SNSN-0031Z", "online": False},
+                    "_updated": "2026-12-14 07:09:31",
+                    "smoke:0": {"id": 0, "alarm": False, "mute": False},
+                    "devicepower:0": {"id": 0, "battery": {"V": 3.01, "percent": 94}},
+                    "wifi": {"sta_ip": "192.168.178.64", "rssi": -66},
+                    "sys": {"mac": "A0A3B3E6C73C", "ver": "1.4.4"},
+                },
+                "349454772d7f": {
+                    "_dev_info": {"gen": "G1", "id": "349454772d7f", "code": "SHBTN-1", "online": False},
+                    "_updated": "2026-12-14 06:15:00",
+                    "wifi_sta": {"connected": True, "ip": "192.168.178.175", "rssi": -61},
+                    "bat": {"value": 16, "voltage": 3.61},
+                    "charger": False,
+                    "inputs": [{"input": 0, "event": "SS", "event_cnt": 42}],
+                    "update": {"old_version": "20230913-112234/v1.14.0"},
+                },
+            }
+        },
+    }
+
+    parsed = parse_shelly_cloud_battery_status(payload, cloud_index=cloud_idx)
+    assert len(parsed["smoke_detectors"]) == 1
+    sm = parsed["smoke_detectors"][0]
+    assert sm["id"] == "a0a3b3e6c73c"
+    assert sm["name"] == "Rauchmelder Kellerflur"
+    assert sm["room"] == "Kellerflur"
+    assert sm["battery_pct"] == 94
+    assert sm["battery_v"] == 3.01
+    assert sm["alarm"] is False
+    assert sm["ip"] == "192.168.178.64"
+
+    assert len(parsed["buttons"]) == 1
+    btn = parsed["buttons"][0]
+    assert btn["id"] == "349454772d7f"
+    assert btn["battery_pct"] == 16
+    assert btn["last_event"] == "SS"
+    assert btn["event_cnt"] == 42
+    assert btn["charger"] is False
+
+
+def test_build_smoke_and_button_devices_hybrid_merge() -> None:
+    from app.ha_rich import build_smoke_and_button_devices
+
+    ha_states = [
+        {
+            "entity_id": "device_tracker.shellyplussmoke_a0a3b3e6c73c",
+            "state": "not_home",
+            "last_changed": "2026-12-14T07:09:31+00:00",
+            "attributes": {"ip": "192.168.178.64", "mac": "A0:A3:B3:E6:C7:3C"},
+        },
+        {
+            "entity_id": "device_tracker.shellyplussmoke_a0a3b3b830fc",
+            "state": "not_home",
+            "attributes": {"ip": "192.168.178.57", "mac": "A0:A3:B3:B8:30:FC"},
+        },
+        {
+            "entity_id": "device_tracker.shellyplussmoke_a0a3b3b98b3c",
+            "state": "not_home",
+            "attributes": {"ip": "192.168.178.59", "mac": "A0:A3:B3:B9:8B:3C"},
+        },
+        {
+            "entity_id": "device_tracker.shellyplussmoke_a0a3b3b85f80",
+            "state": "home",
+            "attributes": {"ip": "192.168.178.121", "mac": "A0:A3:B3:B8:5F:80"},
+        },
+        {
+            "entity_id": "device_tracker.shellyplussmoke_a0a3b3b83894",
+            "state": "home",
+            "attributes": {"ip": "192.168.178.122", "mac": "A0:A3:B3:B8:38:94"},
+        },
+        {
+            "entity_id": "device_tracker.shellyplussmoke_a0a3b3b987e8",
+            "state": "unavailable",
+            "attributes": {},
+        },
+        {
+            "entity_id": "sensor.shellybutton1_349454772d7f_batterie",
+            "state": "14",
+            "last_changed": "2026-12-14T08:00:00+00:00",
+            "attributes": {"device_class": "battery", "unit_of_measurement": "%"},
+        },
+        {
+            "entity_id": "device_tracker.shellybutton1_485519d96397",
+            "state": "not_home",
+            "last_changed": "2026-12-13T18:00:00+00:00",
+            "attributes": {"ip": "192.168.178.61", "mac": "48:55:19:D9:63:97"},
+        },
+    ]
+
+    cloud_battery = {
+        "smoke_detectors": [
+            {
+                "id": "a0a3b3e6c73c",
+                "mac": "A0:A3:B3:E6:C7:3C",
+                "name": "Rauchmelder Kellerflur",
+                "room": "Kellerflur",
+                "ip": "192.168.178.64",
+                "alarm": False,
+                "mute": False,
+                "battery_pct": 88,
+                "rssi": -65,
+                "online": False,
+                "last_seen": "2026-12-14 07:09:31",
+                "source": "cloud",
+            },
+        ],
+        "buttons": [
+            {
+                "id": "349454772d7f",
+                "mac": "34:94:54:77:2D:7F",
+                "name": "Button Party",
+                "room": "Partykeller",
+                "ip": "192.168.178.175",
+                "battery_pct": 18,
+                "last_event": "S",
+                "event_cnt": 5,
+                "charger": False,
+                "online": False,
+                "source": "cloud",
+            }
+        ],
+        "updated_at": "2026-12-14T11:00:00+00:00",
+    }
+
+    devices = build_smoke_and_button_devices(ha_states, cloud_battery=cloud_battery)
+    by_id = {d.id: d for d in devices}
+
+    assert "shelly_smoke_group" in by_id
+    smoke = by_id["shelly_smoke_group"]
+    assert smoke.type == "ha_smoke"
+    assert smoke.favorite is True
+    assert smoke.category == "safety"
+    assert smoke.extra["total_count"] == 6
+    assert smoke.extra["offline_count"] == 1
+    assert smoke.extra["ok_count"] == 5
+    assert smoke.extra["min_battery_pct"] == 88
+    assert smoke.extra["cloud_synced"] is True
+    # Unavailable detector should sort before OK detectors
+    assert smoke.extra["detectors"][0]["id"] == "a0a3b3b987e8"
+    assert smoke.extra["detectors"][0]["status"] == "offline"
+
+    assert "shelly_button:349454772d7f" in by_id
+    btn_white = by_id["shelly_button:349454772d7f"]
+    assert btn_white.type == "shelly_button"
+    assert btn_white.name == "Shelly Button Weiß"
+    assert btn_white.room == "Partykeller"
+    assert btn_white.ip == "192.168.178.175"
+    assert btn_white.category == "safety"
+    # Live HA battery (14 %) takes priority over Cloud (18 %)
+    assert btn_white.extra["battery_pct"] == 14
+    assert btn_white.extra["battery_source"] == "ha"
+    assert btn_white.extra["low_battery"] is True
+    assert btn_white.extra["last_event_label"] == "1× Kurz"
+    assert btn_white.web_url == "http://192.168.178.175"
+
+    assert "shelly_button:485519d96397" in by_id
+    btn_black = by_id["shelly_button:485519d96397"]
+    assert btn_black.name == "Shelly Button Schwarz"
+    assert btn_black.room == "Garage"
+    assert btn_black.ip == "192.168.178.61"
+    assert btn_black.category == "safety"
+    assert btn_black.extra["sleeping"] is True
+
+
+def test_safety_category_in_ui_and_store_preservation(tmp_path: Path) -> None:
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    assert 'value="safety"' in index_html
+    assert 'id: "safety"' in app_js
+    assert 'device.type === "ha_smoke"' in app_js
+    assert 'device.type === "shelly_button"' in app_js
+
+    async def _run() -> None:
+        store = DeviceStore(tmp_path / "devices.json")
+        store.load_sync()
+        smoke = Device(
+            id="shelly_smoke_group",
+            ip="",
+            type="ha_smoke",
+            name="Rauchmelder",
+            room="Haus",
+            category="safety",
+            favorite=True,
+            extra={"total_count": 6},
+        )
+        btn = Device(
+            id="shelly_button:349454772d7f",
+            ip="192.168.178.175",
+            mac="34:94:54:77:2D:7F",
+            type="shelly_button",
+            name="Shelly Button Weiß",
+            room="Partykeller",
+            category="safety",
+        )
+        await store.merge_scan_results([smoke, btn])
+        # Simulate LAN scan that doesn't see sleepy devices — rich safety devices must be preserved!
+        await store.merge_scan_results([])
+        loaded_smoke = await store.get_device("shelly_smoke_group")
+        loaded_btn = await store.get_device("shelly_button:349454772d7f")
+        assert loaded_smoke is not None and loaded_smoke.favorite is True and loaded_smoke.category == "safety"
+        assert loaded_btn is not None and loaded_btn.room == "Partykeller"
+
+    asyncio.run(_run())
+
+
+
 
 
 

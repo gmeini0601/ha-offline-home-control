@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.18.0
+
+- **🔥 Sammel-Kachel für alle 6 Shelly Plus Smoke Rauchmelder (automatisch in den ★ Favoriten):**
+  - Alle **6 Shelly Plus Smoke** werden gebündelt als eine kompakte **Rauchmelder-Kachel** (`ha_smoke`) mit sofort erkennbarem Gesamtstatus (*Alle X OK*, *⚠ Offline*, *🪫 Batterie* oder pulsierendem *🔥 RAUCHALARM*) und niedrigstem Batteriestand (`🔋 Min. XX %`) angezeigt.
+  - **Hybrid-Datenquelle (`shelly_cloud.py`, `ha_rich.py`, `controllers.py`):** Kombiniert automatisch lokale Home-Assistant-Rauchsensoren, **Shelly Cloud `/device/all_status`** (Batterie %, Alarm/Mute, Raum, Name, RSSI, letzter Check-in) und **FRITZ!Box-Tracker** – inkl. **„🔄 Aktualisieren“**-Button im Detail-Sheet.
+  - Das **Detail-Sheet** listet alle 6 Melder einzeln mit Raum-Chip, farbcodiertem Batteriebalken, Status-Badge, IP, RSSI und letzter Aktivität.
+- **🔘 Shelly Button1 Einzelkacheln (`shelly_button`):**
+  - **Shelly Button Weiß** (`192.168.178.175`, Raum *Partykeller*, mit Live-Akkuwarnung aus Home Assistant) und **Shelly Button Schwarz** (`192.168.178.61`, Raum *Garage*) als eigene Kacheln mit Batteriestand, Schlaf-/USB-Lade-Status, letztem Tastendruck (*1×/2×/3× Kurz · Lang*) und direktem Link zur lokalen Weboberfläche.
+- **🛡️ Neue Kategorie „Sicherheit & Taster“ (`safety`):**
+  - Erweitert die Kategorien in Seitenleiste, Gruppenansicht, Suche und im Bearbeiten-Dialog um **🛡️ Sicherheit & Taster** (ordnet Rauchmelder & Shelly Buttons automatisch zu).
+
 ## 1.17.0
 
 - **🎨 Neue Shelly-Farbrad- & RGBW-Lichtsteuerung (`app.js`, `styles.css`, `controllers.py`):**
