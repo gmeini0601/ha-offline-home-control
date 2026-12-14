@@ -10498,7 +10498,7 @@
   const gaFilter = { search: "", category: "all", room: "", showSystem: false };
   const GA_CATEGORY_CHIPS = [
     { id: "all", label: "Alle" },
-    { id: "lock", label: "🔒 Schlösser" },
+    { id: "lock", label: "🔒 Schlösser & Tore" },
     { id: "light", label: "💡 Lichter" },
     { id: "switch", label: "🔌 Schalter" },
     { id: "climate", label: "🌡️ Klima & Wasser" },
@@ -10593,8 +10593,12 @@
   function gaRowHtml(e) {
     const checked = gaDraftExposed.has(e.entity_id);
     const badges = [];
-    if (e.pin_protected) badges.push(`<span class="ga-badge ga-badge-lock">🔒 PIN-geschützt</span>`);
-    if (e.blocked) badges.push(`<span class="ga-badge ga-badge-blocked">🛡️ Gesperrt (PIN-Pflicht über Schloss)</span>`);
+    if (e.pin_protected) {
+      const pinLabel = e.pin_mode === "open" ? "🔒 PIN beim Öffnen" : "🔒 PIN-geschützt";
+      const pinTitle = e.pin_mode === "open" ? "Öffnen nur mit PIN – Schließen ohne PIN" : "Entriegeln nur mit PIN";
+      badges.push(`<span class="ga-badge ga-badge-lock" title="${pinTitle}">${pinLabel}</span>`);
+    }
+    if (e.blocked) badges.push(`<span class="ga-badge ga-badge-blocked">🛡️ Gesperrt (PIN-Pflicht über Tor/Tür-Gerät)</span>`);
     if (e.caution_reason) badges.push(`<span class="ga-badge ga-badge-caution" title="${escapeHtml(e.caution_reason)}">⚠️ Dauerverbraucher</span>`);
     if (e.is_system) badges.push(`<span class="ga-badge ga-badge-system">System</span>`);
     if (e.in_ha === false) badges.push(`<span class="ga-badge ga-badge-system">Nicht in HA gefunden</span>`);
@@ -10710,7 +10714,7 @@
           <span class="ga-card-icon" aria-hidden="true">🔐</span>
           <div>
             <h3>Google-Sicherheits-PIN</h3>
-            <p>Diese PIN fragt Google Assistant zwingend ab, sobald <strong>Haustür</strong> oder <strong>Garagentor 1 &amp; 2</strong> per Sprache entriegelt werden.</p>
+            <p>Diese PIN fragt Google Assistant zwingend ab, sobald <strong>Haustür</strong> oder <strong>Garagentor 1 &amp; 2</strong> per Sprache <strong>geöffnet</strong> werden. Schließen der Garagentore geht ohne PIN.</p>
           </div>
         </div>
         <div class="ga-pin-row">
@@ -10734,7 +10738,7 @@
             <span>System-Schalter anzeigen (FRITZ!Box etc.)</span>
           </label>
         </div>
-        <p class="ga-info">Namen &amp; Räume aus Offline Home werden automatisch als Google-Home-Namen übernommen. Die rohen Tür-/Tor-Relais sind gesperrt – freigeben lassen sich nur die PIN-geschützten Schlösser.</p>
+        <p class="ga-info">Namen &amp; Räume aus Offline Home werden automatisch als Google-Home-Namen übernommen. Die rohen Tür-/Tor-Relais sind gesperrt – freigeben lassen sich nur die PIN-geschützten Tür- &amp; Tor-Geräte.</p>
       </section>
 
       <div class="ga-list" id="ga-list"></div>

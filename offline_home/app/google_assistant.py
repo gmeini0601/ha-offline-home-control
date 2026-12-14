@@ -31,20 +31,27 @@ MAC_PREFIX_RE = re.compile(r"^((?:[0-9a-f]{2}[:\-]?){5}[0-9a-f]{2})")
 HEX12_RE = re.compile(r"(?<![0-9a-f])([0-9a-f]{12})(?![0-9a-f])")
 
 # Raw door / garage relays: exposing them would bypass the Google PIN requirement.
+# Replacement = PIN-protected template cover (device_class door/garage, v1.22.1+).
 BLOCKED_DOOR_SWITCH_ENTITIES: dict[str, str] = {
-    "switch.hausture": "lock.haustuer",
-    "switch.garagentor_1": "lock.garagentor_1",
-    "switch.shellyplus1_cc7b5c0bde44": "lock.garagentor_2",
+    "switch.hausture": "cover.haustuer",
+    "switch.garagentor_1": "cover.garagentor_1",
+    "switch.shellyplus1_cc7b5c0bde44": "cover.garagentor_2",
 }
 
-# PIN-protected template locks -> Offline Home device id (Shelly MAC) for name/room adoption.
+# PIN-protected template entities -> Offline Home device id (Shelly MAC) for name/room adoption.
+# The lock.* ids are kept for installations still running the v1.22.0 template locks.
 LOCK_TO_DEVICE_ID: dict[str, str] = {
+    "cover.haustuer": "44:17:93:aa:c5:cc",
+    "cover.garagentor_1": "34:94:54:70:b3:3d",
+    "cover.garagentor_2": "cc:7b:5c:0b:de:44",
     "lock.haustuer": "44:17:93:aa:c5:cc",
     "lock.garagentor_1": "34:94:54:70:b3:3d",
     "lock.garagentor_2": "cc:7b:5c:0b:de:44",
 }
 
 PIN_PROTECTED_DOMAINS = {"lock"}
+# Google Assistant asks for the secure_devices_pin only when OPENING covers of these classes.
+PIN_ON_OPEN_COVER_CLASSES = {"door", "garage", "gate"}
 
 RELEVANT_DOMAINS = {
     "lock",
@@ -87,7 +94,7 @@ CAUTION_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
 
 CATEGORY_ORDER = ("lock", "light", "switch", "climate", "scene_script", "sensor_other")
 CATEGORY_LABELS = {
-    "lock": "Schlösser",
+    "lock": "Schlösser & Tore",
     "light": "Lichter",
     "switch": "Schalter",
     "climate": "Klima & Wasser",
@@ -513,11 +520,22 @@ def build_google_assistant_payload(
             effective_name, name_source = ha_name, "ha"
         room = app_room or yaml_room or ha_area
 
+        device_class = str(attrs.get("device_class") or (reg_ent or {}).get("device_class")
+                           or (reg_ent or {}).get("original_device_class") or "").lower()
+        if domain in PIN_PROTECTED_DOMAINS:
+            pin_mode = "always"
+        elif domain == "cover" and device_class in PIN_ON_OPEN_COVER_CLASSES:
+            pin_mode = "open"
+        else:
+            pin_mode = None
+        category = "lock" if pin_mode else category_for_domain(domain)
+
         entities.append(
             {
                 "entity_id": eid,
                 "domain": domain,
-                "category": category_for_domain(domain),
+                "category": category,
+                "device_class": device_class or None,
                 "app_name": app_name or None,
                 "app_device_id": str(_dev_attr(app_dev, "id")) if app_dev is not None else None,
                 "ha_name": ha_name,
@@ -525,16 +543,17 @@ def build_google_assistant_payload(
                 "name_source": name_source,
                 "room": room,
                 "exposed": bool(yaml_entry.get("expose", False)) and not blocked,
-                "pin_protected": domain in PIN_PROTECTED_DOMAINS,
+                "pin_protected": pin_mode is not None,
+                "pin_mode": pin_mode,
                 "blocked": blocked,
                 "blocked_reason": (
-                    "Gesperrt – PIN-Pflicht läuft über das Schloss "
+                    "Gesperrt – PIN-Pflicht läuft über "
                     f"{BLOCKED_DOOR_SWITCH_ENTITIES[eid]}."
                     if blocked
                     else None
                 ),
                 "replacement_entity_id": BLOCKED_DOOR_SWITCH_ENTITIES.get(eid),
-                "caution_reason": caution_reason_for(app_name, ha_name, eid),
+                "caution_reason": None if system else caution_reason_for(app_name, ha_name, eid),
                 "is_system": system and not blocked,
                 "aliases": _clean_aliases(yaml_entry.get("aliases")),
                 "state": st.get("state"),
@@ -600,7 +619,7 @@ def build_entity_config_entries(
             continue
         wanted.append(eid)
 
-    wanted.sort(key=lambda eid: (0 if eid.startswith("lock.") else 1, eid))
+    wanted.sort(key=lambda eid: (0 if (by_id.get(eid) or {}).get("pin_protected") or eid.startswith("lock.") else 1, eid))
     entries: dict[str, dict[str, Any]] = {}
     for eid in wanted:
         info = by_id.get(eid) or {}

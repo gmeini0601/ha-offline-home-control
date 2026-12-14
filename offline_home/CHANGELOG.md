@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.22.1
+- **Garagentore schließen ohne PIN:** Haustür und Garagentor 1 & 2 laufen in Google Home jetzt als Tür/Tor (`cover.haustuer` mit `device_class: door`, `cover.garagentor_1`/`cover.garagentor_2` mit `device_class: garage`) statt als Schloss. Google fragt die Sicherheits-PIN **nur beim Öffnen** ab; „Schließe Garagentor 1“ geht ohne PIN.
+- **Garagen-Sicherheitslogik (HA-Template):** Der Shelly-Impuls wird nur gesendet, wenn der Torsensor passt (Öffnen nur bei geschlossenem Tor, Schließen nur bei offenem Tor) – ein „Schließen“ kann ein geschlossenes Tor nie öffnen.
+- **Haustür „Tür auf“:** Neuer Alias „Tür“ – „Hey Google, Tür auf“ bzw. „Öffne die Haustür“ (mit PIN).
+- **Google Home Freigaben:** Tür-/Tor-Covers werden unter „🔒 Schlösser & Tore“ mit Badge „PIN beim Öffnen“ angezeigt; gesperrte Relais verweisen auf die neuen Covers. System-Schalter (FRITZ!Box) bekommen keinen Dauerverbraucher-Hinweis mehr.
+
 ## 1.22.0
 - **🎙️ Google Home Freigaben & Sicherheits-PIN (neu, nur Bearbeitungsmodus):** Unter *App-Einstellungen* lässt sich jetzt die 4–6-stellige Google-Sicherheits-PIN (mit Anzeigen/Verbergen) setzen und per Schalter auswählen, welche Home-Assistant-Geräte an Google Home / Google Assistant freigegeben werden – inkl. Suche, Typ-/Raum-Filter und „System-Schalter anzeigen“.
 - **Namen aus der App:** Die in Offline Home vergebenen Gerätenamen & Räume werden automatisch als Google-Home-`name:`/`room:` übernommen (Zuordnung per `ha_entity_id`, Shelly-MAC oder Schloss-Zuordnung); vorhandene deutsche `aliases` bleiben erhalten.

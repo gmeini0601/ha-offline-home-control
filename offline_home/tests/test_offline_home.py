@@ -7418,17 +7418,28 @@ def _ga_states() -> list[dict]:
         "switch.marcus_s24_internetzugang": "Marcus S24 Internetzugang",
         "light.gaestezimmer_lampe": "Gästezimmer Lampe",
         "climate.shellyblutrv_abc": "TRV",
-        "lock.haustuer": "Haustür",
-        "lock.garagentor_1": "Garagentor 1",
-        "lock.garagentor_2": "Garagentor 2",
+        "cover.haustuer": "Haustür",
+        "cover.garagentor_1": "Garagentor 1",
+        "cover.garagentor_2": "Garagentor 2",
+        "cover.rollladen_bad": "Rollladen Bad",
+        "lock.briefkasten": "Briefkasten",
         "sensor.byd_state_of_charge": "BYD SoC",
         "sensor.irrelevant": "Irgendwas",
     }
-    return [
-        {"entity_id": eid, "state": "locked" if eid.startswith("lock.") else "off",
-         "attributes": {"friendly_name": name}}
-        for eid, name in names.items()
-    ]
+    device_classes = {
+        "cover.haustuer": "door",
+        "cover.garagentor_1": "garage",
+        "cover.garagentor_2": "garage",
+        "cover.rollladen_bad": "shutter",
+    }
+    out = []
+    for eid, name in names.items():
+        attrs = {"friendly_name": name}
+        if eid in device_classes:
+            attrs["device_class"] = device_classes[eid]
+        state = "locked" if eid.startswith("lock.") else ("closed" if eid.startswith("cover.") else "off")
+        out.append({"entity_id": eid, "state": state, "attributes": attrs})
+    return out
 
 
 def test_google_assistant_pin_validation_and_roundtrip(tmp_path: Path) -> None:
@@ -7468,19 +7479,27 @@ def test_google_assistant_payload_maps_app_names_and_blocks_relays(tmp_path: Pat
     assert by_id["sensor.byd_state_of_charge"]["name_source"] == "yaml"
     assert by_id["sensor.byd_state_of_charge"]["category"] == "sensor_other"
 
-    # Locks adopt name & room from the Offline Home Shelly device and are PIN-protected
-    assert by_id["lock.haustuer"]["effective_name"] == "Haustüre"
-    assert by_id["lock.haustuer"]["room"] == "Haustür"
-    assert by_id["lock.haustuer"]["pin_protected"] is True
-    assert by_id["lock.garagentor_2"]["effective_name"] == "Garagentor2"
-    assert by_id["lock.garagentor_2"]["name_source"] == "offline_home"
+    # Door/garage covers adopt name & room from the Offline Home Shelly device and are
+    # PIN-protected on OPEN only (Google OpenClose 2FA for door/garage/gate)
+    assert by_id["cover.haustuer"]["effective_name"] == "Haustüre"
+    assert by_id["cover.haustuer"]["room"] == "Haustür"
+    assert by_id["cover.haustuer"]["pin_protected"] is True
+    assert by_id["cover.haustuer"]["pin_mode"] == "open"
+    assert by_id["cover.haustuer"]["category"] == "lock"
+    assert by_id["cover.garagentor_2"]["effective_name"] == "Garagentor2"
+    assert by_id["cover.garagentor_2"]["name_source"] == "offline_home"
+    assert by_id["cover.garagentor_1"]["pin_mode"] == "open"
+    # A real lock always needs the PIN; a shutter cover never does
+    assert by_id["lock.briefkasten"]["pin_mode"] == "always"
+    assert by_id["cover.rollladen_bad"]["pin_protected"] is False
+    assert by_id["cover.rollladen_bad"]["category"] == "switch"
     assert payload["entities"][0]["category"] == "lock"
 
     # Raw relays: name via MAC mapping, but hard-blocked
     for eid, repl in (
-        ("switch.hausture", "lock.haustuer"),
-        ("switch.garagentor_1", "lock.garagentor_1"),
-        ("switch.shellyplus1_cc7b5c0bde44", "lock.garagentor_2"),
+        ("switch.hausture", "cover.haustuer"),
+        ("switch.garagentor_1", "cover.garagentor_1"),
+        ("switch.shellyplus1_cc7b5c0bde44", "cover.garagentor_2"),
     ):
         assert by_id[eid]["blocked"] is True
         assert by_id[eid]["replacement_entity_id"] == repl
@@ -7503,7 +7522,7 @@ def test_google_assistant_payload_maps_app_names_and_blocks_relays(tmp_path: Pat
 
     entries, warnings = build_entity_config_entries(
         [
-            "lock.haustuer",
+            "cover.haustuer",
             "switch.hausture",
             "switch.garagentor_1",
             "sensor.byd_state_of_charge",
@@ -7513,8 +7532,8 @@ def test_google_assistant_payload_maps_app_names_and_blocks_relays(tmp_path: Pat
         payload["entities"],
         {"sensor.byd_state_of_charge": {"aliases": ["BYD Batterie", "Hausakku"]}},
     )
-    assert list(entries)[0] == "lock.haustuer"
-    assert entries["lock.haustuer"] == {"name": "Haustüre", "room": "Haustür", "expose": True}
+    assert list(entries)[0] == "cover.haustuer"
+    assert entries["cover.haustuer"] == {"name": "Haustüre", "room": "Haustür", "expose": True}
     assert entries["sensor.byd_state_of_charge"]["aliases"] == ["BYD Batterie", "Hausakku"]
     assert entries["light.gaestezimmer_lampe"]["name"] == "Gästezimmer Lampe"
     # Blocked relays never exposed – only written as expose: false
@@ -7582,7 +7601,7 @@ def test_google_assistant_api_save_check_reload_sync_and_rollback(tmp_path: Path
                 json={
                     "pin": "0601",
                     "exposed_entity_ids": [
-                        "lock.haustuer", "lock.garagentor_1", "lock.garagentor_2",
+                        "cover.haustuer", "cover.garagentor_1", "cover.garagentor_2",
                         "switch.hausture", "switch.shellyplus1_cc7b5c0bde44",
                         "sensor.byd_state_of_charge",
                     ],
@@ -7599,7 +7618,8 @@ def test_google_assistant_api_save_check_reload_sync_and_rollback(tmp_path: Path
             ]
             assert (ha_dir / "google_assistant_pin.yaml").read_text(encoding="utf-8").strip().endswith('"0601"')
             written = _yaml.safe_load((ha_dir / "google_assistant_entities.yaml").read_text(encoding="utf-8"))
-            assert written["lock.garagentor_2"] == {"name": "Garagentor2", "room": "Garage", "expose": True}
+            assert written["cover.garagentor_2"] == {"name": "Garagentor2", "room": "Garage", "expose": True}
+            assert list(written)[:3] == ["cover.garagentor_1", "cover.garagentor_2", "cover.haustuer"]
             assert written["switch.hausture"] == {"expose": False}
             assert written["switch.shellyplus1_cc7b5c0bde44"] == {"expose": False}
             assert written["sensor.byd_state_of_charge"]["aliases"] == ["BYD Batterie", "Hausakku"]
@@ -7632,7 +7652,8 @@ def test_google_assistant_ui_is_edit_mode_only() -> None:
     assert "admin-only" in html[btn_start - 120 : btn_start + 200]
     assert 'id="ga-modal-backdrop"' in html
     assert "PIN-geschützt" in js
-    assert "Gesperrt (PIN-Pflicht über Schloss)" in js
+    assert "Gesperrt (PIN-Pflicht über Tor/Tür-Gerät)" in js
+    assert "PIN beim Öffnen" in js
     assert "Dauerverbraucher" in js
     assert "Name aus App" in js
     assert "System-Schalter anzeigen" in js
