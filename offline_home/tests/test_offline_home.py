@@ -6014,6 +6014,14 @@ def test_shelly_cloud_battery_status_parser() -> None:
                     "inputs": [{"input": 0, "event": "SS", "event_cnt": 42}],
                     "update": {"old_version": "20230913-112234/v1.14.0"},
                 },
+                "d96397": {
+                    "_updated": "2026-12-14 12:00:07",
+                    "wifi_sta": {"connected": True, "ip": "192.168.178.61", "rssi": -68},
+                    "bat": {"value": 87, "voltage": 4.05},
+                    "charger": False,
+                    "inputs": [{"input": 0, "event": "S", "event_cnt": 9}],
+                    "act_reasons": ["button"],
+                },
             }
         },
     }
@@ -6029,13 +6037,17 @@ def test_shelly_cloud_battery_status_parser() -> None:
     assert sm["alarm"] is False
     assert sm["ip"] == "192.168.178.64"
 
-    assert len(parsed["buttons"]) == 1
-    btn = parsed["buttons"][0]
-    assert btn["id"] == "349454772d7f"
+    assert len(parsed["buttons"]) == 2
+    btns_by_id = {b["id"]: b for b in parsed["buttons"]}
+    btn = btns_by_id["349454772d7f"]
     assert btn["battery_pct"] == 16
     assert btn["last_event"] == "SS"
     assert btn["event_cnt"] == 42
     assert btn["charger"] is False
+    btn_black = btns_by_id["d96397"]
+    assert btn_black["battery_pct"] == 87
+    assert btn_black["ip"] == "192.168.178.61"
+    assert btn_black["last_event"] == "S"
 
 
 def test_build_smoke_and_button_devices_hybrid_merge() -> None:

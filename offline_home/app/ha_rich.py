@@ -1770,7 +1770,9 @@ def build_smoke_and_button_devices(
             if ip_val:
                 entry["ip"] = ip_val
             entry["tracker_state"] = str(st.get("state") or "").strip().lower()
-            entry["tracker_updated"] = str(st.get("last_changed") or "").strip() or None
+            entry["tracker_updated"] = (
+                str(attrs.get("last_time_reachable") or st.get("last_changed") or "").strip() or None
+            )
         elif domain == "sensor" and (
             "batter" in suffix
             or str(attrs.get("device_class") or "").lower() == "battery"
@@ -1791,12 +1793,26 @@ def build_smoke_and_button_devices(
             if st_low in ("on", "off"):
                 entry["ha_charger"] = st_low == "on"
 
-    # 2b) Enrich / discover from Shelly Cloud buttons
+    # 2b) Enrich / discover from Shelly Cloud buttons (supports 12-hex MAC, 6-hex Gen1 suffix, or IP match)
     cloud_btn_by_mac: dict[str, dict[str, Any]] = {}
     for item in cloud_buttons:
         if not isinstance(item, dict):
             continue
         mac12 = _compact_mac12(item.get("id") or item.get("mac"))
+        if not mac12:
+            raw_hex = re.sub(r"[^0-9a-fA-F]", "", str(item.get("id") or "")).lower()
+            item_ip = str(item.get("ip") or "").strip()
+            for known_mac, info in buttons_by_mac.items():
+                if (len(raw_hex) == 6 and known_mac.endswith(raw_hex)) or (
+                    item_ip and info.get("ip") == item_ip
+                ):
+                    mac12 = known_mac
+                    break
+            if not mac12 and len(raw_hex) == 6:
+                for known_mac in _KNOWN_SHELLY_BUTTON_DEFAULTS:
+                    if known_mac.endswith(raw_hex):
+                        mac12 = known_mac
+                        break
         if not mac12:
             continue
         cloud_btn_by_mac[mac12] = item

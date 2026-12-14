@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.18.2
+
+- **🔋 Fix für Shelly Button1 Akku- & Statusdaten aus der Shelly Cloud (`shelly_cloud.py`, `ha_rich.py`):**
+  - Gen1 **Shelly Button1** (`SHBTN-1` / `SHBTN-2`) werden in `/device/all_status` jetzt auch dann zuverlässig erkannt, wenn die Cloud keinen `code`-Schlüssel mitliefert (Erkennung über `/interface/device/list`-Typindex, 6-stellige Gen1-IDs sowie Gen1-Telemetrie `bat` + `charger` + `inputs`).
+  - Übernimmt für *Zuletzt aktiv* automatisch das genauere `last_time_reachable` der FRITZ!Box.
+
 ## 1.18.1
 
 - **🧭 Aufgeräumtes Hamburger-Menü — alle Bereiche ausklappbar (`index.html`, `styles.css`, `app.js`):**
