@@ -7153,7 +7153,22 @@ async def test_caretaker_api_and_admin_only_ui_markers(tmp_path: Path) -> None:
             "entity_id": "media_player.nestmini6152",
             "state": "idle",
             "attributes": {"friendly_name": "Nest Mini Garage"},
-        }
+        },
+        {
+            "entity_id": "device_tracker.08_3a_8d_c1_48_09",
+            "state": "not_home",
+            "attributes": {"friendly_name": "08:3A:8D:C1:48:09"},
+        },
+        {
+            "entity_id": "device_tracker.galaxy_z_fold8",
+            "state": "home",
+            "attributes": {"friendly_name": "Galaxy Z Fold8"},
+        },
+        {
+            "entity_id": "number.e3_vitocal_reduzierte_heiztemperatur",
+            "state": "18",
+            "attributes": {},
+        },
     ]
 
     with TestClient(app) as client:
@@ -7164,6 +7179,15 @@ async def test_caretaker_api_and_admin_only_ui_markers(tmp_path: Path) -> None:
         assert len(body["findings"]) == 18
         assert body["config"]["watchers"]["byd_health"]["params"]["max_cell_delta_mv"] == 120
         assert any(m["entity_id"] == "media_player.nestmini6152" for m in body["media_players"])
+        tracker_ids = [t["entity_id"] for t in body["candidate_trackers"]]
+        assert tracker_ids == [
+            "device_tracker.galaxy_z_fold8",
+            "device_tracker.s23_von_ivonne",
+            "device_tracker.galaxy_s24",
+            "device_tracker.a56_von_simon_2",
+        ]
+        assert "device_tracker.08_3a_8d_c1_48_09" not in tracker_ids
+        assert body["vitocal_reduced_temp_c"] == 18.0
 
         r_put = client.put(
             "/api/caretaker/config",

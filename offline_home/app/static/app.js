@@ -11574,10 +11574,17 @@
               .map((tr) => {
                 const active = activeTrackerMap.get(tr.entity_id);
                 const checked = Boolean(active && active.enabled);
+                const rawSt = String(tr.state || "unknown").toLowerCase();
+                const stText =
+                  rawSt === "home" || rawSt === "dahoam"
+                    ? "🏠 Daheim"
+                    : rawSt === "not_home" || rawSt === "away"
+                      ? "🚗 Unterwegs"
+                      : "Unbekannt";
                 return `
                   <label class="caretaker-check-row compact">
                     <input type="checkbox" data-ct-tracker="${escapeHtml(tr.entity_id)}" data-tlabel="${escapeHtml(tr.name || tr.entity_id)}" ${checked ? "checked" : ""}>
-                    <span>${escapeHtml(tr.name || tr.entity_id)} <small>(${escapeHtml(tr.state || "unknown")})</small></span>
+                    <span>${escapeHtml(tr.name || tr.entity_id)} <small>(${stText})</small></span>
                   </label>
                 `;
               })
@@ -11600,7 +11607,7 @@
           <label class="caretaker-field">
             <span>Heizung bei Abwesenheit</span>
             <select data-ct-pr-str="heating_action_mode">
-              <option value="push_and_act" ${pr.heating_action_mode === "push_and_act" ? "selected" : ""}>Push &amp; Absenken (Vitocal sleep)</option>
+              <option value="push_and_act" ${pr.heating_action_mode === "push_and_act" ? "selected" : ""}>Push &amp; Absenken (Reduzierter Betrieb · ${escapeHtml(String(data.vitocal_reduced_temp_c ?? 18).replace(".", ","))} °C)</option>
               <option value="push" ${pr.heating_action_mode === "push" ? "selected" : ""}>Nur Push-Hinweis</option>
               <option value="off" ${pr.heating_action_mode === "off" ? "selected" : ""}>Aus</option>
             </select>

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.21.1
+
+- **🧹 Hausmeister-Feinschliff (`main.py`, `caretaker.py`, `app.js`):**
+  - **Nur die 4 Familien-Smartphones sichtbar:** In den Hausmeister-Einstellungen unter *Anwesenheit* werden ab sofort ausschließlich **Ralf · Fold 8**, **Ivonne · S23**, **Marcus · S24** und **Simon · A56** (mit deutschem Status `🏠 Daheim` / `🚗 Unterwegs`) angezeigt — alle übrigen FRITZ!Box MAC-/Geräte-Tracker sind sauber ausgeblendet.
+  - **Vitocal-Absenkung klar als „Reduzierter Betrieb“ beschriftet:** Alle Anzeigen, Meldungen und das Auswahlmenü zeigen statt technischem `sleep` jetzt direkt **`Reduzierter Betrieb (18 °C)`** (live aus `number.e3_vitocal_reduzierte_heiztemperatur` gelesen).
+
 ## 1.21.0
 
 - **🧑‍🔧 Offline Home „Smartphone-Hausmeister“ (`caretaker.py`, `controllers.py`, `main.py`, `index.html`, `app.js`, `styles.css`):**

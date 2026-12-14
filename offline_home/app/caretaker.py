@@ -172,7 +172,7 @@ WATCHER_CATALOG: dict[str, dict[str, Any]] = {
     "presence_heating": {
         "domain": "presence",
         "title": "Heizungs-Absenkung (Abwesenheit)",
-        "description": "Senkt Vitocal 16 (sleep / 18 °C) und BLU TRVs bei langer Abwesenheit ab und stellt beim Heimkommen wieder her.",
+        "description": "Schaltet Vitocal 16 auf Reduzierten Betrieb (aktuell 18 °C) und senkt BLU TRVs bei langer Abwesenheit ab; stellt beim Heimkommen automatisch wieder her.",
         "enabled": True,
         "notify": "push",
         "emergency": False,
@@ -365,9 +365,9 @@ def default_caretaker_config() -> dict[str, Any]:
         "gemini_briefing_enabled": True,
         "presence": {
             "trackers": [
+                {"entity_id": "device_tracker.galaxy_z_fold8", "label": "Ralf · Fold 8", "enabled": True},
                 {"entity_id": "device_tracker.s23_von_ivonne", "label": "Ivonne · S23", "enabled": True},
                 {"entity_id": "device_tracker.galaxy_s24", "label": "Marcus · S24", "enabled": True},
-                {"entity_id": "device_tracker.galaxy_z_fold8", "label": "Ralf · Fold 8", "enabled": True},
                 {"entity_id": "device_tracker.a56_von_simon_2", "label": "Simon · A56", "enabled": False},
             ],
             "lights_away_minutes": 15,
@@ -681,6 +681,27 @@ def _find_outdoor_temp(
     return None
 
 
+def vitocal_reduced_temp_c(state_map: dict[str, dict[str, Any]]) -> float:
+    """Read live Vitocal 16 reduced heating temperature from HA (fallback 18.0 °C)."""
+    v = _safe_float((state_map.get("number.e3_vitocal_reduzierte_heiztemperatur") or {}).get("state"))
+    return round(v, 1) if v is not None else 18.0
+
+
+def _vitocal_preset_label(preset: str, state_map: dict[str, dict[str, Any]]) -> str:
+    p = str(preset or "").strip().lower()
+    red_t = vitocal_reduced_temp_c(state_map)
+    norm_t = _safe_float((state_map.get("number.e3_vitocal_normale_heiztemperatur") or {}).get("state"))
+    comf_t = _safe_float((state_map.get("number.e3_vitocal_komfort_heiztemperatur") or {}).get("state"))
+    fmt = lambda x: f"{int(round(x))}" if abs(x - round(x)) < 0.05 else f"{x:.1f}".replace(".", ",")
+    if p == "comfort":
+        return f"Komfort ({fmt(comf_t if comf_t is not None else 22.0)} °C)"
+    if p == "home":
+        return f"Normal ({fmt(norm_t if norm_t is not None else 20.0)} °C)"
+    if p == "sleep":
+        return f"Reduzierter Betrieb ({fmt(red_t)} °C)"
+    return preset or "Aktiv"
+
+
 def _minutes_since(iso_str: str | None, now_ts: float) -> float:
     ts = _parse_iso_ts(iso_str)
     if ts is None:
@@ -903,6 +924,8 @@ def evaluate_caretaker_snapshot(
             rt["heating_away_acted"] = False
 
     if _is_enabled("presence_heating"):
+        red_lbl = _vitocal_preset_label("sleep", state_map)
+        cur_lbl = _vitocal_preset_label(cur_preset, state_map)
         if all_away:
             if away_minutes >= heat_grace:
                 if not rt.get("heating_away_acted"):
@@ -911,14 +934,14 @@ def evaluate_caretaker_snapshot(
                         _add(
                             "presence_heating",
                             severity="info",
-                            message=f"Niemand seit {int(away_minutes)} Min. daheim → Heizung wird abgesenkt (Vitocal sleep / 18 °C)",
+                            message=f"Niemand seit {int(away_minutes)} Min. daheim → Vitocal 16 auf {red_lbl}",
                             device_id=vitocal_dev.id if vitocal_dev else None,
                         )
                     elif heat_mode == "push":
                         _add(
                             "presence_heating",
                             severity="warning",
-                            message=f"Niemand seit {int(away_minutes)} Min. daheim – Heizung läuft noch im Modus ‚{cur_preset or 'aktiv'}‘",
+                            message=f"Niemand seit {int(away_minutes)} Min. daheim – Heizung läuft noch im Modus ‚{cur_lbl}‘",
                             detail="Absenkung steht auf ‚Nur Push‘.",
                             device_id=vitocal_dev.id if vitocal_dev else None,
                         )
@@ -933,7 +956,7 @@ def evaluate_caretaker_snapshot(
                     _add(
                         "presence_heating",
                         severity="info",
-                        message="Abwesenheits-Absenkung aktiv (Vitocal sleep · stellt sich bei Rückkehr automatisch zurück)",
+                        message=f"Abwesenheits-Absenkung aktiv (Vitocal: {red_lbl} · stellt sich bei Rückkehr automatisch zurück)",
                         device_id=vitocal_dev.id if vitocal_dev else None,
                     )
             else:
@@ -941,17 +964,14 @@ def evaluate_caretaker_snapshot(
                 _add(
                     "presence_heating",
                     severity="ok",
-                    message=f"Abwesend ({int(away_minutes)} Min.) · Heizungs-Absenkung in {rem} Min.",
+                    message=f"Abwesend ({int(away_minutes)} Min.) · Heizungs-Absenkung auf {red_lbl} in {rem} Min.",
                     device_id=vitocal_dev.id if vitocal_dev else None,
                 )
         else:
-            preset_lbl = {"comfort": "Komfort (22 °C)", "home": "Normal (20 °C)", "sleep": "Reduziert (18 °C)"}.get(
-                cur_preset, cur_preset or "Aktiv"
-            )
             _add(
                 "presence_heating",
                 severity="ok",
-                message=f"Zuhause-Modus aktiv (Vitocal: {preset_lbl})",
+                message=f"Zuhause-Modus aktiv (Vitocal: {cur_lbl})",
                 device_id=vitocal_dev.id if vitocal_dev else None,
             )
 
@@ -2154,8 +2174,10 @@ class CaretakerEngine:
                                 logger.debug("TRV Absenkung %s fehlgeschlagen: %s", td.name, exc)
                 rt["saved_trv_targets"] = saved_trvs
                 rt["heating_away_acted"] = True
+                red_lbl = _vitocal_preset_label("sleep", ha_states)
+                prev_lbl = _vitocal_preset_label(prev_preset, ha_states)
                 msg = (
-                    f"Vitocal 16 auf Absenkung ('sleep' statt '{prev_preset}')"
+                    f"Vitocal 16 auf {red_lbl} statt {prev_lbl}"
                     + (f" + {len(saved_trvs)} BLU TRV(s) auf {pr_cfg.get('trv_away_temp_c', 16.0):.1f} °C" if saved_trvs else "")
                 )
                 self.append_event("action", "Heizung abgesenkt", msg, severity="info")
@@ -2193,7 +2215,8 @@ class CaretakerEngine:
             rt["heating_away_acted"] = False
             rt["saved_vitocal_preset"] = None
             rt["saved_trv_targets"] = {}
-            msg = f"Familie wieder daheim → Vitocal 16 auf '{restore_preset}' wiederhergestellt"
+            restore_lbl = _vitocal_preset_label(restore_preset, ha_states)
+            msg = f"Familie wieder daheim → Vitocal 16 auf {restore_lbl} wiederhergestellt"
             self.append_event("action", "Heizung wiederhergestellt", msg, severity="info")
             w_heat = (self.persistence.config.get("watchers") or {}).get("presence_heating") or {}
             if w_heat.get("notify") == "push" and not eval_res.get("in_quiet_hours"):

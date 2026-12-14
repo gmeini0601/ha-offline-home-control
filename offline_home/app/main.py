@@ -27,6 +27,7 @@ from .caretaker import (
     is_in_quiet_hours,
     sanitize_caretaker_config,
     state_map_from,
+    vitocal_reduced_temp_c,
 )
 from .config import AppSettings, load_settings
 from .controllers import ClientWSManager, DeviceControllerManager
@@ -442,10 +443,16 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         excluded_lights = set((cfg.get("presence") or {}).get("lights_excluded_ids") or [])
 
         media_players: list[dict[str, Any]] = []
+        family_order = {
+            "device_tracker.galaxy_z_fold8": 0,
+            "device_tracker.s23_von_ivonne": 1,
+            "device_tracker.galaxy_s24": 2,
+            "device_tracker.a56_von_simon_2": 3,
+        }
         trackers_map: dict[str, dict[str, Any]] = {}
         for tr in (cfg.get("presence") or {}).get("trackers") or []:
             eid = str((tr or {}).get("entity_id") or "").strip()
-            if eid:
+            if eid in family_order:
                 trackers_map[eid] = {
                     "entity_id": eid,
                     "name": str((tr or {}).get("label") or eid),
@@ -462,23 +469,13 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                         "state": str((st or {}).get("state") or "unknown"),
                     }
                 )
-            elif eid.startswith("device_tracker."):
-                prev = trackers_map.get(eid)
-                trackers_map[eid] = {
-                    "entity_id": eid,
-                    "name": str(
-                        (prev or {}).get("name")
-                        or attrs.get("friendly_name")
-                        or eid
-                    ),
-                    "state": str((st or {}).get("state") or "unknown"),
-                    "configured": bool((prev or {}).get("configured", False)),
-                }
+            elif eid in trackers_map:
+                trackers_map[eid]["state"] = str((st or {}).get("state") or "unknown")
 
         media_players.sort(key=lambda m: m["name"].lower())
         candidate_trackers = sorted(
             trackers_map.values(),
-            key=lambda t: (0 if t.get("configured") else 1, t["name"].lower()),
+            key=lambda t: (family_order.get(t["entity_id"], 99), t["name"].lower()),
         )
         candidate_lights = [
             {
@@ -530,6 +527,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "findings": eval_res.get("findings") or [],
             "summary": eval_res.get("summary") or {},
             "in_quiet_hours": in_quiet,
+            "vitocal_reduced_temp_c": vitocal_reduced_temp_c(ha_states),
             "event_log": engine.persistence.event_log,
             "daily_reports": engine.persistence.daily_reports,
             "gemini_configured": bool(engine.gemini_api_key),
