@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.21.4
+- **Hausmeister Garagen-Abend-Check + Kamera-Schutz:** Auch nach der Abend-Check-Uhrzeit löst der Wächter `Garagentor 1 & 2` jetzt nur noch aus, wenn die Garagenkamera ebenfalls mindestens 5 Min. (bzw. die eingestellte Inaktivitätszeit, falls kürzer) keine Bewegung gesehen hat; aktive Bewegung wird im Karenz-Hinweis angezeigt.
+- **Hausmeister PV-Wächter (GEN24 Nacht-Standby):** Harmlose Fronius Nacht-/Schwachlicht-Meldungen (`too_little_dc_power_for_feed_in_operation`, Statuscodes `306`/`307`, `standby`/`sleeping`) werden nicht mehr als Wechselrichter-Störung gewarnt.
+
 ## 1.21.3
 - **Hausmeister Bugfix (`Kamera-Inaktivität`):** Die Zeit für die Garagenkamera-Inaktivität (sowie die Abend-Check-Uhrzeit) wird jetzt beim Ändern und Speichern sauber zwischen dem Garagen-Bereich und dem `Garagentore offen`-Wächter synchronisiert und springt nicht mehr auf 20 Min. zurück. Mindestwert auf 1 Min. angeglichen; leere Zahlenfelder beim Tippen werden sauber behandelt.
 

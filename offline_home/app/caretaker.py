@@ -1061,8 +1061,14 @@ def evaluate_caretaker_snapshot(
                     closed_names.append(gd.name)
                     continue
 
+                evening_min = min(float(inact_min), 5.0)
                 quiet_ok = (cam_quiet_min >= inact_min) if cam_quiet_min is not None else (open_min >= inact_min)
-                should_trigger = (open_min >= inact_min and quiet_ok) or (is_evening_window and open_min >= 5.0)
+                evening_quiet_ok = (
+                    (cam_quiet_min >= evening_min) if cam_quiet_min is not None else (open_min >= evening_min)
+                )
+                should_trigger = (open_min >= inact_min and quiet_ok) or (
+                    is_evening_window and open_min >= evening_min and evening_quiet_ok
+                )
                 if should_trigger:
                     any_open_alert = True
                     cam_hint = (
@@ -1096,7 +1102,11 @@ def evaluate_caretaker_snapshot(
                             cond_key=f"garage:{gd.id}",
                         )
                 else:
-                    open_info_names.append(f"{gd.name} ({int(open_min)} Min.)")
+                    req_q = evening_min if is_evening_window else float(inact_min)
+                    if cam_quiet_min is not None and cam_quiet_min < req_q:
+                        open_info_names.append(f"{gd.name} ({int(open_min)} Min. · Kamera-Bewegung vor {int(cam_quiet_min)} Min.)")
+                    else:
+                        open_info_names.append(f"{gd.name} ({int(open_min)} Min.)")
 
             if not any_open_alert:
                 if open_info_names:
@@ -1331,12 +1341,26 @@ def evaluate_caretaker_snapshot(
         err_dev_id: str | None = None
         total_pv_w = 0.0
         forecast_today: float | None = None
+        _harmless_fronius_codes = {306, 307}
+        _harmless_fronius_msgs = {
+            "no_error",
+            "none",
+            "unknown",
+            "unavailable",
+            "",
+            "too_little_dc_power_for_feed_in_operation",
+            "low_pv_voltage",
+            "dc_low",
+            "insufficient_dc_power",
+            "standby",
+            "sleeping",
+        }
         for fd in fronius_devs:
             ex = fd.extra or {}
             pv_w = _safe_float(ex.get("pv_w") if ex.get("pv_w") is not None else fd.power_w) or 0.0
             total_pv_w += max(0.0, pv_w)
             err_code = _safe_int(ex.get("inverter_error_code"))
-            if err_code and err_code > 0:
+            if err_code and err_code > 0 and err_code not in _harmless_fronius_codes:
                 inv_errors.append(f"{fd.name}: Fehler {err_code}")
                 err_dev_id = err_dev_id or fd.id
             sa = ex.get("soc_auto") if isinstance(ex.get("soc_auto"), dict) else {}
@@ -1344,7 +1368,11 @@ def evaluate_caretaker_snapshot(
                 forecast_today = float(sa["forecast_today_kwh"])
 
         ha_err = str((state_map.get("sensor.gemeinholzer_fehlermeldung") or {}).get("state") or "").strip().lower()
-        if ha_err and ha_err not in ("no_error", "none", "unknown", "unavailable", ""):
+        if (
+            ha_err
+            and ha_err not in _harmless_fronius_msgs
+            and not ha_err.startswith("too_little_dc_power")
+        ):
             inv_errors.append(f"GEN24 Meldung: {ha_err}")
 
         is_midday = 10 <= now_local.hour < 15

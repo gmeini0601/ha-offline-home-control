@@ -7250,3 +7250,83 @@ async def test_caretaker_api_and_admin_only_ui_markers(tmp_path: Path) -> None:
     assert ".device-tile.type-caretaker" in styles_css
     assert ".device-tile.is-door-open" in styles_css
     assert 'html[data-theme="light"] .device-tile.type-caretaker' in styles_css
+
+
+def test_caretaker_evening_garage_camera_veto_and_gen24_night_status() -> None:
+    from datetime import datetime, timedelta, timezone
+    from app.caretaker import default_caretaker_config, default_caretaker_runtime, evaluate_caretaker_snapshot
+
+    cfg = default_caretaker_config()
+    cfg["garage"]["action_mode"] = "push_and_close"
+    cfg["garage"]["inactivity_minutes"] = 20
+    cfg["garage"]["evening_check_time"] = "20:00"
+    cfg["watchers"]["garage_doors"]["params"]["inactivity_minutes"] = 20
+    cfg["watchers"]["garage_doors"]["params"]["evening_check_time"] = "20:00"
+
+    # 20:30 CET (= 19:30 UTC in December) -> evening window active
+    now_utc = datetime(2026, 12, 14, 19, 30, 0, tzinfo=timezone.utc)
+    door_opened = (now_utc - timedelta(minutes=8)).isoformat()
+    recent_motion = (now_utc - timedelta(minutes=1)).isoformat()
+
+    tor2 = Device(
+        id="tor-2",
+        ip="192.168.178.75",
+        type="shelly_gen2",
+        name="Garagentor2",
+        room="Garage",
+        online=True,
+        extra={
+            "door_sensor_present": True,
+            "door_sensor_raw": True,
+            "door_open": True,
+            "door_state_changed_at": door_opened,
+        },
+    )
+    gen24 = Device(
+        id="fronius_gen24",
+        ip="192.168.178.50",
+        type="fronius",
+        name="Fronius GEN24",
+        room="Heizungskeller",
+        online=True,
+        extra={"pv_w": 0.0, "day_kwh": 6.4, "inverter_error_code": 307},
+    )
+
+    # 1) Recent camera motion (1 min ago) MUST hold off evening auto-close even when door open 8 min
+    ha_states = {
+        "event.garage_garage_camera_bewegung": {"state": recent_motion, "attributes": {}},
+        "sensor.gemeinholzer_fehlermeldung": {
+            "state": "too_little_dc_power_for_feed_in_operation",
+            "attributes": {},
+        },
+    }
+    rt = default_caretaker_runtime()
+    res1 = evaluate_caretaker_snapshot(
+        config=cfg,
+        runtime_state=rt,
+        devices=[tor2, gen24],
+        ha_states=ha_states,
+        now_utc=now_utc,
+    )
+    assert res1["pending_actions"]["close_garage_doors"] == []
+    gf1 = next(f for f in res1["findings"] if f["watcher_id"] == "garage_doors")
+    assert gf1["severity"] == "info"
+    assert "Kamera-Bewegung vor 1 Min." in gf1["message"]
+
+    # GEN24 night standby status & code 307 must NOT trigger a warning
+    pv1 = next(f for f in res1["findings"] if f["watcher_id"] == "pv_inverter_health")
+    assert pv1["severity"] == "ok"
+
+    # 2) Once camera has been quiet >= 5 min in evening window, auto-close triggers
+    ha_states["event.garage_garage_camera_bewegung"]["state"] = (now_utc - timedelta(minutes=6)).isoformat()
+    res2 = evaluate_caretaker_snapshot(
+        config=cfg,
+        runtime_state=rt,
+        devices=[tor2, gen24],
+        ha_states=ha_states,
+        now_utc=now_utc,
+    )
+    assert [d.id for d in res2["pending_actions"]["close_garage_doors"]] == ["tor-2"]
+    gf2 = next(f for f in res2["findings"] if f["watcher_id"] == "garage_doors")
+    assert gf2["severity"] == "critical"
+
