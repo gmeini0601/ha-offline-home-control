@@ -6170,6 +6170,14 @@ def test_safety_category_in_ui_and_store_preservation(tmp_path: Path) -> None:
     assert 'id: "safety"' in app_js
     assert 'device.type === "ha_smoke"' in app_js
     assert 'device.type === "shelly_button"' in app_js
+    # Collapsible drawer sections: Ansichten open by default, Kategorien/Räume/App-Einstellungen closed
+    assert 'id="drawer-views-section"' in index_html
+    assert 'class="drawer-section drawer-collapsible open" id="drawer-views-section"' in index_html
+    assert 'id="drawer-categories-toggle"' in index_html
+    assert 'class="drawer-nav-list hidden" id="drawer-categories"' in index_html
+    assert 'id="drawer-rooms-toggle"' in index_html
+    assert 'class="drawer-nav-list hidden" id="drawer-rooms"' in index_html
+    assert "resetDrawerSectionsToDefault" in app_js
 
     async def _run() -> None:
         store = DeviceStore(tmp_path / "devices.json")

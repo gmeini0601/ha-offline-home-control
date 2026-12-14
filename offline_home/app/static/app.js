@@ -83,10 +83,17 @@
   const elNavDrawerBackdrop = document.getElementById("nav-drawer-backdrop");
   const elNavDrawer = document.getElementById("nav-drawer");
   const elDrawerCloseBtn = document.getElementById("drawer-close-btn");
+  const elDrawerViewsSection = document.getElementById("drawer-views-section");
+  const elDrawerViewsToggle = document.getElementById("drawer-views-toggle");
+  const elDrawerViewsCount = document.getElementById("drawer-views-count");
   const elDrawerViews = document.getElementById("drawer-views");
   const elDrawerCategoriesSection = document.getElementById("drawer-categories-section");
+  const elDrawerCategoriesToggle = document.getElementById("drawer-categories-toggle");
+  const elDrawerCategoriesCount = document.getElementById("drawer-categories-count");
   const elDrawerCategories = document.getElementById("drawer-categories");
   const elDrawerRoomsSection = document.getElementById("drawer-rooms-section");
+  const elDrawerRoomsToggle = document.getElementById("drawer-rooms-toggle");
+  const elDrawerRoomsCount = document.getElementById("drawer-rooms-count");
   const elDrawerRooms = document.getElementById("drawer-rooms");
   const elDrawerSettings = document.getElementById("drawer-settings");
   const elDrawerSettingsToggle = document.getElementById("drawer-settings-toggle");
@@ -1186,6 +1193,21 @@
     document.body.style.overflow = "hidden";
   }
 
+  function setDrawerSectionOpen(sectionEl, toggleEl, listEl, open) {
+    if (!sectionEl || !toggleEl || !listEl) return;
+    const isOpen = Boolean(open);
+    sectionEl.classList.toggle("open", isOpen);
+    listEl.classList.toggle("hidden", !isOpen);
+    toggleEl.setAttribute("aria-expanded", String(isOpen));
+  }
+
+  function resetDrawerSectionsToDefault() {
+    setDrawerSectionOpen(elDrawerViewsSection, elDrawerViewsToggle, elDrawerViews, true);
+    setDrawerSectionOpen(elDrawerCategoriesSection, elDrawerCategoriesToggle, elDrawerCategories, false);
+    setDrawerSectionOpen(elDrawerRoomsSection, elDrawerRoomsToggle, elDrawerRooms, false);
+    setDrawerSettingsOpen(false);
+  }
+
   function setDrawerSettingsOpen(open) {
     if (!elDrawerSettings || !elDrawerSettingsBody || !elDrawerSettingsToggle) return;
     const isOpen = Boolean(open);
@@ -1199,7 +1221,7 @@
     elNavDrawerBackdrop.classList.add("hidden");
     elNavDrawerBackdrop.setAttribute("aria-hidden", "true");
     if (elMenuBtn) elMenuBtn.setAttribute("aria-expanded", "false");
-    setDrawerSettingsOpen(false);
+    resetDrawerSectionsToDefault();
     document.body.style.overflow = "";
   }
 
@@ -1299,6 +1321,13 @@
     }
 
     if (elDrawerViews) {
+      if (elDrawerViewsCount) {
+        elDrawerViewsCount.textContent = String(viewItems.length);
+      }
+      if (elDrawerViewsSection) {
+        const isViewActive = viewItems.some((item) => state.activeFilter === item.id);
+        elDrawerViewsSection.classList.toggle("has-active-child", isViewActive);
+      }
       elDrawerViews.innerHTML = viewItems
         .map((item) => {
           const isActive = state.activeFilter === item.id;
@@ -1339,6 +1368,13 @@
 
     if (elDrawerCategoriesSection && elDrawerCategories) {
       elDrawerCategoriesSection.classList.toggle("hidden", catBuckets.length === 0);
+      elDrawerCategoriesSection.classList.toggle(
+        "has-active-child",
+        state.activeFilter.startsWith("cat:")
+      );
+      if (elDrawerCategoriesCount) {
+        elDrawerCategoriesCount.textContent = String(catBuckets.length);
+      }
       elDrawerCategories.innerHTML = catBuckets
         .map((cat) => {
           const filterId = `cat:${cat.id}`;
@@ -1399,6 +1435,13 @@
 
     if (elDrawerRoomsSection && elDrawerRooms) {
       elDrawerRoomsSection.classList.toggle("hidden", rooms.length === 0);
+      elDrawerRoomsSection.classList.toggle(
+        "has-active-child",
+        state.activeFilter.startsWith("room:")
+      );
+      if (elDrawerRoomsCount) {
+        elDrawerRoomsCount.textContent = String(rooms.length);
+      }
       elDrawerRooms.innerHTML = rooms
         .map((room) => {
           const filterId = `room:${room}`;
@@ -4561,6 +4604,18 @@
       hapticTap();
     });
   }
+  [
+    [elDrawerViewsSection, elDrawerViewsToggle, elDrawerViews],
+    [elDrawerCategoriesSection, elDrawerCategoriesToggle, elDrawerCategories],
+    [elDrawerRoomsSection, elDrawerRoomsToggle, elDrawerRooms],
+  ].forEach(([sectionEl, toggleEl, listEl]) => {
+    if (!toggleEl || !listEl) return;
+    toggleEl.addEventListener("click", () => {
+      const nextOpen = listEl.classList.contains("hidden");
+      setDrawerSectionOpen(sectionEl, toggleEl, listEl, nextOpen);
+      hapticTap();
+    });
+  });
   if (elDrawerSettingsToggle) {
     elDrawerSettingsToggle.addEventListener("click", () => {
       const nextOpen = elDrawerSettingsBody ? elDrawerSettingsBody.classList.contains("hidden") : false;

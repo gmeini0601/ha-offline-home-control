@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.18.1
+
+- **🧭 Aufgeräumtes Hamburger-Menü — alle Bereiche ausklappbar (`index.html`, `styles.css`, `app.js`):**
+  - **Ansichten**, **Kategorien**, **Räume** und **App-Einstellungen** nutzen ab sofort alle denselben kompakten Ausklapp-Stil mit Pfeil & Zähler-Badge.
+  - **Standardzustand beim Öffnen:** Nur **🧭 Ansichten** ist geöffnet; **🏷️ Kategorien**, **🏠 Räume** und **⚙️ App-Einstellungen** sind standardmäßig platzsparend eingeklappt (mit dezentem Rahmen-Highlight, falls die aktuelle Ansicht aus einem eingeklappten Bereich stammt).
+
 ## 1.18.0
 
 - **🔥 Sammel-Kachel für alle 6 Shelly Plus Smoke Rauchmelder (automatisch in den ★ Favoriten):**

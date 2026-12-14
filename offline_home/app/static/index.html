@@ -185,19 +185,70 @@
         </div>
 
         <nav class="nav-drawer-scroll" aria-label="Ansichten und Räume">
-          <div class="drawer-section">
-            <div class="drawer-section-label">Ansichten</div>
+          <div class="drawer-section drawer-collapsible open" id="drawer-views-section">
+            <button
+              type="button"
+              class="drawer-section-toggle"
+              id="drawer-views-toggle"
+              aria-expanded="true"
+              aria-controls="drawer-views"
+            >
+              <span class="drawer-section-toggle-left">
+                <span aria-hidden="true">🧭</span>
+                <span>Ansichten</span>
+              </span>
+              <span class="drawer-section-toggle-right">
+                <span class="drawer-section-count" id="drawer-views-count"></span>
+                <svg class="drawer-section-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"/>
+                </svg>
+              </span>
+            </button>
             <div class="drawer-nav-list" id="drawer-views" role="tablist"></div>
           </div>
 
-          <div class="drawer-section" id="drawer-categories-section">
-            <div class="drawer-section-label">Kategorien</div>
-            <div class="drawer-nav-list" id="drawer-categories" role="tablist"></div>
+          <div class="drawer-section drawer-collapsible" id="drawer-categories-section">
+            <button
+              type="button"
+              class="drawer-section-toggle"
+              id="drawer-categories-toggle"
+              aria-expanded="false"
+              aria-controls="drawer-categories"
+            >
+              <span class="drawer-section-toggle-left">
+                <span aria-hidden="true">🏷️</span>
+                <span>Kategorien</span>
+              </span>
+              <span class="drawer-section-toggle-right">
+                <span class="drawer-section-count" id="drawer-categories-count"></span>
+                <svg class="drawer-section-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"/>
+                </svg>
+              </span>
+            </button>
+            <div class="drawer-nav-list hidden" id="drawer-categories" role="tablist"></div>
           </div>
 
-          <div class="drawer-section" id="drawer-rooms-section">
-            <div class="drawer-section-label">Räume</div>
-            <div class="drawer-nav-list" id="drawer-rooms" role="tablist"></div>
+          <div class="drawer-section drawer-collapsible" id="drawer-rooms-section">
+            <button
+              type="button"
+              class="drawer-section-toggle"
+              id="drawer-rooms-toggle"
+              aria-expanded="false"
+              aria-controls="drawer-rooms"
+            >
+              <span class="drawer-section-toggle-left">
+                <span aria-hidden="true">🏠</span>
+                <span>Räume</span>
+              </span>
+              <span class="drawer-section-toggle-right">
+                <span class="drawer-section-count" id="drawer-rooms-count"></span>
+                <svg class="drawer-section-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"/>
+                </svg>
+              </span>
+            </button>
+            <div class="drawer-nav-list hidden" id="drawer-rooms" role="tablist"></div>
           </div>
         </nav>
 
