@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.26.0
+- **Vitocal 16 Warmwasser-Überwachung mit HA-Hysterese & Aufheiz-Erkennung (`caretaker.py`, `main.py`, `app.js`):**
+  - `vitocal_health` liest nun automatisch die echte HA-Solltemperatur (`number.e3_vitocal_ww_temperatur`, Standard `48 °C`), die Einschalt-Hysterese (`number.e3_vitocal_ww_hystereseschalter_ein`, z. B. `5,0 K`) sowie vorrangig den frischeren Tanksensor (`sensor.e3_vitocal_ww_speichertemperatur`) aus.
+  - Die effektive Warnschwelle berechnet sich dynamisch als `WW-Soll − (Einschalt-Hysterese + Puffer)` (Standard: **2,0 K Puffer** → z. B. `48 − 5 − 2 = 41,0 °C`), um im normalen Hysterese-Band keine Fehlalarme zu erzeugen.
+  - Neue einstellbare Parameter in *Wächter & Parameter*: **Hysterese-Puffer (K)** (`2,0 K`), **WW-Untertemp.-Karenz (Min.)** (`45 Min.`) und **Fallback-Min. ohne HA-Soll (°C)** (`40,0 °C`) inkl. live berechneter Schwellwert-Anzeige direkt am Wächter.
+  - Aktives Nachheizen wird erkannt: Solange Warmwasser sichtbar steigt (`≥ 0,8 K` Fortschritt), bleibt die Meldung ruhig auf `OK` (*„Vitocal 16 lädt Warmwasser nach“*) statt Fehlalarme zu senden.
+
 ## 1.25.0
 - **Variable Anwesenheits-Indikatoren pro Person**: Unter *Hausmeister → ⚙️ Wächter & Parameter* lassen sich pro aktiviertem Familienmitglied beliebige sinnvolle Indikatoren aus einem kuratierten Katalog (Wearables/Tablets/PCs, TVs & Media-Player, unkritische Raumlichter) flexibel per Checkbox an-/abwählen oder per Chip entfernen. Standard-Vorgabe: Ralf (`Fold 8` + `Watch Ultra`), Ivonne (`S23` + `Wohnzimmer TV` + `Gästezimmer TV Stick`), Marcus (`S24` + `Lichter` + `Capsule` + `PC`), Simon (`leer`).
 - **60-Minuten-Lichtimpuls statt Dauer-Blockade**: Als Präsenz-Indikator genutzte Lichter halten beim Einschalten für 60 Minuten („Lebenszeichen“) – auch wenn ein Licht danach versehentlich anbleibt, wird die Heizungsabsenkung nach Ablauf nicht blockiert.

@@ -8940,4 +8940,154 @@ async def test_caretaker_v125_engine_events_api_and_ui(tmp_path: Path) -> None:
         assert css_marker in styles_css, f"CSS marker missing in styles.css: {css_marker}"
 
 
+# ---------------------------------------------------------------------------------------
+# v1.26.0 – Vitocal 16 Warmwasser-Hysterese (+ 2 K Puffer) & Aufheiz-Erkennung
+# ---------------------------------------------------------------------------------------
+
+
+def test_caretaker_v126_vitocal_ww_hysteresis_and_active_recovery() -> None:
+    from datetime import datetime, timedelta, timezone
+    from app.caretaker import (
+        default_caretaker_config,
+        default_caretaker_runtime,
+        evaluate_caretaker_snapshot,
+        vitocal_ww_status,
+    )
+
+    def _ha(*, tank: float = 41.5, wh_cur: float = 40.5, target: float = 48.0, hyst: float = 5.0, op_mode: str = "efficient") -> dict:
+        return {
+            "device_tracker.galaxy_z_fold8": {"entity_id": "device_tracker.galaxy_z_fold8", "state": "home"},
+            "sensor.e3_vitocal_ww_speichertemperatur": {"entity_id": "sensor.e3_vitocal_ww_speichertemperatur", "state": str(tank)},
+            "number.e3_vitocal_ww_temperatur": {"entity_id": "number.e3_vitocal_ww_temperatur", "state": str(target)},
+            "number.e3_vitocal_ww_hystereseschalter_ein": {"entity_id": "number.e3_vitocal_ww_hystereseschalter_ein", "state": str(hyst)},
+            "select.e3_vitocal_16_warmwasser_betriebsart": {"entity_id": "select.e3_vitocal_16_warmwasser_betriebsart", "state": op_mode},
+            "water_heater.e3_vitocal_warmwasser": {
+                "entity_id": "water_heater.e3_vitocal_warmwasser",
+                "state": "on",
+                "attributes": {"current_temperature": wh_cur, "temperature": target},
+            },
+        }
+
+    cfg = default_caretaker_config()
+    st = vitocal_ww_status(_ha(), params=cfg["watchers"]["vitocal_health"]["params"])
+    assert st["current_c"] == 41.5  # fresher tank sensor wins over 40.5
+    assert st["target_c"] == 48.0
+    assert st["hysteresis_ein_k"] == 5.0
+    assert st["switch_on_c"] == 43.0
+    assert st["buffer_k"] == 2.0
+    assert st["effective_min_c"] == 41.0
+    assert st["threshold_source"] == "ha"
+
+    # Fallback when HA target/hysteresis absent
+    fb = vitocal_ww_status({"sensor.warmwasser_temperatur_status": {"state": "39.5"}}, params={"min_ww_temp_c": 40.0})
+    assert fb["effective_min_c"] == 40.0
+    assert fb["threshold_source"] == "fallback"
+
+    # 1) Normal hysteresis swing (41.5 °C >= 41.0 °C) stays OK even across 90 min
+    t0 = datetime(2026, 12, 15, 10, 0, 0, tzinfo=timezone.utc)
+    rt = default_caretaker_runtime()
+    for mins in (0, 50, 90):
+        res = evaluate_caretaker_snapshot(config=cfg, runtime_state=rt, devices=[], ha_states=_ha(tank=41.5), now_utc=t0 + timedelta(minutes=mins))
+        rt = res["next_runtime"]
+        vh = next(f for f in res["findings"] if f["id"] == "vitocal_health")
+        assert vh["severity"] == "ok"
+
+    # 2) Lowering HA WW-Soll to 45 °C shifts threshold dynamically to 38.0 °C -> 39.5 °C stays OK
+    res_low_set = evaluate_caretaker_snapshot(
+        config=cfg, runtime_state=rt, devices=[], ha_states=_ha(tank=39.5, wh_cur=39.5, target=45.0, hyst=5.0), now_utc=t0 + timedelta(minutes=150)
+    )
+    rt = res_low_set["next_runtime"]
+    assert next(f for f in res_low_set["findings"] if f["id"] == "vitocal_health")["severity"] == "ok"
+
+    # 3) Deep dip (35.0 °C) recovering in +1.0 K steps every 15 min never false-warns over 75 min
+    rt_rec = default_caretaker_runtime()
+    for mins, temp in ((0, 35.0), (20, 35.0), (35, 36.0), (50, 37.0), (65, 38.0), (80, 39.0)):
+        r = evaluate_caretaker_snapshot(
+            config=cfg, runtime_state=rt_rec, devices=[], ha_states=_ha(tank=temp, wh_cur=temp), now_utc=t0 + timedelta(minutes=mins)
+        )
+        rt_rec = r["next_runtime"]
+        vh = next(f for f in r["findings"] if f["id"] == "vitocal_health")
+        assert vh["severity"] == "ok"
+        if mins >= 35:
+            assert "lädt Warmwasser nach" in vh["message"]
+
+    # 4) Stagnant WW below 41.0 °C (no rise >= 0.8 K in 45 min) triggers warning with hysteresis details
+    rt_stuck = default_caretaker_runtime()
+    r1 = evaluate_caretaker_snapshot(config=cfg, runtime_state=rt_stuck, devices=[], ha_states=_ha(tank=35.0, wh_cur=35.0), now_utc=t0)
+    rt_stuck = r1["next_runtime"]
+    assert next(f for f in r1["findings"] if f["id"] == "vitocal_health")["severity"] == "ok"
+    r2 = evaluate_caretaker_snapshot(
+        config=cfg, runtime_state=rt_stuck, devices=[], ha_states=_ha(tank=35.2, wh_cur=35.2), now_utc=t0 + timedelta(minutes=50)
+    )
+    vh2 = next(f for f in r2["findings"] if f["id"] == "vitocal_health")
+    assert vh2["severity"] == "warning"
+    assert "41.0 °C" in vh2["message"]
+    assert "keine Nachladung" in vh2["message"]
+    assert "48 °C − Hysterese 5.0 K − Puffer 2.0 K" in vh2["detail"]
+
+    # 5) WW mode off -> no warning even at 28 °C
+    r_off = evaluate_caretaker_snapshot(
+        config=cfg, runtime_state=default_caretaker_runtime(), devices=[], ha_states=_ha(tank=28.0, wh_cur=28.0, op_mode="off"), now_utc=t0 + timedelta(hours=2)
+    )
+    assert next(f for f in r_off["findings"] if f["id"] == "vitocal_health")["severity"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_caretaker_v126_vitocal_ww_api_sanitization_and_ui(tmp_path: Path) -> None:
+    from app.caretaker import default_caretaker_config, sanitize_caretaker_config
+
+    # Legacy config containing only min_ww_temp_c gets new buffer/delay defaults cleanly
+    legacy = default_caretaker_config()
+    legacy["watchers"]["vitocal_health"]["params"] = {"min_ww_temp_c": 39.0}
+    san = sanitize_caretaker_config(legacy)
+    vp = san["watchers"]["vitocal_health"]["params"]
+    assert vp["ww_hyst_buffer_k"] == 2.0
+    assert vp["ww_cold_delay_min"] == 45
+    assert vp["min_ww_temp_c"] == 39.0
+
+    ha_states = {
+        "device_tracker.galaxy_z_fold8": {"entity_id": "device_tracker.galaxy_z_fold8", "state": "home"},
+        "sensor.e3_vitocal_ww_speichertemperatur": {"entity_id": "sensor.e3_vitocal_ww_speichertemperatur", "state": "44.5"},
+        "number.e3_vitocal_ww_temperatur": {"entity_id": "number.e3_vitocal_ww_temperatur", "state": "48"},
+        "number.e3_vitocal_ww_hystereseschalter_ein": {"entity_id": "number.e3_vitocal_ww_hystereseschalter_ein", "state": "5.0"},
+        "water_heater.e3_vitocal_warmwasser": {"entity_id": "water_heater.e3_vitocal_warmwasser", "state": "on", "attributes": {"current_temperature": 44.0, "temperature": 48}},
+    }
+
+    settings = AppSettings(
+        data_dir=tmp_path / "data",
+        devices_file=tmp_path / "data" / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    runtime = app.state.runtime
+    with TestClient(app) as client:
+        runtime.controllers._last_ha_states = dict(ha_states)
+        r_get = client.get("/api/caretaker")
+        assert r_get.status_code == 200
+        d1 = r_get.json()
+        assert d1["vitocal_ww_info"]["effective_min_c"] == 41.0
+        assert d1["vitocal_ww_info"]["switch_on_c"] == 43.0
+
+        r_put = client.put(
+            "/api/caretaker/config",
+            json={"config": {"watchers": {"vitocal_health": {"params": {"ww_hyst_buffer_k": 3.0, "ww_cold_delay_min": 60}}}}},
+        )
+        assert r_put.status_code == 200
+        d2 = r_put.json()
+        assert d2["vitocal_ww_info"]["effective_min_c"] == 40.0
+        assert d2["vitocal_ww_info"]["buffer_k"] == 3.0
+        assert d2["vitocal_ww_info"]["delay_min"] == 60
+
+    app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    for token in ("ww_hyst_buffer_k", "ww_cold_delay_min", "ct-vitocal-ww-live", "Fallback-Min. ohne HA-Soll"):
+        assert token in app_js
+
+
+
 

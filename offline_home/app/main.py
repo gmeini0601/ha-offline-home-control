@@ -30,6 +30,7 @@ from .caretaker import (
     sanitize_caretaker_config,
     state_map_from,
     vitocal_reduced_temp_c,
+    vitocal_ww_status,
 )
 from .config import AppSettings, load_settings
 from .controllers import ClientWSManager, DeviceControllerManager
@@ -590,6 +591,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "summary": eval_res.get("summary") or {},
             "in_quiet_hours": in_quiet,
             "vitocal_reduced_temp_c": vitocal_reduced_temp_c(ha_states),
+            "vitocal_ww_info": vitocal_ww_status(
+                ha_states,
+                params=((cfg.get("watchers") or {}).get("vitocal_health") or {}).get("params"),
+            ),
             "event_log": engine.persistence.event_log,
             "daily_reports": engine.persistence.daily_reports,
             "gemini_configured": bool(engine.gemini_api_key),

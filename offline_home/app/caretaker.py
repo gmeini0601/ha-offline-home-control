@@ -214,12 +214,19 @@ WATCHER_CATALOG: dict[str, dict[str, Any]] = {
     "vitocal_health": {
         "domain": "heating",
         "title": "Vitocal 16 Betrieb & Warmwasser",
-        "description": "Überwacht Frostschutz, Heizkreis-Umwälzpumpe bei Kompressorlauf sowie Warmwasser-Temperatur.",
+        "description": (
+            "Überwacht Frostschutz, Heizkreis-Umwälzpumpe bei Kompressorlauf sowie Warmwasser-Temperatur "
+            "(berücksichtigt HA-Sollwert, Hysterese + Puffer sowie aktives Nachladen)."
+        ),
         "enabled": True,
         "notify": "push",
         "emergency": False,
         "cooldown_min": 60,
-        "params": {"min_ww_temp_c": 40.0},
+        "params": {
+            "ww_hyst_buffer_k": 2.0,
+            "ww_cold_delay_min": 45,
+            "min_ww_temp_c": 40.0,
+        },
     },
     "vitocal_cop": {
         "domain": "heating",
@@ -1344,6 +1351,19 @@ def sanitize_caretaker_config(
                             base_params[pk] = round(max(-30.0, min(5000.0, fv)), 2)
                     else:
                         base_params[pk] = str(pv or "").strip()
+                if wid == "vitocal_health":
+                    if "ww_hyst_buffer_k" in base_params:
+                        base_params["ww_hyst_buffer_k"] = round(
+                            max(0.0, min(15.0, float(base_params["ww_hyst_buffer_k"]))), 1
+                        )
+                    if "ww_cold_delay_min" in base_params:
+                        base_params["ww_cold_delay_min"] = max(
+                            5, min(240, int(base_params["ww_cold_delay_min"]))
+                        )
+                    if "min_ww_temp_c" in base_params:
+                        base_params["min_ww_temp_c"] = round(
+                            max(20.0, min(65.0, float(base_params["min_ww_temp_c"]))), 1
+                        )
                 cur_w["params"] = base_params
 
         # Keep garage shortcuts synchronized with garage_doors watcher params without
@@ -1378,6 +1398,7 @@ def default_caretaker_runtime() -> dict[str, Any]:
         "saved_vitocal_preset": None,
         "saved_trv_targets": {},
         "condition_since": {},
+        "vitocal_ww_track": {},
         "last_notified": {},
         "last_report_date": "",
         "garage_close_attempted": {},
@@ -1417,6 +1438,8 @@ class CaretakerStore:
                     rt["saved_trv_targets"] = {}
                 if not isinstance(rt["condition_since"], dict):
                     rt["condition_since"] = {}
+                if not isinstance(rt["vitocal_ww_track"], dict):
+                    rt["vitocal_ww_track"] = {}
                 if not isinstance(rt["last_notified"], dict):
                     rt["last_notified"] = {}
                 if not isinstance(rt["garage_close_attempted"], dict):
@@ -1491,6 +1514,68 @@ def vitocal_reduced_temp_c(state_map: dict[str, dict[str, Any]]) -> float:
     """Read live Vitocal 16 reduced heating temperature from HA (fallback 18.0 °C)."""
     v = _safe_float((state_map.get("number.e3_vitocal_reduzierte_heiztemperatur") or {}).get("state"))
     return round(v, 1) if v is not None else 18.0
+
+
+def vitocal_ww_status(
+    state_map: dict[str, dict[str, Any]] | list[dict[str, Any]] | None,
+    *,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute live Vitocal 16 DHW temp, HA target/hysteresis, switch-on temp, and warning threshold."""
+    smap = state_map if isinstance(state_map, dict) else state_map_from(state_map)
+    p = params if isinstance(params, dict) else {}
+    ww_st = smap.get("water_heater.e3_vitocal_warmwasser") or {}
+    ww_attrs = ww_st.get("attributes") or {}
+    ww_status_st = smap.get("sensor.warmwasser_temperatur_status") or {}
+    ww_status_attrs = ww_status_st.get("attributes") or {}
+
+    # Prefer dedicated tank sensor (often 1-2 min fresher than water_heater attribute)
+    ww_temp = _safe_float((smap.get("sensor.e3_vitocal_ww_speichertemperatur") or {}).get("state"))
+    if ww_temp is None:
+        ww_temp = _safe_float(ww_attrs.get("current_temperature"))
+    if ww_temp is None:
+        ww_temp = _safe_float(ww_status_st.get("state"))
+
+    ww_target = _safe_float((smap.get("number.e3_vitocal_ww_temperatur") or {}).get("state"))
+    if ww_target is None:
+        ww_target = _safe_float(ww_attrs.get("temperature"))
+    if ww_target is None:
+        ww_target = _safe_float(ww_status_attrs.get("zieltemperatur_c"))
+
+    ww_hyst_raw = _safe_float((smap.get("number.e3_vitocal_ww_hystereseschalter_ein") or {}).get("state"))
+    ww_hyst = ww_hyst_raw if ww_hyst_raw is not None else (5.0 if ww_target is not None else None)
+
+    hyst_buf_k = max(0.0, min(15.0, float(p.get("ww_hyst_buffer_k", 2.0))))
+    delay_min = max(5, min(240, int(p.get("ww_cold_delay_min", 45))))
+    fallback_min_ww = max(20.0, min(65.0, float(p.get("min_ww_temp_c", 40.0))))
+
+    if ww_target is not None and ww_hyst is not None:
+        switch_on_c = round(ww_target - ww_hyst, 1)
+        eff_min = round(max(20.0, switch_on_c - hyst_buf_k), 1)
+        source = "ha"
+    else:
+        switch_on_c = None
+        eff_min = round(fallback_min_ww, 1)
+        source = "fallback"
+
+    ww_mode = str(ww_st.get("state") or "").lower()
+    ww_op_mode = str((smap.get("select.e3_vitocal_16_warmwasser_betriebsart") or {}).get("state") or "").lower()
+    ww_enabled = ww_mode not in ("off", "unavailable", "unknown") and ww_op_mode != "off"
+
+    return {
+        "current_c": round(ww_temp, 1) if ww_temp is not None else None,
+        "target_c": round(ww_target, 1) if ww_target is not None else None,
+        "hysteresis_ein_k": round(ww_hyst, 1) if ww_hyst is not None else None,
+        "hysteresis_from_ha": ww_hyst_raw is not None,
+        "switch_on_c": switch_on_c,
+        "buffer_k": round(hyst_buf_k, 1),
+        "delay_min": delay_min,
+        "fallback_min_c": round(fallback_min_ww, 1),
+        "effective_min_c": eff_min,
+        "threshold_source": source,
+        "ww_enabled": ww_enabled,
+        "op_mode": ww_op_mode or ww_mode or None,
+    }
 
 
 def _vitocal_preset_label(preset: str, state_map: dict[str, dict[str, Any]]) -> str:
@@ -2528,18 +2613,52 @@ def evaluate_caretaker_snapshot(
     # ------------------------------------------------------------------
     if _is_enabled("vitocal_health"):
         p = _params("vitocal_health")
-        min_ww = float(p.get("min_ww_temp_c", 40.0))
+        ww_stat = vitocal_ww_status(state_map, params=p)
+        eff_min = float(ww_stat["effective_min_c"])
+        delay_min = int(ww_stat["delay_min"])
+        ww_temp = ww_stat["current_c"]
+        ww_target = ww_stat["target_c"]
+        ww_hyst = ww_stat["hysteresis_ein_k"]
+        hyst_buf_k = float(ww_stat["buffer_k"])
+        ww_enabled = bool(ww_stat["ww_enabled"])
+
         frost = str((state_map.get("binary_sensor.e3_vitocal_frostschutz") or {}).get("state") or "").lower() == "on"
         comp = str((state_map.get("binary_sensor.e3_vitocal_kompressor") or {}).get("state") or "").lower() == "on"
         pump = str((state_map.get("binary_sensor.e3_vitocal_heizkreisumwalzpumpe") or {}).get("state") or "").lower() == "on"
-        ww_st = state_map.get("water_heater.e3_vitocal_warmwasser") or {}
-        ww_temp = _safe_float((ww_st.get("attributes") or {}).get("current_temperature"))
-        if ww_temp is None:
-            ww_temp = _safe_float((state_map.get("sensor.warmwasser_temperatur_status") or {}).get("state"))
-        ww_mode = str(ww_st.get("state") or "").lower()
 
-        ww_cold = bool(ww_temp is not None and ww_temp < min_ww and ww_mode not in ("off", "unavailable", "unknown"))
+        ww_cold = bool(ww_temp is not None and ww_temp < eff_min and ww_enabled)
         ww_cold_min = _track_condition(cond_since, "vitocal_ww_cold", ww_cold, now_iso, now_ts)
+
+        ww_rising = False
+        no_prog_min = 0.0
+        if ww_cold and ww_temp is not None:
+            trk_in = rt.get("vitocal_ww_track")
+            if not isinstance(trk_in, dict) or trk_in.get("min_c") is None:
+                min_c = ww_temp
+                ref_c = ww_temp
+                last_rise_at = now_iso
+            else:
+                prev_min = _safe_float(trk_in.get("min_c"))
+                prev_ref = _safe_float(trk_in.get("ref_c"))
+                min_c = min(prev_min if prev_min is not None else ww_temp, ww_temp)
+                ref_c = prev_ref if prev_ref is not None else ww_temp
+                last_rise_at = str(trk_in.get("last_rise_at") or now_iso)
+                if _parse_iso_ts(last_rise_at) is None:
+                    last_rise_at = now_iso
+                if ww_temp >= ref_c + 0.8:
+                    ref_c = ww_temp
+                    last_rise_at = now_iso
+                elif ww_temp < ref_c - 0.5:
+                    ref_c = ww_temp
+            rt["vitocal_ww_track"] = {
+                "min_c": round(min_c, 2),
+                "ref_c": round(ref_c, 2),
+                "last_rise_at": last_rise_at,
+            }
+            no_prog_min = _minutes_since(last_rise_at, now_ts)
+            ww_rising = (ww_temp - min_c) >= 0.8 and no_prog_min < delay_min
+        else:
+            rt["vitocal_ww_track"] = {}
 
         if frost:
             _add(
@@ -2561,11 +2680,33 @@ def evaluate_caretaker_snapshot(
                 _add("vitocal_health", severity="ok", message="Vitocal Betrieb unauffällig", device_id=vitocal_dev.id if vitocal_dev else None)
         else:
             _track_condition(cond_since, "vitocal_pump_off", False, now_iso, now_ts)
-            if ww_cold and ww_cold_min >= 30:
+            should_warn_ww = (
+                ww_cold
+                and ww_cold_min >= delay_min
+                and no_prog_min >= delay_min
+                and not ww_rising
+            )
+            if should_warn_ww:
+                if ww_target is not None and ww_hyst is not None:
+                    det = (
+                        f"Schwelle {eff_min:.1f} °C = Soll {ww_target:.0f} °C − "
+                        f"Hysterese {ww_hyst:.1f} K − Puffer {hyst_buf_k:.1f} K"
+                    )
+                else:
+                    det = f"Fallback-Schwelle {eff_min:.1f} °C (ohne HA-Soll/Hysterese)"
                 _add(
                     "vitocal_health",
                     severity="warning",
-                    message=f"Warmwasser seit {int(ww_cold_min)} Min. unter {min_ww:.0f} °C ({ww_temp:.1f} °C)",
+                    message=f"Warmwasser seit {int(ww_cold_min)} Min. unter {eff_min:.1f} °C ({ww_temp:.1f} °C · keine Nachladung)",
+                    detail=det,
+                    device_id=vitocal_dev.id if vitocal_dev else None,
+                )
+            elif ww_cold and ww_rising:
+                target_txt = f" → {ww_target:.0f} °C" if ww_target is not None else ""
+                _add(
+                    "vitocal_health",
+                    severity="ok",
+                    message=f"Vitocal 16 lädt Warmwasser nach ({ww_temp:.1f}{target_txt})",
                     device_id=vitocal_dev.id if vitocal_dev else None,
                 )
             else:

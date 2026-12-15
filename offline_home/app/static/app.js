@@ -11257,7 +11257,9 @@
     max_open_min: { label: "Max. Offen-Dauer (Min.)", type: "number", min: 1, max: 360, step: 1 },
     below_outdoor_c: { label: "Nur unter Außentemp. (°C)", type: "number", min: -25, max: 30, step: 0.5 },
     min_battery_pct: { label: "Batterie-Warnschwelle (%)", type: "number", min: 1, max: 80, step: 1 },
-    min_ww_temp_c: { label: "Warmwasser-Min. (°C)", type: "number", min: 20, max: 65, step: 0.5 },
+    ww_hyst_buffer_k: { label: "Hysterese-Puffer unter Einschaltpunkt (K)", type: "number", min: 0, max: 15, step: 0.5 },
+    ww_cold_delay_min: { label: "WW-Untertemp.-Karenz (Min.)", type: "number", min: 5, max: 240, step: 5 },
+    min_ww_temp_c: { label: "Fallback-Min. ohne HA-Soll (°C)", type: "number", min: 20, max: 65, step: 0.5 },
     min_daily_cop: { label: "Tages-COP Minimum", type: "number", min: 1.0, max: 5.0, step: 0.1 },
     min_heat_kwh: { label: "Ab Tageswärme (kWh)", type: "number", min: 0.5, max: 50, step: 0.5 },
     min_outdoor_c: { label: "Ab Außentemperatur (°C)", type: "number", min: -25, max: 20, step: 0.5 },
@@ -12084,6 +12086,25 @@
                 </div>`
               : "";
 
+            const vitocalLiveHintHtml =
+              wid === "vitocal_health"
+                ? (() => {
+                    const wwi = data.vitocal_ww_info || {};
+                    const curTxt =
+                      typeof wwi.current_c === "number"
+                        ? `${wwi.current_c.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`
+                        : "—";
+                    if (typeof wwi.target_c === "number" && typeof wwi.hysteresis_ein_k === "number") {
+                      const bufVal = Number(wParams.ww_hyst_buffer_k ?? wwi.buffer_k ?? 2.0);
+                      const swOn = Number((wwi.target_c - wwi.hysteresis_ein_k).toFixed(1));
+                      const effThr = Math.max(20, Number((swOn - bufVal).toFixed(1)));
+                      return `<div id="ct-vitocal-ww-live" class="caretaker-indicator-note">📐 <strong>Live aus HA:</strong> WW ${escapeHtml(curTxt)} · Soll ${escapeHtml(String(wwi.target_c).replace(".", ","))} °C − Hysterese ${escapeHtml(String(wwi.hysteresis_ein_k).replace(".", ","))} K = Einschaltpunkt ${escapeHtml(String(swOn).replace(".", ","))} °C · − ${escapeHtml(String(bufVal).replace(".", ","))} K Puffer ⇒ <strong>Warnschwelle ${escapeHtml(String(effThr).replace(".", ","))} °C</strong> (nur wenn nicht aktiv aufheizend).</div>`;
+                    }
+                    const fbVal = Number(wParams.min_ww_temp_c ?? wwi.fallback_min_c ?? 40.0);
+                    return `<div id="ct-vitocal-ww-live" class="caretaker-indicator-note">📐 HA-Sollwert/Hysterese aktuell nicht verfügbar · Fallback-Schwelle <strong>${escapeHtml(String(fbVal).replace(".", ","))} °C</strong> (WW aktuell: ${escapeHtml(curTxt)}).</div>`;
+                  })()
+                : "";
+
             return `
               <div class="caretaker-watcher-card ${w.enabled === false ? "is-disabled" : ""}">
                 <div class="caretaker-watcher-head">
@@ -12111,6 +12132,7 @@
                     <input type="number" min="5" max="1440" step="5" value="${escapeHtml(String(w.cooldown_min ?? 60))}" data-ct-wfield="${escapeHtml(wid)}|cooldown_min">
                   </label>
                 </div>
+                ${vitocalLiveHintHtml}
                 ${paramsHtml}
               </div>
             `;
@@ -13127,6 +13149,25 @@
               ga.inactivity_minutes = Math.round(n);
               const mirror = elCaretakerBody.querySelector('[data-ct-ga-num="inactivity_minutes"]');
               if (mirror && mirror !== target) mirror.value = String(Math.round(n));
+            }
+            if (wid === "vitocal_health") {
+              const liveBox = elCaretakerBody.querySelector("#ct-vitocal-ww-live");
+              const wwi = (caretakerData && caretakerData.vitocal_ww_info) || {};
+              if (liveBox) {
+                const curTxt =
+                  typeof wwi.current_c === "number"
+                    ? `${wwi.current_c.toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`
+                    : "—";
+                if (typeof wwi.target_c === "number" && typeof wwi.hysteresis_ein_k === "number") {
+                  const bufVal = Number(w.params.ww_hyst_buffer_k ?? wwi.buffer_k ?? 2.0);
+                  const swOn = Number((wwi.target_c - wwi.hysteresis_ein_k).toFixed(1));
+                  const effThr = Math.max(20, Number((swOn - bufVal).toFixed(1)));
+                  liveBox.innerHTML = `📐 <strong>Live aus HA:</strong> WW ${escapeHtml(curTxt)} · Soll ${escapeHtml(String(wwi.target_c).replace(".", ","))} °C − Hysterese ${escapeHtml(String(wwi.hysteresis_ein_k).replace(".", ","))} K = Einschaltpunkt ${escapeHtml(String(swOn).replace(".", ","))} °C · − ${escapeHtml(String(bufVal).replace(".", ","))} K Puffer ⇒ <strong>Warnschwelle ${escapeHtml(String(effThr).replace(".", ","))} °C</strong> (nur wenn nicht aktiv aufheizend).`;
+                } else {
+                  const fbVal = Number(w.params.min_ww_temp_c ?? wwi.fallback_min_c ?? 40.0);
+                  liveBox.innerHTML = `📐 HA-Sollwert/Hysterese aktuell nicht verfügbar · Fallback-Schwelle <strong>${escapeHtml(String(fbVal).replace(".", ","))} °C</strong> (WW aktuell: ${escapeHtml(curTxt)}).`;
+                }
+              }
             }
             modified = true;
           }
