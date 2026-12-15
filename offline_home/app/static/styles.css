@@ -9442,3 +9442,26 @@ html[data-theme="light"] .caretaker-finding-card.is-deeplink-focus { outline-col
   color: inherit;
 }
 .caretaker-push-row-go { margin-left: auto; color: var(--accent-blue); font-weight: 800; padding-left: 8px; }
+
+/* ===== v1.28.0 · Stufe 2: gelernte Normalwerte ===== */
+.ct-baseline-box { display: flex; flex-direction: column; gap: 6px; }
+.ct-bl-chart {
+  display: grid;
+  grid-template-columns: repeat(24, 1fr);
+  align-items: end;
+  gap: 2px;
+  height: 46px;
+  margin-top: 4px;
+}
+.ct-bl-bar {
+  display: block;
+  border-radius: 3px 3px 0 0;
+  background: rgba(56, 189, 248, 0.45);
+  min-height: 3px;
+}
+.ct-bl-bar.is-now { background: var(--accent-blue); box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.6); }
+.ct-bl-bar.is-empty { height: 3px; background: rgba(148, 163, 184, 0.3); }
+.ct-bl-axis { display: flex; justify-content: space-between; font-size: 0.66rem; opacity: 0.7; }
+.ct-baseline-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.7rem; opacity: 0.85; }
+html[data-theme="light"] .ct-bl-bar { background: #7dd3fc; }
+html[data-theme="light"] .ct-bl-bar.is-now { background: #0284c7; }

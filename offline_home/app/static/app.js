@@ -11260,6 +11260,9 @@
     ww_hyst_buffer_k: { label: "Hysterese-Puffer unter Einschaltpunkt (K)", type: "number", min: 0, max: 15, step: 0.5 },
     ww_cold_delay_min: { label: "WW-Untertemp.-Karenz (Min.)", type: "number", min: 5, max: 240, step: 5 },
     min_ww_temp_c: { label: "Fallback-Min. ohne HA-Soll (°C)", type: "number", min: 20, max: 65, step: 0.5 },
+    use_baseline: { label: "Gelernte Normalwerte nutzen (30 Tage)", type: "bool" },
+    ww_baseline_margin_k: { label: "Toleranz unter gelernter Untergrenze (K)", type: "number", min: 0, max: 10, step: 0.5 },
+    ww_abs_floor_c: { label: "Absolute WW-Untergrenze (°C, immer Meldung)", type: "number", min: 15, max: 45, step: 0.5 },
     min_daily_cop: { label: "Tages-COP Minimum", type: "number", min: 1.0, max: 5.0, step: 0.1 },
     min_heat_kwh: { label: "Ab Tageswärme (kWh)", type: "number", min: 0.5, max: 50, step: 0.5 },
     min_outdoor_c: { label: "Ab Außentemperatur (°C)", type: "number", min: -25, max: 20, step: 0.5 },
@@ -11780,6 +11783,75 @@
     };
     fromHash();
     window.addEventListener("hashchange", fromHash);
+  }
+
+  function renderCaretakerBaselineHint(wid, data) {
+    const bl = data.baselines || {};
+    const fmt = (v, d = 1) =>
+      typeof v === "number" ? v.toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d }) : "—";
+    const refreshed = bl.refreshed_at
+      ? new Date(bl.refreshed_at).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
+      : null;
+    const relearnBtn = `<button type="button" class="caretaker-mini-btn admin-only" data-ct-action="baseline-refresh" title="Normalwerte jetzt neu aus dem HA-Verlauf lernen">↻ Neu lernen</button>`;
+    const footer = `<div class="ct-baseline-foot"><span>${refreshed ? `Stand ${escapeHtml(refreshed)}` : "Noch nicht gelernt"}${bl.error ? ` · ⚠️ ${escapeHtml(bl.error)}` : ""}</span>${relearnBtn}</div>`;
+    if (wid === "vitocal_health") {
+      const prof = bl.ww_profile;
+      if (!prof || !prof.hours) {
+        return `<div class="caretaker-indicator-note ct-baseline-box" data-ct-baseline="ww">📈 <strong>Stufe 2 – gelernte Normalwerte:</strong> noch keine ausreichenden Verlaufsdaten (min. 10 Tage je Uhrzeit).${footer}</div>`;
+      }
+      const now = bl.ww_now || {};
+      const vals = Object.values(prof.hours).map((h) => Number(h.p10)).filter(Number.isFinite);
+      const lo = Math.min(...vals) - 2;
+      const hi = Math.max(...vals) + 1;
+      const bars = Array.from({ length: 24 }, (_, h) => {
+        const e = prof.hours[String(h)];
+        if (!e) return `<span class="ct-bl-bar is-empty" title="${h} Uhr: zu wenig Daten"></span>`;
+        const pct = Math.max(6, Math.round(((Number(e.p10) - lo) / Math.max(1, hi - lo)) * 100));
+        const cur = now.hour === h ? " is-now" : "";
+        return `<span class="ct-bl-bar${cur}" style="height:${pct}%" title="${h} Uhr: übliche Untergrenze ${fmt(e.p10)} °C · Median ${fmt(e.median)} °C"></span>`;
+      }).join("");
+      return `
+        <div class="caretaker-indicator-note ct-baseline-box" data-ct-baseline="ww">
+          📈 <strong>Stufe 2 – gelerntes WW-Stundenprofil (${escapeHtml(String(prof.days || 0))} Tage):</strong>
+          Liegt das Warmwasser unter der festen Schwelle, aber im für die Uhrzeit üblichen Bereich (z. B. nachts), gibt es <strong>keine</strong> Meldung.
+          ${typeof now.floor_c === "number" ? `Jetzt (${String(now.hour).padStart(2, "0")} Uhr): übliche Untergrenze <strong>${fmt(now.floor_c)} °C</strong>.` : ""}
+          <div class="ct-bl-chart" aria-label="Übliche WW-Untergrenze je Uhrzeit">${bars}</div>
+          <div class="ct-bl-axis"><span>0</span><span>6</span><span>12</span><span>18</span><span>23 Uhr</span></div>
+          ${footer}
+        </div>`;
+    }
+    const model = bl.cop_model;
+    if (!model) {
+      return `<div class="caretaker-indicator-note ct-baseline-box" data-ct-baseline="cop">📈 <strong>Stufe 2 – COP-Modell:</strong> noch zu wenige vollständige Tage (min. 7 mit Wärme ≥ Mindestmenge).${footer}</div>`;
+    }
+    const nowC = bl.cop_now;
+    const bTxt = fmt(model.b, 2);
+    return `
+      <div class="caretaker-indicator-note ct-baseline-box" data-ct-baseline="cop">
+        📈 <strong>Stufe 2 – gelerntes COP-Modell (${escapeHtml(String(model.n))} Tage, ${fmt(model.t_min)} … ${fmt(model.t_max)} °C):</strong>
+        COP ≈ ${fmt(model.a, 2)} + ${bTxt} × Außentemp. · Toleranz ±${fmt(Math.max(0.4, 2 * Number(model.sigma || 0)), 2)}.
+        ${nowC ? `Heute erwartet: <strong>${fmt(nowC.expected, 2)}</strong> bei Ø ${fmt(nowC.outdoor_c)} °C (Meldung erst unter ${fmt(nowC.low_limit, 2)}).` : ""}
+        Ein niedriger COP bei Kälte gilt damit als normal; gemeldet wird nur, was fürs Wetter ungewöhnlich ist.
+        ${footer}
+      </div>`;
+  }
+
+  async function refreshCaretakerBaselines() {
+    if (state.familyMode) {
+      showToast("Nur im Bearbeitungsmodus möglich.", "info");
+      return;
+    }
+    try {
+      const resp = await fetch("./api/caretaker/baselines/refresh", { method: "POST" });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      if (caretakerData) caretakerData.baselines = data.baselines;
+      const err = data.baselines && data.baselines.error;
+      showToast(err ? `Lernen fehlgeschlagen: ${err}` : "Normalwerte neu gelernt", err ? "error" : "success");
+      renderCaretakerModal();
+    } catch (err) {
+      showToast(`Lernen fehlgeschlagen: ${err.message}`, "error");
+    }
   }
 
   function renderCaretakerTabChecks(data) {
@@ -12349,6 +12421,7 @@
                   </label>
                 </div>
                 ${vitocalLiveHintHtml}
+                ${wid === "vitocal_health" || wid === "vitocal_cop" ? renderCaretakerBaselineHint(wid, data) : ""}
                 ${paramsHtml}
               </div>
             `;
@@ -12975,6 +13048,10 @@
       }
       if (!actBtn) return;
       const act = actBtn.dataset.ctAction;
+      if (act === "baseline-refresh") {
+        refreshCaretakerBaselines();
+        return;
+      }
       if (act === "check-now") {
         runCaretakerManualCheck();
       } else if (act === "report-only") {

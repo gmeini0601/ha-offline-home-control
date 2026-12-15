@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.28.0
+- **3-Stufen-Meldungsmodell – Stufe 2: gelernte Normalwerte aus dem HA-Verlauf (`baseline.py`, `caretaker.py`, `ha_client.py`, `main.py`, `app.js`):**
+  - Neues Modul `baseline.py` lernt alle 6 Std. aus den HA-Recorder-Langzeitstatistiken der letzten **30 Tage** (rein statistisch, keine KI, 0 €):
+    - **Warmwasser-Stundenprofil**: übliche Untergrenze (10.-Perzentil des Stundenminimums) je Uhrzeit – z. B. die nächtlichen Einbrüche 02–04 Uhr auf ~31 °C.
+    - **Tages-COP abhängig von der Außentemperatur**: lineare Regression `COP ≈ a + b × T` aus Wärme/Strom pro Tag (nur volle Tage, Steigung nie negativ, keine wilde Extrapolation).
+  - `vitocal_health`: Unterschreitet das Warmwasser die feste Schwelle, liegt aber im für **diese Uhrzeit üblichen Bereich** (Toleranz 1 K), gibt es **keine Meldung** mehr (OK „um 03 Uhr üblich“). Ungewöhnliche Werte (z. B. mittags 31 °C) werden weiterhin gemeldet – mit Hinweis auf die gelernte Untergrenze. Unter der **absoluten Untergrenze (25 °C)** wird immer gemeldet.
+  - `vitocal_cop`: Ein niedriger COP bei Kälte gilt als normal, wenn er zum Wetter passt (Erwartung ± max(0,4; 2σ) bei Ø-Außentemperatur des Tages). Gemeldet wird nur, was **fürs Wetter auffällig** ist. Live-COP jetzt nach derselben Definition (Wärme/Strom des Tages).
+  - **Fail-Safe**: Ohne Verlaufsdaten oder bei Fehlern gelten unverändert die festen Regeln (Stufe 1); Frostschutz/Pumpe werden nie durch Baselines beeinflusst.
+  - Neue Parameter: *Gelernte Normalwerte nutzen*, *Toleranz unter gelernter Untergrenze (K)*, *Absolute WW-Untergrenze (°C)*. Im Wächter-Karte: 24-Stunden-Balkenprofil bzw. COP-Formel mit heutiger Erwartung und Button **„↻ Neu lernen“** (`POST /api/caretaker/baselines/refresh`).
+
 ## 1.27.0
 - **Push-Deep-Links: Antippen einer Hausmeister-Meldung öffnet den Verursacher (`caretaker.py`, `main.py`, `app.js`, `styles.css`):**
   - Jede Push-Benachrichtigung erhält eine eindeutige ID und wird im neuen **Push-Verlauf** (`runtime.push_log`, max. 60 Einträge) mit Wächter, Finding-ID, Gerät, Schweregrad und Uhrzeit gespeichert.

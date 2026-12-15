@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .baseline import cop_expected, summarize_baselines, ww_floor_for_hour
 from .caretaker import (
     DOMAIN_LABELS,
     PRESENCE_SIGNAL_CATALOG,
@@ -597,6 +598,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             ),
             "event_log": engine.persistence.event_log,
             "push_log": list(engine.persistence.runtime.get("push_log") or [])[:60],
+            "baselines": _baseline_payload(engine),
             "daily_reports": engine.persistence.daily_reports,
             "gemini_configured": bool(engine.gemini_api_key),
             "gemini_model": engine.gemini_model,
@@ -607,9 +609,35 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "garage_doors": garage_doors,
         }
 
+    def _baseline_payload(engine: Any) -> dict[str, Any]:
+        rt = engine.persistence.runtime
+        bl = rt.get("baselines") if isinstance(rt.get("baselines"), dict) else {}
+        out = summarize_baselines(bl)
+        try:
+            from .caretaker import _local_now
+
+            hour = _local_now().hour
+            out["ww_now"] = ww_floor_for_hour(bl.get("ww_profile"), hour)
+            if out["ww_now"] is not None:
+                out["ww_now"]["hour"] = hour
+            oda = rt.get("outdoor_day_avg") if isinstance(rt.get("outdoor_day_avg"), dict) else {}
+            avg = round(float(oda["sum"]) / int(oda["n"]), 1) if oda.get("n") else None
+            out["cop_now"] = cop_expected(bl.get("cop_model"), avg)
+        except Exception:  # noqa: BLE001
+            out["ww_now"] = None
+            out["cop_now"] = None
+        return out
+
     @application.get("/api/caretaker")
     async def get_caretaker_state() -> dict[str, Any]:
         return await _build_caretaker_payload()
+
+    @application.post("/api/caretaker/baselines/refresh")
+    async def refresh_caretaker_baselines_api() -> dict[str, Any]:
+        engine = runtime.controllers.caretaker
+        await engine.refresh_baselines(force=True)
+        engine.persistence.save_sync()
+        return {"status": "ok", "baselines": _baseline_payload(engine)}
 
     @application.put("/api/caretaker/config")
     async def update_caretaker_config(payload: dict[str, Any]) -> dict[str, Any]:

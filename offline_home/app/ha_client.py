@@ -910,6 +910,59 @@ class HomeAssistantClient:
                 continue
         return self._cached_vitocal_avg_kwh
 
+    async def fetch_statistics(
+        self,
+        statistic_ids: list[str],
+        *,
+        start: "datetime",
+        end: "datetime",
+        period: str = "hour",
+        types: list[str] | None = None,
+        timeout: float = 8.0,
+    ) -> dict[str, list[dict]] | None:
+        """Generic ``recorder/statistics_during_period`` query via HA WebSocket (None on failure)."""
+        if not self.enabled or not statistic_ids:
+            return None
+        import websockets
+
+        for ws_url in supervisor_ws_urls(self.api_base):
+            try:
+                async with websockets.connect(
+                    ws_url, open_timeout=timeout, close_timeout=2.0, max_size=16 * 1024 * 1024
+                ) as ws:
+                    first = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                    if first.get("type") != "auth_required":
+                        continue
+                    await ws.send(json.dumps({"type": "auth", "access_token": self.token}))
+                    auth_res = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                    if auth_res.get("type") != "auth_ok":
+                        continue
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "id": 1,
+                                "type": "recorder/statistics_during_period",
+                                "start_time": start.isoformat(),
+                                "end_time": end.isoformat(),
+                                "statistic_ids": list(statistic_ids),
+                                "period": period,
+                                "types": list(types or ["mean", "min", "max", "change"]),
+                            }
+                        )
+                    )
+                    while True:
+                        reply = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                        if reply.get("id") == 1:
+                            break
+                    if reply.get("success") is False:
+                        continue
+                    res = reply.get("result") or {}
+                    return {k: v for k, v in res.items() if isinstance(v, list)}
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Recorder-Statistik über %s fehlgeschlagen: %s", ws_url, exc)
+                continue
+        return None
+
     async def fetch_vicare_entry_id(self, *, timeout: float = 5.0) -> str | None:
         """Discover and cache the Home Assistant config_entry_id for the ViCare integration."""
         if not self.enabled:

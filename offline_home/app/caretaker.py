@@ -18,6 +18,19 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
+from .baseline import (
+    BASELINE_DAYS,
+    BASELINE_REFRESH_S,
+    BASELINE_RETRY_S,
+    ELEC_DAY_STAT_ID,
+    HEAT_DAY_STAT_ID,
+    OUTDOOR_STAT_ID,
+    WW_STAT_ID,
+    build_cop_model,
+    build_ww_hour_profile,
+    cop_expected,
+    ww_baseline_verdict,
+)
 from .shelly_blu import is_blu_gateway_device, is_blu_trv_device
 from .storage import Device, DeviceControlRequest, DeviceStore, utc_now_iso
 from .voice import _gemini_generate_content
@@ -226,6 +239,9 @@ WATCHER_CATALOG: dict[str, dict[str, Any]] = {
             "ww_hyst_buffer_k": 2.0,
             "ww_cold_delay_min": 45,
             "min_ww_temp_c": 40.0,
+            "use_baseline": True,
+            "ww_baseline_margin_k": 1.0,
+            "ww_abs_floor_c": 25.0,
         },
     },
     "vitocal_cop": {
@@ -236,7 +252,7 @@ WATCHER_CATALOG: dict[str, dict[str, Any]] = {
         "notify": "digest",
         "emergency": False,
         "cooldown_min": 360,
-        "params": {"min_daily_cop": 2.3, "min_heat_kwh": 5.0, "min_outdoor_c": 0.0},
+        "params": {"min_daily_cop": 2.3, "min_heat_kwh": 5.0, "min_outdoor_c": 0.0, "use_baseline": True},
     },
     "blu_trv_health": {
         "domain": "heating",
@@ -1364,6 +1380,14 @@ def sanitize_caretaker_config(
                         base_params["min_ww_temp_c"] = round(
                             max(20.0, min(65.0, float(base_params["min_ww_temp_c"]))), 1
                         )
+                    if "ww_baseline_margin_k" in base_params:
+                        base_params["ww_baseline_margin_k"] = round(
+                            max(0.0, min(10.0, float(base_params["ww_baseline_margin_k"]))), 1
+                        )
+                    if "ww_abs_floor_c" in base_params:
+                        base_params["ww_abs_floor_c"] = round(
+                            max(15.0, min(45.0, float(base_params["ww_abs_floor_c"]))), 1
+                        )
                 cur_w["params"] = base_params
 
         # Keep garage shortcuts synchronized with garage_doors watcher params without
@@ -1438,6 +1462,8 @@ def default_caretaker_runtime() -> dict[str, Any]:
         "prev_signal_states": {},
         "suppressed_findings": {},
         "push_log": [],
+        "baselines": {},
+        "outdoor_day_avg": {},
         "last_check_at": None,
     }
 
@@ -1483,6 +1509,10 @@ class CaretakerStore:
                     rt["prev_signal_states"] = {}
                 if not isinstance(rt["suppressed_findings"], dict):
                     rt["suppressed_findings"] = {}
+                if not isinstance(rt["baselines"], dict):
+                    rt["baselines"] = {}
+                if not isinstance(rt["outdoor_day_avg"], dict):
+                    rt["outdoor_day_avg"] = {}
                 if not isinstance(rt["push_log"], list):
                     rt["push_log"] = []
                 rt["push_log"] = [p for p in rt["push_log"] if isinstance(p, dict) and p.get("id")][:PUSH_LOG_MAX]
@@ -2722,7 +2752,31 @@ def evaluate_caretaker_snapshot(
                 and no_prog_min >= delay_min
                 and not ww_rising
             )
-            if should_warn_ww:
+            # Stufe 2: gelerntes Stundenprofil – im üblichen Bereich dieser Uhrzeit keine Warnung
+            ww_bl = None
+            if ww_cold and bool(p.get("use_baseline", True)):
+                ww_bl = ww_baseline_verdict(
+                    (rt.get("baselines") or {}).get("ww_profile"),
+                    hour=now_local.hour,
+                    temp_c=ww_temp,
+                    margin_k=float(p.get("ww_baseline_margin_k", 1.0)),
+                    abs_floor_c=float(p.get("ww_abs_floor_c", 25.0)),
+                )
+            if should_warn_ww and ww_bl and ww_bl.get("usual"):
+                _add(
+                    "vitocal_health",
+                    severity="ok",
+                    message=(
+                        f"Warmwasser {ww_temp:.1f} °C – um {now_local.hour:02d} Uhr üblich "
+                        f"({ww_bl['days']}-Tage-Untergrenze {ww_bl['floor_c']:.1f} °C)"
+                    ),
+                    detail=(
+                        f"Unter fester Schwelle {eff_min:.1f} °C, aber im gelernten Normalbereich "
+                        f"(Grenze {ww_bl['limit_c']:.1f} °C) → keine Meldung"
+                    ),
+                    device_id=vitocal_dev.id if vitocal_dev else None,
+                )
+            elif should_warn_ww:
                 if ww_target is not None and ww_hyst is not None:
                     det = (
                         f"Schwelle {eff_min:.1f} °C = Soll {ww_target:.0f} °C − "
@@ -2730,6 +2784,11 @@ def evaluate_caretaker_snapshot(
                     )
                 else:
                     det = f"Fallback-Schwelle {eff_min:.1f} °C (ohne HA-Soll/Hysterese)"
+                if ww_bl:
+                    det += (
+                        f" · auch unter üblicher Untergrenze {ww_bl['floor_c']:.1f} °C für "
+                        f"{now_local.hour:02d} Uhr ({ww_bl['days']} Tage)"
+                    )
                 _add(
                     "vitocal_health",
                     severity="warning",
@@ -2762,18 +2821,64 @@ def evaluate_caretaker_snapshot(
         min_cop = float(p.get("min_daily_cop", 2.3))
         min_heat = float(p.get("min_heat_kwh", 5.0))
         min_out = float(p.get("min_outdoor_c", 0.0))
-        daily_cop = _safe_float((state_map.get("sensor.vitocal_tages_cop") or {}).get("state"))
         heat_today = _safe_float(
             (state_map.get("sensor.heizungskeller_e3_vitocal_16_vitocal_waerme_tag_lokal") or {}).get("state")
         )
+        elec_today = _safe_float(
+            (state_map.get("sensor.heizungskeller_e3_vitocal_16_vitocal_strom_tag_lokal") or {}).get("state")
+        )
+        # Same definition as the learned model (Wärme/Strom des Tages); fallback: COP-Sensor
+        if heat_today is not None and elec_today is not None and elec_today >= 0.5:
+            daily_cop = round(heat_today / elec_today, 2)
+        else:
+            daily_cop = _safe_float((state_map.get("sensor.vitocal_tages_cop") or {}).get("state"))
         outdoor_c = _find_outdoor_temp(state_map, energy)
 
+        # Running mean of today's outdoor temperature (matches daily-mean training data)
+        today_key = now_local.strftime("%Y-%m-%d")
+        oda = rt.get("outdoor_day_avg") if isinstance(rt.get("outdoor_day_avg"), dict) else {}
+        if oda.get("date") != today_key:
+            oda = {"date": today_key, "sum": 0.0, "n": 0}
+        if outdoor_c is not None:
+            oda["sum"] = round(float(oda.get("sum") or 0.0) + float(outdoor_c), 2)
+            oda["n"] = int(oda.get("n") or 0) + 1
+        rt["outdoor_day_avg"] = oda
+        outdoor_avg = round(oda["sum"] / oda["n"], 1) if oda.get("n") else outdoor_c
+
+        cop_exp = None
+        if bool(p.get("use_baseline", True)):
+            cop_exp = cop_expected((rt.get("baselines") or {}).get("cop_model"), outdoor_avg)
+
         if daily_cop is not None and (heat_today is None or heat_today >= min_heat):
-            if (outdoor_c is None or outdoor_c >= min_out) and daily_cop < min_cop:
+            static_low = (outdoor_c is None or outdoor_c >= min_out) and daily_cop < min_cop
+            heat_txt = f" bei {heat_today or 0:.1f} kWh Wärme"
+            if cop_exp is not None:
+                exp_txt = (
+                    f"erwartet ≈ {cop_exp['expected']:.2f} bei Ø {cop_exp['outdoor_c']:.1f} °C außen "
+                    f"(gelernt aus {cop_exp['n']} Tagen, Toleranz ±{cop_exp['band']:.2f})"
+                )
+                if daily_cop < cop_exp["low_limit"]:
+                    _add(
+                        "vitocal_cop",
+                        severity="warning",
+                        message=f"Vitocal Tages-COP auffällig niedrig: {daily_cop:.2f} – {exp_txt}",
+                        detail=f"Feste Schwelle {min_cop:.2f}{heat_txt}",
+                        device_id=vitocal_dev.id if vitocal_dev else None,
+                    )
+                else:
+                    note = " · für dieses Wetter normal" if static_low else ""
+                    _add(
+                        "vitocal_cop",
+                        severity="ok",
+                        message=f"Vitocal Tages-COP: {daily_cop:.2f} ({exp_txt}){note}",
+                        detail=(f"Unter fester Schwelle {min_cop:.2f}, aber im gelernten Normalbereich" if static_low else ""),
+                        device_id=vitocal_dev.id if vitocal_dev else None,
+                    )
+            elif static_low:
                 _add(
                     "vitocal_cop",
                     severity="warning",
-                    message=f"Vitocal Tages-COP niedrig: {daily_cop:.2f} (Schwelle {min_cop:.2f} bei {heat_today or 0:.1f} kWh Wärme)",
+                    message=f"Vitocal Tages-COP niedrig: {daily_cop:.2f} (Schwelle {min_cop:.2f}{heat_txt})",
                     device_id=vitocal_dev.id if vitocal_dev else None,
                 )
             else:
@@ -4444,6 +4549,7 @@ class CaretakerEngine:
             states_map = _state_map_from(states)
             devices = await self.device_store.list_devices()
             self._last_indicator_catalog = build_presence_indicator_catalog(devices, states_map)
+            await self.refresh_baselines()
 
             eval_res = evaluate_caretaker_snapshot(
                 config=self.persistence.config,
@@ -4484,6 +4590,72 @@ class CaretakerEngine:
         finally:
             if owns:
                 await sess.close()
+
+    async def refresh_baselines(self, *, force: bool = False) -> dict[str, Any]:
+        """Stufe 2: learn 30-day WW hour profile & COP-vs-outdoor model from HA recorder statistics.
+
+        Cached in runtime (refreshed every 6 h, retry after 30 min on failure). Never raises.
+        """
+        rt = self.persistence.runtime
+        bl = rt.get("baselines") if isinstance(rt.get("baselines"), dict) else {}
+        fetch = getattr(self.ha_client, "fetch_statistics", None)
+        if not getattr(self.ha_client, "enabled", False) or fetch is None:
+            return bl
+        now_ts = time.time()
+        last_ok = _parse_iso_ts(bl.get("refreshed_at"))
+        last_try = _parse_iso_ts(bl.get("attempted_at"))
+        if not force:
+            if last_ok is not None and (now_ts - last_ok) < BASELINE_REFRESH_S:
+                return bl
+            if last_try is not None and (now_ts - last_try) < BASELINE_RETRY_S:
+                return bl
+        new_bl = dict(bl)
+        new_bl["attempted_at"] = utc_now_iso()
+        try:
+            end = datetime.now(timezone.utc)
+            start = end - timedelta(days=BASELINE_DAYS)
+            hourly = await fetch([WW_STAT_ID], start=start, end=end, period="hour", types=["min", "mean"])
+            daily = await fetch(
+                [HEAT_DAY_STAT_ID, ELEC_DAY_STAT_ID, OUTDOOR_STAT_ID],
+                start=start,
+                end=end,
+                period="day",
+                types=["change", "mean"],
+            )
+            if hourly is None and daily is None:
+                raise RuntimeError("HA-Recorder-Statistiken nicht erreichbar")
+            ww_prof = build_ww_hour_profile((hourly or {}).get(WW_STAT_ID) or [], _local_now().tzinfo)
+            cop_p = ((self.persistence.config.get("watchers") or {}).get("vitocal_cop") or {}).get("params") or {}
+            cop_model = build_cop_model(
+                (daily or {}).get(HEAT_DAY_STAT_ID) or [],
+                (daily or {}).get(ELEC_DAY_STAT_ID) or [],
+                (daily or {}).get(OUTDOOR_STAT_ID) or [],
+                _local_now().tzinfo,
+                today=_local_now().date(),
+                min_heat_kwh=float(cop_p.get("min_heat_kwh", 5.0) or 5.0),
+            )
+            new_bl.update(
+                {
+                    "refreshed_at": utc_now_iso(),
+                    "ww_profile": ww_prof,
+                    "cop_model": cop_model,
+                    "error": None,
+                }
+            )
+            if not bl.get("refreshed_at"):
+                self.append_event(
+                    "info",
+                    "Normalwerte gelernt",
+                    (
+                        f"WW-Stundenprofil: {ww_prof['days'] if ww_prof else 0} Tage · "
+                        f"COP-Modell: {cop_model['n'] if cop_model else 0} Tage"
+                    ),
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.info("Hausmeister-Baselines konnten nicht aktualisiert werden: %s", exc)
+            new_bl["error"] = str(exc)[:200]
+        rt["baselines"] = new_bl
+        return new_bl
 
     async def run_check(
         self,

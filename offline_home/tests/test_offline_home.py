@@ -9173,3 +9173,175 @@ async def test_caretaker_v127_push_payload_has_click_action_and_push_log(tmp_pat
         "Angetippte Meldung",
     ):
         assert token in app_js
+
+
+def _bl_hour_rows(days: int, tz_name: str = "Europe/Berlin"):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(tz_name)
+    start = datetime(2026, 11, 10, 0, 0, tzinfo=tz)
+    rows = []
+    for d in range(days):
+        for h in range(24):
+            dt = start + timedelta(days=d, hours=h)
+            val = 31.0 + (d % 3) * 0.5 if h in (2, 3, 4) else 43.0 + (d % 2) * 0.5
+            rows.append({"start": int(dt.timestamp() * 1000), "min": val, "mean": val + 0.5})
+    return rows
+
+
+def test_caretaker_v128_baseline_ww_profile_and_cop_model() -> None:
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from app.baseline import build_cop_model, build_ww_hour_profile, cop_expected, ww_baseline_verdict
+
+    tz = ZoneInfo("Europe/Berlin")
+    prof = build_ww_hour_profile(_bl_hour_rows(20), tz)
+    assert prof and prof["days"] == 20
+    assert 30.9 <= prof["hours"]["3"]["p10"] <= 31.2
+    assert prof["hours"]["12"]["p10"] >= 42.9
+    # Too few days → no profile
+    assert build_ww_hour_profile(_bl_hour_rows(5), tz) is None
+
+    v_night = ww_baseline_verdict(prof, hour=3, temp_c=30.5, margin_k=1.0)
+    assert v_night["usual"] is True
+    v_day = ww_baseline_verdict(prof, hour=12, temp_c=35.0, margin_k=1.0)
+    assert v_day["usual"] is False
+    # Absolute floor always wins
+    assert ww_baseline_verdict(prof, hour=3, temp_c=24.0, margin_k=10.0, abs_floor_c=25.0)["usual"] is False
+
+    # COP model: COP = 2.0 + 0.15·T (+ small noise), today excluded
+    start = datetime(2026, 11, 20, 0, 0, tzinfo=tz)
+    heat, elec, temp = [], [], []
+    for d in range(12):
+        dt = start + timedelta(days=d)
+        t = -2.0 + d * 0.7
+        cop = 2.0 + 0.15 * t + (0.05 if d % 2 else -0.05)
+        ms = int(dt.timestamp() * 1000)
+        heat.append({"start": ms, "change": 60.0})
+        elec.append({"start": ms, "change": 60.0 / cop})
+        temp.append({"start": ms, "mean": t})
+    model = build_cop_model(heat, elec, temp, tz, today=(start + timedelta(days=11)).date())
+    assert model and model["n"] == 11
+    assert abs(model["b"] - 0.15) < 0.03 and abs(model["a"] - 2.0) < 0.1
+    exp = cop_expected(model, 0.0)
+    assert abs(exp["expected"] - 2.0) < 0.1 and exp["band"] >= 0.4
+    # Extrapolation is clamped to learned range ±3 K
+    far = cop_expected(model, 30.0)
+    assert far["expected"] < 2.0 + 0.15 * (model["t_max"] + 3.0) + 0.05
+
+
+def test_caretaker_v128_evaluate_uses_baselines_to_silence_and_flag() -> None:
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+
+    from app.baseline import build_ww_hour_profile
+    from app.caretaker import default_caretaker_config, default_caretaker_runtime, evaluate_caretaker_snapshot
+
+    tz = ZoneInfo("Europe/Berlin")
+    prof = build_ww_hour_profile(_bl_hour_rows(20), tz)
+    cfg = default_caretaker_config()
+    cfg["quiet_hours_enabled"] = False
+
+    def _ha(tank: float):
+        return {
+            "sensor.e3_vitocal_ww_speichertemperatur": {"entity_id": "sensor.e3_vitocal_ww_speichertemperatur", "state": str(tank)},
+            "number.e3_vitocal_ww_temperatur": {"entity_id": "number.e3_vitocal_ww_temperatur", "state": "48"},
+            "number.e3_vitocal_ww_hystereseschalter_ein": {"entity_id": "number.e3_vitocal_ww_hystereseschalter_ein", "state": "5"},
+            "select.e3_vitocal_16_warmwasser_betriebsart": {"entity_id": "select.e3_vitocal_16_warmwasser_betriebsart", "state": "eco"},
+        }
+
+    def _run(local_hour: int, tank: float, baselines):
+        t_local = datetime(2026, 12, 14, local_hour, 0, tzinfo=tz)
+        t0 = t_local.astimezone(timezone.utc) - timedelta(minutes=60)
+        rt = default_caretaker_runtime()
+        rt["baselines"] = baselines
+        r1 = evaluate_caretaker_snapshot(config=cfg, runtime_state=rt, devices=[], ha_states=_ha(tank), now_utc=t0)
+        r2 = evaluate_caretaker_snapshot(
+            config=cfg, runtime_state=r1["next_runtime"], devices=[], ha_states=_ha(tank), now_utc=t0 + timedelta(minutes=60)
+        )
+        return next(f for f in r2["findings"] if f["watcher_id"] == "vitocal_health")
+
+    # 03 Uhr, 31 °C: hard rule would warn (< 41 °C for 60 min) – baseline says usual → OK
+    f_night = _run(3, 31.0, {"ww_profile": prof})
+    assert f_night["severity"] == "ok" and "üblich" in f_night["message"]
+    # Without baselines the hard rule still warns (fail-safe)
+    assert _run(3, 31.0, {})["severity"] == "warning"
+    # 12 Uhr, 31 °C: unusual for midday → warning incl. baseline detail
+    f_day = _run(12, 31.0, {"ww_profile": prof})
+    assert f_day["severity"] == "warning" and "Untergrenze" in f_day["detail"]
+    # Disabled baseline usage → hard rule only
+    cfg["watchers"]["vitocal_health"]["params"]["use_baseline"] = False
+    assert _run(3, 31.0, {"ww_profile": prof})["severity"] == "warning"
+    cfg["watchers"]["vitocal_health"]["params"]["use_baseline"] = True
+
+    # COP: 1.8 at ~0 °C is normal for this house (model 2.0 ± 0.4) → OK although < static 2.3
+    cop_model = {"a": 2.0, "b": 0.15, "sigma": 0.1, "n": 14, "t_min": -2.0, "t_max": 6.0}
+
+    def _cop(heat: float, elec: float, outdoor: float):
+        st = {
+            "sensor.heizungskeller_e3_vitocal_16_vitocal_waerme_tag_lokal": {"entity_id": "x", "state": str(heat)},
+            "sensor.heizungskeller_e3_vitocal_16_vitocal_strom_tag_lokal": {"entity_id": "y", "state": str(elec)},
+            "sensor.e3_vitocal_aussentemperatur": {"entity_id": "sensor.e3_vitocal_aussentemperatur", "state": str(outdoor)},
+        }
+        rt = default_caretaker_runtime()
+        rt["baselines"] = {"cop_model": cop_model}
+        res = evaluate_caretaker_snapshot(config=cfg, runtime_state=rt, devices=[], ha_states=st)
+        return next(f for f in res["findings"] if f["watcher_id"] == "vitocal_cop")
+
+    f_ok = _cop(36.0, 20.0, 0.5)  # COP 1.8, expected ≈ 2.08 → within band
+    assert f_ok["severity"] == "ok" and "normal" in f_ok["message"]
+    f_bad = _cop(30.0, 20.0, 6.0)  # COP 1.5 at 6 °C, expected ≈ 2.9 → unusual
+    assert f_bad["severity"] == "warning" and "auffällig" in f_bad["message"]
+
+
+@pytest.mark.asyncio
+async def test_caretaker_v128_refresh_baselines_from_recorder(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from app.baseline import ELEC_DAY_STAT_ID, HEAT_DAY_STAT_ID, OUTDOOR_STAT_ID, WW_STAT_ID
+    from app.caretaker import CaretakerEngine
+
+    tz = ZoneInfo("Europe/Berlin")
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    calls: list[tuple] = []
+    day0 = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=12)
+    daily_rows = {
+        HEAT_DAY_STAT_ID: [{"start": int((day0 + timedelta(days=d)).timestamp() * 1000), "change": 50.0} for d in range(12)],
+        ELEC_DAY_STAT_ID: [{"start": int((day0 + timedelta(days=d)).timestamp() * 1000), "change": 20.0 + d * 0.3} for d in range(12)],
+        OUTDOOR_STAT_ID: [{"start": int((day0 + timedelta(days=d)).timestamp() * 1000), "mean": 3.0 - d * 0.3} for d in range(12)],
+    }
+
+    class _FakeHa:
+        enabled = True
+        token = None
+
+        async def fetch_statistics(self, ids, *, start, end, period="hour", types=None, timeout=8.0):
+            calls.append((tuple(ids), period))
+            if period == "hour":
+                return {WW_STAT_ID: _bl_hour_rows(15)}
+            return daily_rows
+
+        async def call_service(self, *a, **k):
+            return True
+
+    async def _ctrl(dev, req):
+        return dev
+
+    engine = CaretakerEngine(store_path=tmp_path / "ct.json", device_store=store, ha_client=_FakeHa(), control_device_fn=_ctrl)
+    bl = await engine.refresh_baselines()
+    assert bl["ww_profile"]["days"] == 15
+    assert bl["cop_model"]["n"] >= 7
+    assert bl["error"] is None and bl["refreshed_at"]
+    n_calls = len(calls)
+    await engine.refresh_baselines()  # cached (< 6 h)
+    assert len(calls) == n_calls
+    await engine.refresh_baselines(force=True)
+    assert len(calls) == n_calls + 2
+
+    app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    for token in ("renderCaretakerBaselineHint", "baseline-refresh", "ww_baseline_margin_k", "ct-bl-chart"):
+        assert token in app_js
