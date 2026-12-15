@@ -8653,6 +8653,166 @@ body.family-mode .caretaker-tabs {
   gap: 8px;
 }
 
+.caretaker-indicator-note {
+  font-size: 0.74rem;
+  line-height: 1.42;
+  color: var(--text-secondary);
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.caretaker-person-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.caretaker-person-card {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.caretaker-person-card.is-disabled {
+  opacity: 0.62;
+}
+
+.caretaker-person-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.caretaker-person-title {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.caretaker-person-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.caretaker-ind-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  line-height: 1.2;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.32);
+  color: #bfdbfe;
+}
+
+.caretaker-ind-chip.is-live {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.42);
+  color: #a7f3d0;
+}
+
+.caretaker-ind-chip-x {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.76rem;
+  line-height: 1;
+  padding: 0 2px;
+  opacity: 0.75;
+}
+
+.caretaker-ind-chip-x:hover {
+  opacity: 1;
+}
+
+.caretaker-person-empty {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.caretaker-person-picker {
+  border-top: 1px dashed rgba(148, 163, 184, 0.2);
+  padding-top: 8px;
+}
+
+.caretaker-person-picker > summary {
+  font-size: 0.77rem;
+  font-weight: 600;
+  color: var(--accent, #60a5fa);
+  cursor: pointer;
+  user-select: none;
+}
+
+.caretaker-picker-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.caretaker-picker-cat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.caretaker-picker-cat-title {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.caretaker-picker-cat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.caretaker-ind-kind {
+  font-size: 0.68rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-secondary);
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.caretaker-ind-shared {
+  font-size: 0.68rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fcd34d;
+  white-space: nowrap;
+}
+
+.caretaker-check-row.is-ind-protected {
+  opacity: 0.82;
+  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.28);
+}
+
 /* Light Theme Overrides for Smartphone-Hausmeister */
 html[data-theme="light"] .drawer-caretaker-btn {
   background: linear-gradient(135deg, #ecfdf5, #e0f2fe);
@@ -8733,6 +8893,48 @@ html[data-theme="light"] .caretaker-mini-btn.is-del {
   color: #b91c1c;
   background: #fee2e2;
   border-color: rgba(220, 38, 38, 0.35);
+}
+
+html[data-theme="light"] .caretaker-indicator-note {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+html[data-theme="light"] .caretaker-person-card {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+html[data-theme="light"] .caretaker-ind-chip {
+  background: #eff6ff;
+  border-color: rgba(37, 99, 235, 0.3);
+  color: #1d4ed8;
+}
+
+html[data-theme="light"] .caretaker-ind-chip.is-live {
+  background: #ecfdf5;
+  border-color: rgba(5, 150, 105, 0.35);
+  color: #047857;
+}
+
+html[data-theme="light"] .caretaker-person-picker {
+  border-top-color: rgba(15, 23, 42, 0.12);
+}
+
+html[data-theme="light"] .caretaker-ind-kind {
+  background: rgba(15, 23, 42, 0.08);
+  color: #475569;
+}
+
+html[data-theme="light"] .caretaker-ind-shared {
+  background: #fffbeb;
+  border-color: rgba(217, 119, 6, 0.35);
+  color: #b45309;
+}
+
+html[data-theme="light"] .caretaker-check-row.is-ind-protected {
+  background: #ecfdf5;
+  border-color: rgba(5, 150, 105, 0.3);
 }
 
 /* =========================================================================

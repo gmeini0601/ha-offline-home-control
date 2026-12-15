@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.25.0
+- **Variable Anwesenheits-Indikatoren pro Person**: Unter *Hausmeister → ⚙️ Wächter & Parameter* lassen sich pro aktiviertem Familienmitglied beliebige sinnvolle Indikatoren aus einem kuratierten Katalog (Wearables/Tablets/PCs, TVs & Media-Player, unkritische Raumlichter) flexibel per Checkbox an-/abwählen oder per Chip entfernen. Standard-Vorgabe: Ralf (`Fold 8` + `Watch Ultra`), Ivonne (`S23` + `Wohnzimmer TV` + `Gästezimmer TV Stick`), Marcus (`S24` + `Lichter` + `Capsule` + `PC`), Simon (`leer`).
+- **60-Minuten-Lichtimpuls statt Dauer-Blockade**: Als Präsenz-Indikator genutzte Lichter halten beim Einschalten für 60 Minuten („Lebenszeichen“) – auch wenn ein Licht danach versehentlich anbleibt, wird die Heizungsabsenkung nach Ablauf nicht blockiert.
+- **Vollständige Geräte-Stummschaltung (außer Sicherheit)**: Sobald ein Gerät als Anwesenheits-Indikator ausgewählt ist, erzeugt es keine Meldungen und keine Auto-Aus-Aktionen mehr in *Lichter bei Abwesenheit*, *Firmware-Updates*, *Dauerlasten*, *Batteriewarnungen* oder *Druckertinte*. Nur der elektrische/thermische Überlast- und Überhitzungsschutz (`shelly_safety`) bleibt aus Sicherheitsgründen aktiv.
+
 ## 1.24.0
 - **🔕 Hausmeister-Hinweise wischen, stummschalten & archivieren (`caretaker.py`, `main.py`, `app.js`, `styles.css`):**
   - **Nach links wischen & Desktop-Menü (nur Bearbeitungsmodus):** Aktive Hinweise in *„Aktive Hinweise & Meldungen“* lassen sich per Wisch nach links aufklappen (`🔕 24 Std.`, `👁️ Bis behoben`, `📦 Archiv`) oder direkt ganz nach links durchwischen (`24 Std. stumm`). Am PC öffnet ein kleines `🔕`-Icon dieselbe Leiste.

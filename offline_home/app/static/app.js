@@ -11288,6 +11288,7 @@
   let caretakerOpenSwipeId = null;
   let caretakerArchiveOpen = false;
   let caretakerSuppressBusy = false;
+  const caretakerOpenPickers = new Set();
 
   async function suppressCaretakerFinding(findingId, mode, { hours = 24 } = {}) {
     if (state.familyMode) {
@@ -11381,7 +11382,7 @@
             {
               heading: "📊 Tab 1 · Live-Checks & Anwesenheit",
               items: [
-                "<strong>Familien-Anwesenheit:</strong> Kombiniert FRITZ!Box- und devolo-WLAN pro Handy (Ivonne S23, Marcus S24, Ralf Fold 8, opt. Simon A56) mit persönlichen <em>Lebenszeichen</em> (TV, Zimmerlicht, Capsule, Watch Ultra, PC-Start, GPS) sowie hausweiten Signalen (Google-Befehle, manuelles Schalten).",
+                "<strong>Familien-Anwesenheit:</strong> Kombiniert FRITZ!Box- und devolo-WLAN pro Handy (Ivonne S23, Marcus S24, Ralf Fold 8, opt. Simon A56) mit pro Person frei wählbaren <em>Lebenszeichen</em> (TVs, Media-Player, PCs/Tablets, Watch Ultra, GPS &amp; Lichter als 60-Min.-Impuls). Als Indikator gewählte Geräte erzeugen keine Licht-, Update- oder Betriebsmeldungen mehr.",
                 "<strong>Live-Befunde:</strong> Kritische Meldungen, Warnungen und Hinweise lassen sich mit einem Tipp prüfen oder direkt zur betroffenen Kachel öffnen.",
                 "<strong>Wischen &amp; Archivieren (Bearbeitungsmodus):</strong> Aktive Hinweise nach links wischen (ganz durchwischen = <em>24 Std. stumm</em>) oder 🔕 antippen, um sie für 24 Stunden stummzuschalten, bis zur Behebung zu ignorieren oder zu archivieren. Rauchalarme lassen sich aus Sicherheitsgründen nie stummschalten.",
               ],
@@ -12230,104 +12231,237 @@
           const sigCatalog = data.presence_signal_catalog || {};
           const sigCfg = pr.signals || {};
           const liveById = new Map(((data.presence || {}).signals || []).map((s) => [s.id, s]));
-          const ownerOrder = ["Ivonne", "Marcus", "Ralf", "Hausweit"];
-          const groupsHtml = ownerOrder
-            .map((owner) => {
-              const entries = Object.entries(sigCatalog).filter(([, m]) => m.owner_label === owner);
-              if (!entries.length) return "";
-              const rows = entries
-                .map(([sid, meta]) => {
-                  const enabled = sigCfg[sid] !== undefined ? Boolean(sigCfg[sid]) : meta.default_enabled !== false;
-                  const live = liveById.get(sid);
-                  let statusPill = "";
-                  if (live && live.active_now) {
-                    statusPill = `<span class="caretaker-pill is-ok">aktiv</span>`;
-                  } else if (live && live.valid && live.age_min !== null) {
-                    statusPill = `<span class="caretaker-pill is-info">vor ${Math.round(live.age_min)} Min.</span>`;
-                  }
+
+          // Resolve person_signals map cleanly (with legacy fallback)
+          const personSignals = {};
+          if (pr.person_signals && typeof pr.person_signals === "object") {
+            Object.entries(pr.person_signals).forEach(([tid, list]) => {
+              if (Array.isArray(list)) personSignals[tid] = [...list];
+            });
+          } else {
+            Object.entries(sigCatalog).forEach(([sid, meta]) => {
+              if (!meta || !meta.owner_tracker) return;
+              const en = sigCfg[sid] !== undefined ? Boolean(sigCfg[sid]) : meta.default_enabled !== false;
+              if (en) {
+                personSignals[meta.owner_tracker] = personSignals[meta.owner_tracker] || [];
+                if (!personSignals[meta.owner_tracker].includes(sid)) {
+                  personSignals[meta.owner_tracker].push(sid);
+                }
+              }
+            });
+          }
+
+          // Collect live silenced device IDs from draft assignments + catalog
+          const draftSilencedDevIds = new Set();
+          (candTrackers.length ? candTrackers : (pr.trackers || [])).forEach((tr) => {
+            const actTr = activeTrackerMap.get(tr.entity_id);
+            const trEn = actTr ? Boolean(actTr.enabled) : Boolean(tr.enabled);
+            if (!trEn) return;
+            (personSignals[tr.entity_id] || []).forEach((sid) => {
+              const meta = sigCatalog[sid];
+              if (sid.startsWith("sig:dev:")) draftSilencedDevIds.add(sid.slice(8));
+              if (meta && Array.isArray(meta.device_ids)) {
+                meta.device_ids.forEach((did) => draftSilencedDevIds.add(did));
+              }
+            });
+          });
+
+          const assignableEntries = Object.entries(sigCatalog).filter(([, m]) => m && m.assignable !== false);
+          const groupOrder = [
+            { key: "personal", title: "⌚ Wearables, Tablets & PCs" },
+            { key: "media", title: "📺 TVs & Media-Player" },
+            { key: "lights", title: "💡 Raumlichter & Schalter (60-Min.-Impuls · keine Meldungen)" },
+          ];
+          const trackerFirstNames = new Map(
+            (candTrackers.length ? candTrackers : (pr.trackers || [])).map((t) => [
+              t.entity_id,
+              String(t.name || t.label || t.entity_id).split("·")[0].trim(),
+            ])
+          );
+
+          const personCardsHtml = (candTrackers.length ? candTrackers : (pr.trackers || []))
+            .map((tr) => {
+              const tid = tr.entity_id;
+              const actTr = activeTrackerMap.get(tid);
+              const trEnabled = actTr ? Boolean(actTr.enabled) : Boolean(tr.enabled);
+              const personName = trackerFirstNames.get(tid) || tid;
+              const assigned = Array.isArray(personSignals[tid]) ? personSignals[tid] : [];
+              const assignedSet = new Set(assigned);
+
+              const chipsHtml = assigned.length
+                ? assigned
+                    .map((sid) => {
+                      const meta = sigCatalog[sid] || { short_label: sid, label: sid };
+                      const live = liveById.get(sid);
+                      const isLive = Boolean(live && (live.active_now || live.valid));
+                      return `
+                        <span class="caretaker-ind-chip ${isLive ? "is-live" : ""}" title="${escapeHtml(meta.description || meta.label || sid)}">
+                          <span>${escapeHtml(meta.short_label || meta.label || sid)}</span>
+                          <button type="button" class="caretaker-ind-chip-x" data-ct-remove-person-sig="${escapeHtml(tid)}|${escapeHtml(sid)}" title="Für ${escapeHtml(personName)} abwählen" aria-label="Indikator entfernen">✕</button>
+                        </span>
+                      `;
+                    })
+                    .join("")
+                : `<span class="caretaker-person-empty">Nur FRITZ!Box / devolo-WLAN</span>`;
+
+              const pickerGroupsHtml = groupOrder
+                .map((grp) => {
+                  const items = assignableEntries
+                    .filter(([, m]) => (m.group || "personal") === grp.key)
+                    .sort((a, b) => String(a[1].label || a[0]).localeCompare(String(b[1].label || b[0]), "de"));
+                  if (!items.length) return "";
+                  const rows = items
+                    .map(([sid, meta]) => {
+                      const isChecked = assignedSet.has(sid);
+                      const live = liveById.get(sid);
+                      let statusPill = "";
+                      if (live && live.active_now) {
+                        statusPill = `<span class="caretaker-pill is-ok">aktiv</span>`;
+                      } else if (live && live.valid && live.age_min !== null) {
+                        statusPill = `<span class="caretaker-pill is-info">vor ${Math.round(live.age_min)} Min.</span>`;
+                      }
+                      const kindTag =
+                        meta.kind === "direct" ? "GPS" : meta.kind === "pulse" ? "Impuls" : "Solange aktiv";
+                      const otherOwners = Object.entries(personSignals)
+                        .filter(([oTid, list]) => oTid !== tid && Array.isArray(list) && list.includes(sid))
+                        .map(([oTid]) => trackerFirstNames.get(oTid) || oTid);
+                      const sharedNote = otherOwners.length
+                        ? ` <small class="caretaker-ind-shared">(auch: ${escapeHtml(otherOwners.join(", "))})</small>`
+                        : "";
+                      return `
+                        <label class="caretaker-check-row compact" title="${escapeHtml(meta.description || "")}">
+                          <input type="checkbox" data-ct-person-sig="${escapeHtml(tid)}|${escapeHtml(sid)}" ${isChecked ? "checked" : ""}>
+                          <span>${escapeHtml(meta.label || sid)} <small class="caretaker-ind-kind">· ${escapeHtml(kindTag)}</small>${sharedNote} ${statusPill}</span>
+                        </label>
+                      `;
+                    })
+                    .join("");
                   return `
-                    <label class="caretaker-check-row compact" title="${escapeHtml(meta.description || "")}">
-                      <input type="checkbox" data-ct-pr-signal="${escapeHtml(sid)}" ${enabled ? "checked" : ""}>
-                      <span>${escapeHtml(meta.label || sid)} ${statusPill}</span>
-                    </label>
+                    <div class="caretaker-picker-cat">
+                      <div class="caretaker-picker-cat-title">${escapeHtml(grp.title)}</div>
+                      <div class="caretaker-picker-cat-list">${rows}</div>
+                    </div>
                   `;
                 })
                 .join("");
-              return `<div class="caretaker-signal-group"><div class="caretaker-signal-owner">${escapeHtml(owner)}</div>${rows}</div>`;
+
+              return `
+                <div class="caretaker-person-card ${trEnabled ? "" : "is-disabled"}">
+                  <div class="caretaker-person-head">
+                    <span class="caretaker-person-title">👤 ${escapeHtml(tr.name || tr.label || tid)}</span>
+                    <span class="caretaker-pill ${trEnabled ? "is-neutral" : ""}">${trEnabled ? `${assigned.length} Indikator${assigned.length === 1 ? "" : "en"}` : "Person pausiert"}</span>
+                  </div>
+                  <div class="caretaker-person-chips">${chipsHtml}</div>
+                  <details class="detail-collapsible caretaker-person-picker" data-ct-picker-eid="${escapeHtml(tid)}" ${caretakerOpenPickers.has(tid) ? "open" : ""}>
+                    <summary class="detail-collapsible-summary">🎛️ Indikatoren für ${escapeHtml(personName)} an-/abwählen</summary>
+                    <div class="detail-collapsible-body caretaker-picker-body">${pickerGroupsHtml}</div>
+                  </details>
+                </div>
+              `;
             })
             .join("");
-          return groupsHtml
-            ? `<div class="caretaker-subblock">
-                <div class="caretaker-subhead"><span>🔍 Lebenszeichen-Erkennung (Schutz gegen Fehl-Abwesenheit)</span></div>
-                <div class="caretaker-params-grid" style="margin-bottom:8px">
-                  <label class="caretaker-field">
-                    <span>Haltezeit nach letztem Zeichen (Min.)</span>
-                    <input type="number" min="5" max="240" step="5" value="${escapeHtml(String(pr.signal_hold_minutes ?? 60))}" data-ct-pr-num="signal_hold_minutes">
-                  </label>
-                </div>
-                <div class="caretaker-signal-groups">${groupsHtml}</div>
-              </div>`
-            : "";
-        })()}
-        <div class="caretaker-params-grid">
-          <label class="caretaker-field">
-            <span>Lichter bei Abwesenheit</span>
-            <select data-ct-pr-str="lights_action_mode">
-              <option value="push_and_act" ${pr.lights_action_mode === "push_and_act" ? "selected" : ""}>Push &amp; Ausschalten</option>
-              <option value="push" ${pr.lights_action_mode === "push" ? "selected" : ""}>Nur Push-Hinweis</option>
-              <option value="off" ${pr.lights_action_mode === "off" ? "selected" : ""}>Aus</option>
-            </select>
-          </label>
-          <label class="caretaker-field">
-            <span>Lichter-Karenzzeit (Min.)</span>
-            <input type="number" min="1" max="180" step="1" value="${escapeHtml(String(pr.lights_away_minutes ?? 15))}" data-ct-pr-num="lights_away_minutes">
-          </label>
-          <label class="caretaker-field">
-            <span>Heizung bei Abwesenheit</span>
-            <select data-ct-pr-str="heating_action_mode">
-              <option value="push_and_act" ${pr.heating_action_mode === "push_and_act" ? "selected" : ""}>Push &amp; Absenken (Reduzierter Betrieb · ${escapeHtml(String(data.vitocal_reduced_temp_c ?? 18).replace(".", ","))} °C)</option>
-              <option value="push" ${pr.heating_action_mode === "push" ? "selected" : ""}>Nur Push-Hinweis</option>
-              <option value="off" ${pr.heating_action_mode === "off" ? "selected" : ""}>Aus</option>
-            </select>
-          </label>
-          <label class="caretaker-field">
-            <span>Heizung-Karenzzeit (Min.)</span>
-            <input type="number" min="10" max="480" step="5" value="${escapeHtml(String(pr.heating_away_minutes ?? 60))}" data-ct-pr-num="heating_away_minutes">
-          </label>
-          <label class="caretaker-field">
-            <span>BLU TRV Absenk-Ziel (°C)</span>
-            <input type="number" min="8" max="22" step="0.5" value="${escapeHtml(String(pr.trv_away_temp_c ?? 16))}" data-ct-pr-float="trv_away_temp_c">
-          </label>
-        </div>
-        <div class="caretaker-form-grid">
-          <label class="caretaker-check-row compact">
-            <input type="checkbox" data-ct-pr-bool="heating_include_trvs" ${pr.heating_include_trvs !== false ? "checked" : ""}>
-            <span>Shelly BLU TRVs ebenfalls absenken</span>
-          </label>
-          <label class="caretaker-check-row compact">
-            <input type="checkbox" data-ct-pr-bool="heating_restore_on_return" ${pr.heating_restore_on_return !== false ? "checked" : ""}>
-            <span>Bei Rückkehr sofort wiederherstellen</span>
-          </label>
-        </div>
-        ${
-          candLights.length
+
+          const houseEntries = Object.entries(sigCatalog).filter(([, m]) => m && m.assignable === false);
+          const houseRowsHtml = houseEntries
+            .map(([sid, meta]) => {
+              const enabled = sigCfg[sid] !== undefined ? Boolean(sigCfg[sid]) : meta.default_enabled !== false;
+              const live = liveById.get(sid);
+              let statusPill = "";
+              if (live && live.active_now) {
+                statusPill = `<span class="caretaker-pill is-ok">aktiv</span>`;
+              } else if (live && live.valid && live.age_min !== null) {
+                statusPill = `<span class="caretaker-pill is-info">vor ${Math.round(live.age_min)} Min.</span>`;
+              }
+              return `
+                <label class="caretaker-check-row compact" title="${escapeHtml(meta.description || "")}">
+                  <input type="checkbox" data-ct-pr-signal="${escapeHtml(sid)}" ${enabled ? "checked" : ""}>
+                  <span>${escapeHtml(meta.label || sid)} ${statusPill}</span>
+                </label>
+              `;
+            })
+            .join("");
+
+          const candLightsHtml = candLights.length
             ? `<details class="detail-collapsible" style="margin-top:8px">
-                <summary class="detail-collapsible-summary">💡 Ausnahmen vom Licht-Auto-Aus (${excludedLights.size} gewählt)</summary>
+                <summary class="detail-collapsible-summary">💡 Ausnahmen vom Licht-Auto-Aus (${excludedLights.size} manuell · ${draftSilencedDevIds.size ? "inkl. Präsenz-Indikatoren" : "0 Indikatoren"})</summary>
                 <div class="detail-collapsible-body caretaker-check-list">
                   ${candLights
-                    .map(
-                      (ld) => `
-                        <label class="caretaker-check-row compact">
-                          <input type="checkbox" data-ct-light-excl="${escapeHtml(ld.id)}" ${excludedLights.has(ld.id) ? "checked" : ""}>
-                          <span>${escapeHtml(ld.name)}${ld.room ? ` <small>· ${escapeHtml(ld.room)}</small>` : ""}</span>
+                    .map((ld) => {
+                      const isInd = Boolean(ld.silenced_by_indicator || draftSilencedDevIds.has(ld.id));
+                      return `
+                        <label class="caretaker-check-row compact ${isInd ? "is-ind-protected" : ""}">
+                          <input type="checkbox" ${isInd ? 'checked disabled title="Durch Anwesenheits-Indikator automatisch geschützt"' : `data-ct-light-excl="${escapeHtml(ld.id)}" ${excludedLights.has(ld.id) ? "checked" : ""}`}>
+                          <span>${escapeHtml(ld.name)}${ld.room ? ` <small>· ${escapeHtml(ld.room)}</small>` : ""}${isInd ? ` <span class="caretaker-pill is-ok">🛡️ Präsenz-Indikator</span>` : ""}</span>
                         </label>
-                      `
-                    )
+                      `;
+                    })
                     .join("")}
                 </div>
               </details>`
-            : ""
-        }
+            : "";
+
+          return `
+            <div class="caretaker-subblock">
+              <div class="caretaker-subhead"><span>🔍 Anwesenheits-Indikatoren pro Person (variabel wählbar)</span></div>
+              <div class="caretaker-indicator-note">
+                🛡️ Sobald ein Gerät als Indikator angehakt ist, zählt es für diese Person als Lebenszeichen (Lichter als 60-Min.-Impuls) und erzeugt <strong>keine</strong> Licht-, Update-, Tinten- oder Betriebsmeldungen mehr (Brandschutz/Überlast bleibt aktiv).
+              </div>
+              <div class="caretaker-params-grid" style="margin-bottom:8px">
+                <label class="caretaker-field">
+                  <span>Haltezeit nach letztem Zeichen (Min.)</span>
+                  <input type="number" min="5" max="240" step="5" value="${escapeHtml(String(pr.signal_hold_minutes ?? 60))}" data-ct-pr-num="signal_hold_minutes">
+                </label>
+              </div>
+              <div class="caretaker-person-cards">${personCardsHtml}</div>
+              ${
+                houseRowsHtml
+                  ? `<div class="caretaker-signal-group" style="margin-top:8px"><div class="caretaker-signal-owner">Hausweit (pausiert „Alle weg“)</div>${houseRowsHtml}</div>`
+                  : ""
+              }
+            </div>
+            <div class="caretaker-params-grid" style="margin-top:10px">
+              <label class="caretaker-field">
+                <span>Lichter bei Abwesenheit</span>
+                <select data-ct-pr-str="lights_action_mode">
+                  <option value="push_and_act" ${pr.lights_action_mode === "push_and_act" ? "selected" : ""}>Push &amp; Ausschalten</option>
+                  <option value="push" ${pr.lights_action_mode === "push" ? "selected" : ""}>Nur Push-Hinweis</option>
+                  <option value="off" ${pr.lights_action_mode === "off" ? "selected" : ""}>Aus</option>
+                </select>
+              </label>
+              <label class="caretaker-field">
+                <span>Lichter-Karenzzeit (Min.)</span>
+                <input type="number" min="1" max="180" step="1" value="${escapeHtml(String(pr.lights_away_minutes ?? 15))}" data-ct-pr-num="lights_away_minutes">
+              </label>
+              <label class="caretaker-field">
+                <span>Heizung bei Abwesenheit</span>
+                <select data-ct-pr-str="heating_action_mode">
+                  <option value="push_and_act" ${pr.heating_action_mode === "push_and_act" ? "selected" : ""}>Push &amp; Absenken (Reduzierter Betrieb · ${escapeHtml(String(data.vitocal_reduced_temp_c ?? 18).replace(".", ","))} °C)</option>
+                  <option value="push" ${pr.heating_action_mode === "push" ? "selected" : ""}>Nur Push-Hinweis</option>
+                  <option value="off" ${pr.heating_action_mode === "off" ? "selected" : ""}>Aus</option>
+                </select>
+              </label>
+              <label class="caretaker-field">
+                <span>Heizung-Karenzzeit (Min.)</span>
+                <input type="number" min="10" max="480" step="5" value="${escapeHtml(String(pr.heating_away_minutes ?? 60))}" data-ct-pr-num="heating_away_minutes">
+              </label>
+              <label class="caretaker-field">
+                <span>BLU TRV Absenk-Ziel (°C)</span>
+                <input type="number" min="8" max="22" step="0.5" value="${escapeHtml(String(pr.trv_away_temp_c ?? 16))}" data-ct-pr-float="trv_away_temp_c">
+              </label>
+            </div>
+            <div class="caretaker-form-grid">
+              <label class="caretaker-check-row compact">
+                <input type="checkbox" data-ct-pr-bool="heating_include_trvs" ${pr.heating_include_trvs !== false ? "checked" : ""}>
+                <span>Shelly BLU TRVs ebenfalls absenken</span>
+              </label>
+              <label class="caretaker-check-row compact">
+                <input type="checkbox" data-ct-pr-bool="heating_restore_on_return" ${pr.heating_restore_on_return !== false ? "checked" : ""}>
+                <span>Bei Rückkehr sofort wiederherstellen</span>
+              </label>
+            </div>
+            ${candLightsHtml}
+          `;
+        })()}
       </div>
 
       <div class="detail-section">
@@ -12542,6 +12676,27 @@
         return;
       }
 
+      const remPersonSigBtn = event.target.closest("[data-ct-remove-person-sig]");
+      if (remPersonSigBtn) {
+        if (state.familyMode || !caretakerDraft) return;
+        const spec = String(remPersonSigBtn.dataset.ctRemovePersonSig || "");
+        const sep = spec.indexOf("|");
+        if (sep > 0) {
+          const tid = spec.slice(0, sep);
+          const sid = spec.slice(sep + 1);
+          const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
+          const ps = ensureDraftPersonSignals(pr);
+          ps[tid] = (ps[tid] || []).filter((x) => x !== sid);
+          const sigs = (pr.signals = Object.assign({}, pr.signals || {}));
+          sigs[sid] = Object.values(ps).some((arr) => Array.isArray(arr) && arr.includes(sid));
+          caretakerDirty = true;
+          const prevScroll = elCaretakerBody.scrollTop;
+          renderCaretakerModal();
+          elCaretakerBody.scrollTop = prevScroll;
+        }
+        return;
+      }
+
       const openDevBtn = event.target.closest("[data-ct-open-device]");
       if (openDevBtn) {
         const targetDev = state.devices.find((d) => d.id === openDevBtn.dataset.ctOpenDevice);
@@ -12580,6 +12735,25 @@
       }
     });
 
+    function ensureDraftPersonSignals(pr) {
+      if (pr.person_signals && typeof pr.person_signals === "object") {
+        return pr.person_signals;
+      }
+      const sigCatalog = (caretakerData && caretakerData.presence_signal_catalog) || {};
+      const sigCfg = pr.signals || {};
+      const ps = {};
+      Object.entries(sigCatalog).forEach(([sid, meta]) => {
+        if (!meta || !meta.owner_tracker) return;
+        const en = sigCfg[sid] !== undefined ? Boolean(sigCfg[sid]) : meta.default_enabled !== false;
+        if (en) {
+          ps[meta.owner_tracker] = ps[meta.owner_tracker] || [];
+          if (!ps[meta.owner_tracker].includes(sid)) ps[meta.owner_tracker].push(sid);
+        }
+      });
+      pr.person_signals = ps;
+      return ps;
+    }
+
     let ctSwipe = null;
     let ctJustSwiped = false;
 
@@ -12605,8 +12779,15 @@
       "toggle",
       (event) => {
         const det = event.target;
-        if (det && det.matches && det.matches("[data-ct-archive-details]")) {
+        if (!det || !det.matches) return;
+        if (det.matches("[data-ct-archive-details]")) {
           caretakerArchiveOpen = Boolean(det.open);
+        } else if (det.matches("[data-ct-picker-eid]")) {
+          const eid = det.dataset.ctPickerEid || "";
+          if (eid) {
+            if (det.open) caretakerOpenPickers.add(eid);
+            else caretakerOpenPickers.delete(eid);
+          }
         }
       },
       true
@@ -12813,6 +12994,7 @@
         }
         pr.trackers = list;
         modified = true;
+        target._ctRerender = true;
       } else if (target.dataset.ctLightExcl) {
         const did = target.dataset.ctLightExcl;
         const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
@@ -12845,6 +13027,27 @@
         const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
         pr[target.dataset.ctPrBool] = Boolean(target.checked);
         modified = true;
+      } else if (target.dataset.ctPersonSig) {
+        const spec = String(target.dataset.ctPersonSig || "");
+        const sep = spec.indexOf("|");
+        if (sep > 0) {
+          const tid = spec.slice(0, sep);
+          const sid = spec.slice(sep + 1);
+          const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
+          const ps = ensureDraftPersonSignals(pr);
+          const arr = Array.isArray(ps[tid]) ? [...ps[tid]] : [];
+          if (target.checked) {
+            if (!arr.includes(sid)) arr.push(sid);
+          } else {
+            const idx = arr.indexOf(sid);
+            if (idx >= 0) arr.splice(idx, 1);
+          }
+          ps[tid] = arr;
+          const sigs = (pr.signals = Object.assign({}, pr.signals || {}));
+          sigs[sid] = Object.values(ps).some((lst) => Array.isArray(lst) && lst.includes(sid));
+          modified = true;
+          target._ctRerender = true;
+        }
       } else if (target.dataset.ctPrSignal) {
         const sid = target.dataset.ctPrSignal;
         const pr = (caretakerDraft.presence = caretakerDraft.presence || {});
@@ -12932,11 +13135,18 @@
 
       if (modified) {
         caretakerDirty = true;
-        const saveBar = elCaretakerBody.querySelector(".caretaker-save-bar");
-        if (saveBar) {
-          saveBar.classList.add("is-dirty");
-          const hint = saveBar.querySelector(".caretaker-save-hint");
-          if (hint) hint.textContent = "● Ungespeicherte Änderungen";
+        if (target._ctRerender) {
+          target._ctRerender = false;
+          const prevScroll = elCaretakerBody.scrollTop;
+          renderCaretakerModal();
+          elCaretakerBody.scrollTop = prevScroll;
+        } else {
+          const saveBar = elCaretakerBody.querySelector(".caretaker-save-bar");
+          if (saveBar) {
+            saveBar.classList.add("is-dirty");
+            const hint = saveBar.querySelector(".caretaker-save-hint");
+            if (hint) hint.textContent = "● Ungespeicherte Änderungen";
+          }
         }
       }
     };

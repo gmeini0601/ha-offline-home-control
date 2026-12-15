@@ -392,33 +392,41 @@ PRESENCE_SIGNAL_CATALOG: dict[str, dict[str, Any]] = {
     "ivonne_tv_wohnzimmer": {
         "owner_tracker": "device_tracker.s23_von_ivonne",
         "owner_label": "Ivonne",
+        "group": "media",
+        "assignable": True,
         "label": "📺 Wohnzimmer-TV (waipu.tv Stick)",
         "short_label": "📺 Wohnzimmer-TV",
-        "description": "Zählt als zuhause, solange der Wohnzimmer-TV bzw. waipu.tv Stick aktiv ist (über Android TV; bis zum Koppeln bei WLAN-Neuanmeldung).",
+        "description": "Zählt als zuhause, solange der Wohnzimmer-TV bzw. waipu.tv Stick aktiv ist (+ Haltezeit). Blockiert eigene Updates/Hinweise.",
         "default_enabled": True,
         "kind": "hold",
     },
     "ivonne_tv_gaestezimmer": {
         "owner_tracker": "device_tracker.s23_von_ivonne",
         "owner_label": "Ivonne",
+        "group": "media",
+        "assignable": True,
         "label": "📺 TV Gästezimmer / Bügelzimmer",
         "short_label": "📺 TV Gästezimmer",
-        "description": "Zählt als zuhause, sobald der waipu.tv Stick im Gästezimmer eingeschaltet / erreichbar ist.",
+        "description": "Zählt als zuhause, sobald der waipu.tv Stick im Gästezimmer eingeschaltet / aktiv ist (+ Haltezeit).",
         "default_enabled": True,
         "kind": "hold",
     },
     "marcus_lights": {
         "owner_tracker": "device_tracker.galaxy_s24",
         "owner_label": "Marcus",
+        "group": "lights",
+        "assignable": True,
         "label": "💡 Zimmerlicht Marcus (3× GU10)",
         "short_label": "💡 Zimmerlicht",
-        "description": "Zählt als zuhause, solange mindestens eine Lampe in Marcus' Zimmer an ist (plus Haltezeit nach dem Ausschalten).",
+        "description": "Einschalt-Impuls zählt als Daheim für die Haltezeit (60 Min.); diese Lampen werden bei Abwesenheit nie gemeldet oder ausgeschaltet und zeigen keine Update-Hinweise.",
         "default_enabled": True,
-        "kind": "hold",
+        "kind": "pulse",
     },
     "marcus_capsule": {
         "owner_tracker": "device_tracker.galaxy_s24",
         "owner_label": "Marcus",
+        "group": "media",
+        "assignable": True,
         "label": "📽️ Capsule 3 Laser (Google TV)",
         "short_label": "📽️ Capsule 3",
         "description": "Zählt als zuhause, solange Marcus' Capsule-Beamer aktiv ist (spielt, pausiert oder im Menü).",
@@ -428,6 +436,8 @@ PRESENCE_SIGNAL_CATALOG: dict[str, dict[str, Any]] = {
     "marcus_pc": {
         "owner_tracker": "device_tracker.galaxy_s24",
         "owner_label": "Marcus",
+        "group": "personal",
+        "assignable": True,
         "label": "🖥️ PC Marcus (DESKTOP-Marcus)",
         "short_label": "🖥️ PC eingeschaltet",
         "description": "Nur der Einschalt-Moment (Wechsel von weg zu online) zählt für die Haltezeit – Dauer-Online zählt nicht.",
@@ -437,6 +447,8 @@ PRESENCE_SIGNAL_CATALOG: dict[str, dict[str, Any]] = {
     "ralf_gps": {
         "owner_tracker": "device_tracker.galaxy_z_fold8",
         "owner_label": "Ralf",
+        "group": "personal",
+        "assignable": True,
         "label": "📍 Fold 8 Standort (HA-App GPS)",
         "short_label": "📍 Fold 8 GPS",
         "description": "Zählt direkt als zuhause, solange die Home-Assistant-App auf dem Fold 8 ‚Dahoam‘ meldet.",
@@ -446,6 +458,8 @@ PRESENCE_SIGNAL_CATALOG: dict[str, dict[str, Any]] = {
     "ralf_watch": {
         "owner_tracker": "device_tracker.galaxy_z_fold8",
         "owner_label": "Ralf",
+        "group": "personal",
+        "assignable": True,
         "label": "⌚ Samsung Watch Ultra",
         "short_label": "⌚ Watch Ultra",
         "description": "Zählt über FRITZ!Box & devolo-WLAN und überbrückt kurze Wear-OS-Schlafpausen per Haltezeit.",
@@ -455,6 +469,8 @@ PRESENCE_SIGNAL_CATALOG: dict[str, dict[str, Any]] = {
     "house_google_assistant": {
         "owner_tracker": None,
         "owner_label": "Hausweit",
+        "group": "house",
+        "assignable": False,
         "label": "🎙️ Google-Sprachbefehl",
         "short_label": "🎙️ Google-Befehl",
         "description": "Jeder Google-Assistant-Befehl (z. B. Licht, Haustür, Tor) hält das Haus für die Haltezeit bewohnt.",
@@ -464,6 +480,8 @@ PRESENCE_SIGNAL_CATALOG: dict[str, dict[str, Any]] = {
     "house_manual_control": {
         "owner_tracker": None,
         "owner_label": "Hausweit",
+        "group": "house",
+        "assignable": False,
         "label": "👆 Manuelles Schalten (Schalter / App)",
         "short_label": "👆 Manuell geschaltet",
         "description": "Schalten über Wandschalter, Offline Home oder HA-App (ohne Automationen/Hausmeister) hält das Haus bewohnt.",
@@ -471,6 +489,51 @@ PRESENCE_SIGNAL_CATALOG: dict[str, dict[str, Any]] = {
         "kind": "pulse",
     },
 }
+
+DEFAULT_PERSON_SIGNALS: dict[str, list[str]] = {
+    "device_tracker.galaxy_z_fold8": ["ralf_watch", "ralf_gps"],
+    "device_tracker.s23_von_ivonne": ["ivonne_tv_wohnzimmer", "ivonne_tv_gaestezimmer"],
+    "device_tracker.galaxy_s24": ["marcus_lights", "marcus_capsule", "marcus_pc"],
+    "device_tracker.a56_von_simon_2": [],
+}
+
+_FORBIDDEN_INDICATOR_KEYWORDS = (
+    "gefrier",
+    "truhe",
+    "räucher",
+    "raucher",
+    "schuhtrockner",
+    "haustür",
+    "haustur",
+    "garagentor",
+    "rauchmelder",
+    "smoke",
+    "kamera",
+    "camera",
+    "doorbell",
+    "kiosk",
+    "wattpilot",
+    "vitocal",
+    "fronius",
+    "symo",
+    "gen24",
+    "bluetti",
+    "elite_200",
+    "fritz",
+    "repeater",
+    "devolo",
+    "dlan",
+    "gateway",
+    "lichtschalter",
+    "wasser",
+    "watermeter",
+    "rasenmäh",
+    "terramow",
+    "tineco",
+    "epson",
+    "toilette",
+)
+_STRICT_MEDIA_STATES = frozenset({"playing", "paused", "buffering"})
 
 
 def _norm_mac(mac: Any) -> str:
@@ -538,6 +601,450 @@ def _is_watch_ultra_entity(entity_id: str, attrs: dict[str, Any] | None = None) 
     return _norm_mac((attrs or {}).get("mac")) == WATCH_ULTRA_MAC
 
 
+def _norm_slug(text: Any) -> str:
+    s = str(text or "").strip().lower()
+    for a, b in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
+        s = s.replace(a, b)
+    s = re.sub(r"\b(?:firmware|update|licht|lampe)\b", "", s)
+    return re.sub(r"[^a-z0-9]", "", s)
+
+
+def _dev_hex12(dev: Device) -> str:
+    raw = re.sub(r"[^0-9a-f]", "", str(dev.id or "").lower())
+    return raw if len(raw) == 12 else ""
+
+
+def _resolve_device_ha_entities(dev: Device, state_map: dict[str, dict[str, Any]]) -> list[str]:
+    out: list[str] = []
+    if dev.ha_entity_id and dev.ha_entity_id in state_map:
+        out.append(dev.ha_entity_id)
+    h12 = _dev_hex12(dev)
+    dev_slug = _norm_slug(dev.name)
+    for eid, st_obj in state_map.items():
+        if _is_system_ha_entity(eid):
+            continue
+        dom = eid.split(".", 1)[0]
+        if dom not in ("light", "switch", "device_tracker", "media_player", "remote"):
+            continue
+        el = eid.lower()
+        if h12 and h12 in re.sub(r"[^0-9a-f]", "", el):
+            if eid not in out:
+                out.append(eid)
+            continue
+        if dom in ("light", "switch") and dev_slug and len(dev_slug) >= 6:
+            e_slug = _norm_slug(eid.split(".", 1)[1])
+            fn_slug = _norm_slug((st_obj.get("attributes") or {}).get("friendly_name"))
+            if e_slug == dev_slug or fn_slug == dev_slug:
+                if eid not in out:
+                    out.append(eid)
+    return out
+
+
+def _is_forbidden_indicator_text(*parts: Any) -> bool:
+    hay = " ".join(str(p or "") for p in parts).lower()
+    return any(bad in hay for bad in _FORBIDDEN_INDICATOR_KEYWORDS)
+
+
+def build_presence_indicator_catalog(
+    devices: list[Device] | None = None,
+    ha_states: list[dict[str, Any]] | dict[str, dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Build curated selectable presence indicators (core + live personal/media/light candidates)."""
+    devs = list(devices or ())
+    state_map = _state_map_from(ha_states)
+    catalog: dict[str, dict[str, Any]] = {}
+
+    used_device_ids: set[str] = set()
+    used_entity_ids: set[str] = set()
+
+    # 1. Core canonical entries (preserve all existing keys & defaults)
+    for sid, meta in PRESENCE_SIGNAL_CATALOG.items():
+        entry = deepcopy(meta)
+        entry["id"] = sid
+        entry.setdefault("group", "house" if meta.get("owner_tracker") is None else "personal")
+        entry.setdefault("assignable", meta.get("owner_tracker") is not None)
+        entry["media_strict"] = False
+        eids: list[str] = []
+        dids: list[str] = []
+        macs: list[str] = []
+        names: list[str] = []
+        if sid == "ralf_watch":
+            eids = [WATCH_ULTRA_ENTITY]
+            macs = [re.sub(r"[^0-9a-f]", "", WATCH_ULTRA_MAC.lower())]
+            names = ["samsung watch ultra", "sm-l705f"]
+            for eid, st_obj in state_map.items():
+                if eid.startswith("device_tracker.") and _is_watch_ultra_entity(eid, st_obj.get("attributes")):
+                    if eid not in eids:
+                        eids.append(eid)
+        elif sid == "ralf_gps":
+            eids = [RALF_GPS_ENTITY]
+        elif sid == "marcus_pc":
+            eids = [MARCUS_PC_ENTITY]
+            macs = ["345a6001e376"]
+            names = ["desktop-marcus", "mgpc"]
+        elif sid == "ivonne_tv_wohnzimmer":
+            eids = [WAIPU_WZ_TRACKER]
+            macs = ["8842d039e242"]
+            names = ["fernseher im wohnzimmer", "waipu.tv stick"]
+            for eid, st_obj in state_map.items():
+                fn = str((st_obj.get("attributes") or {}).get("friendly_name") or eid)
+                if _is_wohnzimmer_tv_entity(eid, fn) and eid not in eids:
+                    eids.append(eid)
+        elif sid == "ivonne_tv_gaestezimmer":
+            eids = ["device_tracker.tvbuegelzimmer_gigatv"]
+            names = ["tv buegelzimmer", "tv bügelzimmer", "tv gästezimmer", "bügelzimmer tv"]
+            for eid, st_obj in state_map.items():
+                fn = str((st_obj.get("attributes") or {}).get("friendly_name") or eid)
+                if _is_gaestezimmer_tv_entity(eid, fn) and eid not in eids:
+                    eids.append(eid)
+        elif sid == "marcus_capsule":
+            eids = ["media_player.capsule_3_laser", "media_player.marcus_zimmer"]
+            names = ["capsule 3 laser", "marcus zimmer"]
+            for eid, st_obj in state_map.items():
+                fn = str((st_obj.get("attributes") or {}).get("friendly_name") or eid)
+                if _is_marcus_capsule_entity(eid, fn) and eid not in eids:
+                    eids.append(eid)
+        elif sid == "marcus_lights":
+            for d in devs:
+                if d.visible and _is_marcus_light_device(d):
+                    dids.append(d.id)
+                    h12 = _dev_hex12(d)
+                    if h12:
+                        macs.append(h12)
+                    if d.name:
+                        names.append(d.name.strip().lower())
+                    for reid in _resolve_device_ha_entities(d, state_map):
+                        if reid not in eids:
+                            eids.append(reid)
+            for eid in state_map:
+                if eid.startswith("light.marcus_zimmer_") and eid not in eids:
+                    eids.append(eid)
+
+        entry["device_ids"] = dids
+        entry["entity_ids"] = eids
+        entry["macs"] = macs
+        entry["names"] = names
+        used_device_ids.update(dids)
+        used_entity_ids.update(e.lower() for e in eids)
+        catalog[sid] = entry
+
+    # 2. Curated personal trackers & Offline Home PCs
+    family_phone_macs = {re.sub(r"[^0-9a-f]", "", m.lower()) for m in KNOWN_TRACKER_MACS.values()}
+    family_phone_macs.add(re.sub(r"[^0-9a-f]", "", WATCH_ULTRA_MAC.lower()))
+    personal_tracker_kws = ("yoga", "laptop", "desktop", "tablet", "tab_", "ipad", "steamdeck")
+
+    for d in sorted(devs, key=lambda x: ((x.room or "").lower(), (x.name or "").lower())):
+        if not d.visible or d.type != "ha_pc" or d.id in used_device_ids:
+            continue
+        if _is_forbidden_indicator_text(d.id, d.name, d.room):
+            continue
+        sid = f"sig:dev:{d.id}"
+        eids = _resolve_device_ha_entities(d, state_map)
+        room_txt = f" ({d.room})" if d.room else ""
+        catalog[sid] = {
+            "id": sid,
+            "owner_tracker": None,
+            "owner_label": "Variabel",
+            "group": "personal",
+            "assignable": True,
+            "label": f"🖥️ {d.name}{room_txt}",
+            "short_label": f"🖥️ {d.name}",
+            "description": "Einschalt-Impuls zählt als Daheim (Haltezeit); dieses Gerät erzeugt danach keine Betriebs-/Update-Hinweise.",
+            "default_enabled": False,
+            "kind": "pulse",
+            "media_strict": False,
+            "device_ids": [d.id],
+            "entity_ids": eids,
+            "macs": [m for m in [_dev_hex12(d)] if m],
+            "names": [d.name.strip().lower()],
+        }
+        used_device_ids.add(d.id)
+        used_entity_ids.update(e.lower() for e in eids)
+
+    for eid in sorted(state_map):
+        if not eid.startswith("device_tracker.") or eid.lower() in used_entity_ids:
+            continue
+        if eid in KNOWN_TRACKER_MACS or eid == RALF_GPS_ENTITY or eid == WATCH_ULTRA_ENTITY:
+            continue
+        st_obj = state_map[eid]
+        rst = str(st_obj.get("state") or "").strip().lower()
+        attrs = st_obj.get("attributes") if isinstance(st_obj.get("attributes"), dict) else {}
+        fn = str(attrs.get("friendly_name") or eid.split(".", 1)[1]).strip()
+        mac_raw = _norm_mac(attrs.get("mac"))
+        mac_h12 = re.sub(r"[^0-9a-f]", "", mac_raw.lower())
+        if mac_h12 and mac_h12 in family_phone_macs:
+            continue
+        if _is_forbidden_indicator_text(eid, fn):
+            continue
+        hay = f"{eid} {fn}".lower()
+        if not any(kw in hay for kw in personal_tracker_kws):
+            continue
+        if rst == "unavailable" and not mac_raw:
+            continue
+        is_pc_like = any(kw in hay for kw in ("yoga", "laptop", "desktop", "pc", "steamdeck"))
+        ico = "💻" if is_pc_like else "📱"
+        kind = "pulse" if is_pc_like else "hold"
+        clean_fn = fn.replace("Lenovo-Yoga-X1-Ralf", "Lenovo Yoga X1 (Ralf)")
+        sid = f"sig:tracker:{eid}"
+        catalog[sid] = {
+            "id": sid,
+            "owner_tracker": None,
+            "owner_label": "Variabel",
+            "group": "personal",
+            "assignable": True,
+            "label": f"{ico} {clean_fn}",
+            "short_label": f"{ico} {clean_fn}",
+            "description": (
+                "Einschalt-Impuls (Offline -> Online) zählt für die Haltezeit."
+                if is_pc_like
+                else "Zählt als Daheim, solange das Gerät im WLAN/HA aktiv gemeldet ist (+ Haltezeit)."
+            ),
+            "default_enabled": False,
+            "kind": kind,
+            "media_strict": False,
+            "device_ids": [],
+            "entity_ids": [eid],
+            "macs": [mac_h12] if mac_h12 else [],
+            "names": [fn.lower()],
+        }
+        used_entity_ids.add(eid.lower())
+
+    # 3. Curated extra media players (deduplicated by normalized friendly_name, preferring non-unavailable)
+    media_candidates: dict[str, tuple[str, dict[str, Any], str]] = {}
+    for eid in sorted(state_map):
+        if not eid.startswith("media_player.") or eid.lower() in used_entity_ids:
+            continue
+        st_obj = state_map[eid]
+        attrs = st_obj.get("attributes") if isinstance(st_obj.get("attributes"), dict) else {}
+        fn = str(attrs.get("friendly_name") or eid.split(".", 1)[1]).strip()
+        if _is_wohnzimmer_tv_entity(eid, fn) or _is_gaestezimmer_tv_entity(eid, fn) or _is_marcus_capsule_entity(eid, fn):
+            continue
+        if _is_forbidden_indicator_text(eid, fn):
+            continue
+        rst = str(st_obj.get("state") or "").strip().lower()
+        norm_fn = _norm_slug(fn) or eid
+        prev = media_candidates.get(norm_fn)
+        if prev is None or (prev[2] == "unavailable" and rst != "unavailable"):
+            media_candidates[norm_fn] = (eid, st_obj, rst)
+
+    for _norm_fn, (eid, st_obj, _rst) in sorted(media_candidates.items(), key=lambda x: x[1][0]):
+        attrs = st_obj.get("attributes") if isinstance(st_obj.get("attributes"), dict) else {}
+        fn = str(attrs.get("friendly_name") or eid.split(".", 1)[1]).strip()
+        low = f"{eid} {fn}".lower()
+        is_hub = any(k in low for k in ("hub", "mini", "speaker", "alexa"))
+        ico = "🔊" if is_hub else "📺"
+        suffix = " (Wiedergabe)" if is_hub else ""
+        sid = f"sig:media:{eid}"
+        catalog[sid] = {
+            "id": sid,
+            "owner_tracker": None,
+            "owner_label": "Variabel",
+            "group": "media",
+            "assignable": True,
+            "label": f"{ico} {fn}{suffix}",
+            "short_label": f"{ico} {fn}",
+            "description": (
+                "Zählt bei aktiver Medienwiedergabe (playing/paused) + Haltezeit."
+                if is_hub
+                else "Zählt solange der Fernseher / Mediaplayer eingeschaltet ist (+ Haltezeit)."
+            ),
+            "default_enabled": False,
+            "kind": "hold",
+            "media_strict": is_hub,
+            "device_ids": [],
+            "entity_ids": [eid],
+            "macs": [],
+            "names": [fn.lower()],
+        }
+        used_entity_ids.add(eid.lower())
+
+    # 4. Curated controllable room lights & safe switches (pulse 60m + complete device silencing)
+    for d in sorted(devs, key=lambda x: ((x.room or "").lower(), (x.name or "").lower())):
+        if not d.visible or d.id in used_device_ids:
+            continue
+        if not is_caretaker_light_device(d, set()) or _is_marcus_light_device(d):
+            continue
+        if _is_forbidden_indicator_text(d.id, d.name):
+            continue
+        sid = f"sig:dev:{d.id}"
+        eids = _resolve_device_ha_entities(d, state_map)
+        room_txt = f" ({d.room})" if d.room else ""
+        catalog[sid] = {
+            "id": sid,
+            "owner_tracker": None,
+            "owner_label": "Variabel",
+            "group": "lights",
+            "assignable": True,
+            "label": f"💡 {d.name}{room_txt}",
+            "short_label": f"💡 {d.name}",
+            "description": "Einschalt-Impuls (60 Min. Daheim); dieses Licht wird bei Abwesenheit nie gemeldet/ausgeschaltet und zeigt keine Update-Hinweise.",
+            "default_enabled": False,
+            "kind": "pulse",
+            "media_strict": False,
+            "device_ids": [d.id],
+            "entity_ids": eids,
+            "macs": [m for m in [_dev_hex12(d)] if m],
+            "names": [d.name.strip().lower()],
+        }
+        used_device_ids.add(d.id)
+        used_entity_ids.update(e.lower() for e in eids)
+
+    return catalog
+
+
+def _resolve_person_signal_assignments(pr_cfg: dict[str, Any]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Return `(person_signals_by_tracker, owners_for_sig_id)` respecting enabled trackers & legacy fallback."""
+    trackers = pr_cfg.get("trackers") or []
+    enabled_trackers = {
+        str(tr.get("entity_id") or "").strip()
+        for tr in trackers
+        if isinstance(tr, dict) and tr.get("entity_id") and tr.get("enabled", True)
+    }
+    raw_sigs_cfg = pr_cfg.get("signals") if isinstance(pr_cfg.get("signals"), dict) else {}
+    raw_ps = pr_cfg.get("person_signals")
+
+    person_signals: dict[str, list[str]] = {}
+    if isinstance(raw_ps, dict):
+        for t_eid, raw_list in raw_ps.items():
+            tid = str(t_eid or "").strip()
+            if not tid or not isinstance(raw_list, list):
+                continue
+            cleaned: list[str] = []
+            for item in raw_list:
+                sid = str(item or "").strip()
+                meta = PRESENCE_SIGNAL_CATALOG.get(sid)
+                if meta and meta.get("owner_tracker") is None:
+                    continue
+                if sid and sid not in cleaned:
+                    cleaned.append(sid)
+            person_signals[tid] = cleaned
+    else:
+        for sid, meta in PRESENCE_SIGNAL_CATALOG.items():
+            owner = meta.get("owner_tracker")
+            if not owner:
+                continue
+            enabled_val = bool(raw_sigs_cfg.get(sid, meta.get("default_enabled", True)))
+            lst = person_signals.setdefault(owner, [])
+            if enabled_val and sid not in lst:
+                lst.append(sid)
+
+    owners_for_sig: dict[str, list[str]] = {}
+    for tid, sig_ids in person_signals.items():
+        if tid not in enabled_trackers:
+            continue
+        for sid in sig_ids:
+            owners_for_sig.setdefault(sid, []).append(tid)
+    return person_signals, owners_for_sig
+
+
+def _collect_silenced_indicator_targets(
+    *,
+    pr_cfg: dict[str, Any],
+    devices: list[Device],
+    state_map: dict[str, dict[str, Any]],
+    catalog: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, set[str]]:
+    """Collect device IDs, entity IDs, MAC hex12s & slugs silenced because they serve as presence indicators."""
+    cat = catalog if catalog is not None else build_presence_indicator_catalog(devices, state_map)
+    _ps, owners_for_sig = _resolve_person_signal_assignments(pr_cfg)
+    assigned_ids = {sid for sid, owners in owners_for_sig.items() if owners}
+
+    dev_by_id = {d.id: d for d in devices}
+    dev_ids: set[str] = set()
+    ent_ids: set[str] = set()
+    macs: set[str] = set()
+    names_low: set[str] = set()
+    slugs: set[str] = set()
+
+    for sid in assigned_ids:
+        meta = cat.get(sid) or PRESENCE_SIGNAL_CATALOG.get(sid) or {}
+        if sid.startswith("sig:dev:"):
+            raw_did = sid.removeprefix("sig:dev:")
+            if raw_did:
+                dev_ids.add(raw_did)
+        elif sid.startswith("sig:media:"):
+            ent_ids.add(sid.removeprefix("sig:media:").lower())
+        elif sid.startswith("sig:tracker:"):
+            ent_ids.add(sid.removeprefix("sig:tracker:").lower())
+
+        for did in meta.get("device_ids") or ():
+            if did:
+                dev_ids.add(str(did))
+        for eid in meta.get("entity_ids") or ():
+            if eid:
+                ent_ids.add(str(eid).lower())
+        for m in meta.get("macs") or ():
+            mh = re.sub(r"[^0-9a-f]", "", str(m or "").lower())
+            if len(mh) == 12:
+                macs.add(mh)
+        for nm in meta.get("names") or ():
+            nml = str(nm or "").strip().lower()
+            if nml:
+                names_low.add(nml)
+                ns = _norm_slug(nml)
+                if len(ns) >= 5:
+                    slugs.add(ns)
+
+    for did in list(dev_ids):
+        dev = dev_by_id.get(did)
+        if dev is None:
+            continue
+        h12 = _dev_hex12(dev)
+        if h12:
+            macs.add(h12)
+        if dev.ha_entity_id:
+            ent_ids.add(dev.ha_entity_id.lower())
+        if dev.name:
+            names_low.add(dev.name.strip().lower())
+            ns = _norm_slug(dev.name)
+            if len(ns) >= 5:
+                slugs.add(ns)
+
+    return {
+        "indicator_ids": assigned_ids,
+        "device_ids": dev_ids,
+        "entity_ids": ent_ids,
+        "macs_hex12": macs,
+        "names_low": names_low,
+        "slugs": slugs,
+    }
+
+
+def _is_update_silenced(
+    *,
+    silenced: dict[str, set[str]],
+    device_id: str | None = None,
+    entity_id: str | None = None,
+    name: str | None = None,
+) -> bool:
+    if not silenced or not silenced.get("indicator_ids"):
+        return False
+    if device_id and device_id in silenced["device_ids"]:
+        return True
+    if device_id:
+        h = re.sub(r"[^0-9a-f]", "", device_id.lower())
+        if len(h) == 12 and h in silenced["macs_hex12"]:
+            return True
+    if entity_id:
+        el = entity_id.lower()
+        if el in silenced["entity_ids"]:
+            return True
+        for h in _HEX12_EXTRACT_RE.findall(el):
+            if h in silenced["macs_hex12"]:
+                return True
+        slug = _norm_slug(el.split(".", 1)[-1])
+        if len(slug) >= 5 and slug in silenced["slugs"]:
+            return True
+    if name:
+        nl = name.strip().lower()
+        if nl in silenced["names_low"]:
+            return True
+        ns = _norm_slug(nl)
+        if len(ns) >= 5 and ns in silenced["slugs"]:
+            return True
+    return False
+
+
 def default_caretaker_config() -> dict[str, Any]:
     """Return a clean deep copy of the default Hausmeister configuration."""
     return {
@@ -563,6 +1070,7 @@ def default_caretaker_config() -> dict[str, Any]:
                 sid: bool(meta.get("default_enabled", True))
                 for sid, meta in PRESENCE_SIGNAL_CATALOG.items()
             },
+            "person_signals": deepcopy(DEFAULT_PERSON_SIGNALS),
             "lights_away_minutes": 15,
             "lights_action_mode": "push_and_act",
             "lights_excluded_ids": [],
@@ -592,6 +1100,24 @@ def sanitize_caretaker_config(
 ) -> dict[str, Any]:
     """Merge and clamp incoming config updates onto `base` (or defaults)."""
     cfg = deepcopy(base) if isinstance(base, dict) else default_caretaker_config()
+    cfg_pr = cfg.setdefault("presence", default_caretaker_config()["presence"])
+    if not isinstance(cfg_pr.get("person_signals"), dict):
+        # Migrate legacy `signals` on old persisted caretaker.json cleanly
+        migrated_ps: dict[str, list[str]] = {
+            str(tr.get("entity_id") or ""): []
+            for tr in cfg_pr.get("trackers") or []
+            if isinstance(tr, dict) and tr.get("entity_id")
+        }
+        old_sigs = cfg_pr.get("signals") if isinstance(cfg_pr.get("signals"), dict) else {}
+        for sid, meta in PRESENCE_SIGNAL_CATALOG.items():
+            owner = meta.get("owner_tracker")
+            if not owner:
+                continue
+            if bool(old_sigs.get(sid, meta.get("default_enabled", True))):
+                migrated_ps.setdefault(owner, [])
+                if sid not in migrated_ps[owner]:
+                    migrated_ps[owner].append(sid)
+        cfg_pr["person_signals"] = migrated_ps
     if not isinstance(raw, dict):
         return cfg
 
@@ -654,17 +1180,55 @@ def sanitize_caretaker_config(
             v = _safe_int(pr_in["signal_hold_minutes"])
             if v is not None:
                 pr["signal_hold_minutes"] = max(5, min(240, v))
-        if isinstance(pr_in.get("signals"), dict):
-            sigs = pr.setdefault(
-                "signals",
-                {
-                    sid: bool(meta.get("default_enabled", True))
-                    for sid, meta in PRESENCE_SIGNAL_CATALOG.items()
-                },
-            )
-            for sid in PRESENCE_SIGNAL_CATALOG:
+
+        sigs = pr.setdefault(
+            "signals",
+            {
+                sid: bool(meta.get("default_enabled", True))
+                for sid, meta in PRESENCE_SIGNAL_CATALOG.items()
+            },
+        )
+        ps_in = pr_in.get("person_signals")
+        if isinstance(ps_in, dict):
+            clean_ps: dict[str, list[str]] = {}
+            for raw_tid, raw_lst in ps_in.items():
+                tid = str(raw_tid or "").strip()
+                if not tid or not isinstance(raw_lst, list):
+                    continue
+                dedup: list[str] = []
+                for item in raw_lst:
+                    sid = str(item or "").strip()
+                    meta = PRESENCE_SIGNAL_CATALOG.get(sid)
+                    if meta and meta.get("owner_tracker") is None:
+                        continue
+                    if sid and sid not in dedup:
+                        dedup.append(sid)
+                clean_ps[tid] = dedup
+            pr["person_signals"] = clean_ps
+            # Sync global flags from signals if supplied, and assignable flags from person_signals
+            in_sigs = pr_in.get("signals") if isinstance(pr_in.get("signals"), dict) else {}
+            assigned_all = {sid for lst in clean_ps.values() for sid in lst}
+            for sid, meta in PRESENCE_SIGNAL_CATALOG.items():
+                if meta.get("owner_tracker") is None:
+                    if sid in in_sigs:
+                        sigs[sid] = bool(in_sigs[sid])
+                else:
+                    sigs[sid] = sid in assigned_all
+        elif isinstance(pr_in.get("signals"), dict):
+            ps_cur = pr.setdefault("person_signals", deepcopy(DEFAULT_PERSON_SIGNALS))
+            for sid, meta in PRESENCE_SIGNAL_CATALOG.items():
                 if sid in pr_in["signals"]:
-                    sigs[sid] = bool(pr_in["signals"][sid])
+                    val = bool(pr_in["signals"][sid])
+                    sigs[sid] = val
+                    owner = meta.get("owner_tracker")
+                    if owner:
+                        lst = ps_cur.setdefault(owner, [])
+                        if val and sid not in lst:
+                            lst.append(sid)
+                        elif not val:
+                            for p_lst in ps_cur.values():
+                                while sid in p_lst:
+                                    p_lst.remove(sid)
         if "lights_away_minutes" in pr_in:
             v = _safe_int(pr_in["lights_away_minutes"])
             if v is not None:
@@ -972,15 +1536,21 @@ def _evaluate_presence_state(
     state_map: dict[str, dict[str, Any]],
     now_iso: str,
     now_ts: float,
+    catalog: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], bool, bool, float]:
-    """Evaluate per-person WiFi/devolo/GPS + Lebenszeichen signals and house-wide veto."""
+    """Evaluate per-person WiFi/devolo/GPS + variable Lebenszeichen indicators and house-wide veto."""
+    cat = catalog if catalog is not None else build_presence_indicator_catalog(devices, state_map)
     merge_mac = bool(pr_cfg.get("merge_mac_trackers", True))
     hold_min = max(5, min(240, int(pr_cfg.get("signal_hold_minutes") or 60)))
     raw_sigs_cfg = pr_cfg.get("signals") if isinstance(pr_cfg.get("signals"), dict) else {}
-    sig_enabled: dict[str, bool] = {
-        sid: bool(raw_sigs_cfg.get(sid, meta.get("default_enabled", True)))
-        for sid, meta in PRESENCE_SIGNAL_CATALOG.items()
-    }
+
+    person_signals, owners_for_sig = _resolve_person_signal_assignments(pr_cfg)
+    sig_enabled: dict[str, bool] = {}
+    for sid, meta in cat.items():
+        if not meta.get("assignable", True):
+            sig_enabled[sid] = bool(raw_sigs_cfg.get(sid, meta.get("default_enabled", True)))
+        else:
+            sig_enabled[sid] = bool(owners_for_sig.get(sid))
 
     raw_store = rt.get("presence_signals")
     sig_store: dict[str, dict[str, Any]] = {}
@@ -1045,7 +1615,7 @@ def _evaluate_presence_state(
             mac_home_sources.setdefault(mac, []).append(eid)
 
     # 2. Evaluate continuous and edge-transition signals from live state_map + Offline Home devices
-    if sig_enabled["ivonne_tv_wohnzimmer"]:
+    if sig_enabled.get("ivonne_tv_wohnzimmer"):
         for eid, st_obj in state_map.items():
             attrs = st_obj.get("attributes") if isinstance(st_obj.get("attributes"), dict) else {}
             fn = str(attrs.get("friendly_name") or eid)
@@ -1064,7 +1634,7 @@ def _evaluate_presence_state(
                 _stamp("ivonne_tv_wohnzimmer", "waipu.tv Stick WLAN", active_now=False)
             prev_states[WAIPU_WZ_TRACKER] = cur_w
 
-    if sig_enabled["ivonne_tv_gaestezimmer"]:
+    if sig_enabled.get("ivonne_tv_gaestezimmer"):
         for eid, st_obj in state_map.items():
             attrs = st_obj.get("attributes") if isinstance(st_obj.get("attributes"), dict) else {}
             fn = str(attrs.get("friendly_name") or eid)
@@ -1081,19 +1651,29 @@ def _evaluate_presence_state(
                     _stamp("ivonne_tv_gaestezimmer", f"{fn} eingeschaltet", active_now=False)
                 prev_states[eid] = rst
 
-    if sig_enabled["marcus_lights"]:
-        marcus_on_names = [
-            d.name for d in devices if _is_marcus_light_device(d) and d.online is not False and d.is_on is True
-        ]
-        if not marcus_on_names:
-            for eid, st_obj in state_map.items():
-                if eid.startswith("light.marcus_zimmer_") and str((st_obj or {}).get("state") or "").strip().lower() == "on":
-                    attrs = st_obj.get("attributes") if isinstance(st_obj.get("attributes"), dict) else {}
-                    marcus_on_names.append(str(attrs.get("friendly_name") or eid))
-        if marcus_on_names:
-            _stamp("marcus_lights", f"Zimmerlicht Marcus ({len(marcus_on_names)}× an)", active_now=True)
+    if sig_enabled.get("marcus_lights"):
+        # A1: pulse mode (off -> on gives hold_min presence; never stays home forever if left on)
+        for d in devices:
+            if not _is_marcus_light_device(d):
+                continue
+            cur_st = "on" if (d.online is not False and d.is_on is True) else "off"
+            pk = f"pulse_ml:{d.id}"
+            if prev_states.get(pk) == "off" and cur_st == "on":
+                _stamp("marcus_lights", f"{d.name} eingeschaltet", active_now=False)
+            prev_states[pk] = cur_st
+        for eid, st_obj in state_map.items():
+            if not eid.startswith("light.marcus_zimmer_"):
+                continue
+            rst = str((st_obj or {}).get("state") or "").strip().lower()
+            cur_st = "on" if rst == "on" else ("off" if rst == "off" else rst)
+            pk = f"pulse_ha:{eid}"
+            if prev_states.get(pk) == "off" and cur_st == "on":
+                attrs = st_obj.get("attributes") if isinstance(st_obj.get("attributes"), dict) else {}
+                _stamp("marcus_lights", str(attrs.get("friendly_name") or "Zimmerlicht"), active_now=False)
+            if cur_st in ("on", "off"):
+                prev_states[pk] = cur_st
 
-    if sig_enabled["marcus_capsule"]:
+    if sig_enabled.get("marcus_capsule"):
         for eid, st_obj in state_map.items():
             attrs = st_obj.get("attributes") if isinstance(st_obj.get("attributes"), dict) else {}
             fn = str(attrs.get("friendly_name") or eid)
@@ -1106,14 +1686,14 @@ def _evaluate_presence_state(
                 _stamp("marcus_capsule", "Capsule 3 Laser", active_now=True)
                 break
 
-    if sig_enabled["marcus_pc"] and MARCUS_PC_ENTITY in state_map:
+    if sig_enabled.get("marcus_pc") and MARCUS_PC_ENTITY in state_map:
         cur_pc = str((state_map[MARCUS_PC_ENTITY] or {}).get("state") or "").strip().lower()
         prev_pc = prev_states.get(MARCUS_PC_ENTITY)
         if prev_pc in TRANSITION_OFFLINE_STATES and cur_pc in HOME_LIKE_STATES:
             _stamp("marcus_pc", "DESKTOP-Marcus eingeschaltet", active_now=False)
         prev_states[MARCUS_PC_ENTITY] = cur_pc
 
-    if sig_enabled["ralf_watch"]:
+    if sig_enabled.get("ralf_watch"):
         for eid, st_obj in state_map.items():
             if not eid.startswith("device_tracker.") or not isinstance(st_obj, dict):
                 continue
@@ -1136,14 +1716,61 @@ def _evaluate_presence_state(
                     )
 
     gps_raw = str((state_map.get(RALF_GPS_ENTITY) or {}).get("state") or "unknown").strip().lower()
-    ralf_gps_home = bool(sig_enabled["ralf_gps"] and gps_raw in HOME_LIKE_STATES)
+    ralf_gps_home = bool(sig_enabled.get("ralf_gps") and gps_raw in HOME_LIKE_STATES)
     if ralf_gps_home:
         sig_store["ralf_gps"] = {"last_seen": now_iso, "detail": "Fold 8 GPS (Dahoam)", "active_now": True}
 
+    # Dynamic curated indicators (sig:dev:*, sig:media:*, sig:tracker:*)
+    dev_by_id = {d.id: d for d in devices}
+    for sid, meta in cat.items():
+        if not sig_enabled.get(sid):
+            continue
+        if sid.startswith("sig:dev:"):
+            did = sid.removeprefix("sig:dev:")
+            dev = dev_by_id.get(did)
+            cur_on: bool | None = None
+            if dev is not None and dev.online is not False:
+                cur_on = bool(dev.is_on is True)
+            if not cur_on:
+                for eid in meta.get("entity_ids") or ():
+                    if eid.startswith(("light.", "switch.")) and eid in state_map:
+                        rst = str((state_map[eid] or {}).get("state") or "").strip().lower()
+                        if rst == "on":
+                            cur_on = True
+                            break
+                        elif rst == "off" and cur_on is None:
+                            cur_on = False
+            if cur_on is not None:
+                cur_st = "on" if cur_on else "off"
+                pk = f"pulse_ind:{sid}"
+                if prev_states.get(pk) == "off" and cur_st == "on":
+                    _stamp(sid, str(meta.get("short_label") or sid), active_now=False)
+                prev_states[pk] = cur_st
+        elif sid.startswith("sig:media:"):
+            eid = sid.removeprefix("sig:media:")
+            st_obj = state_map.get(eid)
+            if isinstance(st_obj, dict):
+                rst = str(st_obj.get("state") or "").strip().lower()
+                valid_set = _STRICT_MEDIA_STATES if meta.get("media_strict") else ACTIVE_MEDIA_STATES
+                if rst in valid_set:
+                    _stamp(sid, str(meta.get("short_label") or eid), active_now=True)
+        elif sid.startswith("sig:tracker:"):
+            eid = sid.removeprefix("sig:tracker:")
+            st_obj = state_map.get(eid)
+            if isinstance(st_obj, dict):
+                rst = str(st_obj.get("state") or "").strip().lower()
+                if meta.get("kind") == "pulse":
+                    if prev_states.get(eid) in TRANSITION_OFFLINE_STATES and rst in HOME_LIKE_STATES:
+                        _stamp(sid, str(meta.get("short_label") or eid), active_now=False)
+                    prev_states[eid] = rst
+                else:
+                    if rst in HOME_LIKE_STATES:
+                        _stamp(sid, str(meta.get("short_label") or eid), active_now=True)
+
     # 3. Compute validity & remaining hold minutes for every cataloged signal
     sig_views: dict[str, dict[str, Any]] = {}
-    for sid, meta in PRESENCE_SIGNAL_CATALOG.items():
-        enabled = sig_enabled[sid]
+    for sid, meta in cat.items():
+        enabled = bool(sig_enabled.get(sid))
         rec = sig_store.get(sid) or {}
         if sid == "ralf_gps":
             valid = ralf_gps_home
@@ -1164,13 +1791,16 @@ def _evaluate_presence_state(
 
         sig_views[sid] = {
             "id": sid,
-            "owner_tracker": meta["owner_tracker"],
-            "owner_label": meta["owner_label"],
-            "label": meta["label"],
-            "short_label": meta["short_label"],
-            "description": meta["description"],
+            "owner_tracker": meta.get("owner_tracker"),
+            "owner_label": meta.get("owner_label"),
+            "owners": owners_for_sig.get(sid, []),
+            "category": meta.get("group", "personal"),
+            "assignable": bool(meta.get("assignable", True)),
+            "label": meta.get("label") or sid,
+            "short_label": meta.get("short_label") or meta.get("label") or sid,
+            "description": meta.get("description") or "",
             "enabled": enabled,
-            "kind": meta["kind"],
+            "kind": meta.get("kind") or "hold",
             "active_now": active_now,
             "valid": valid,
             "age_min": age_min,
@@ -1179,7 +1809,7 @@ def _evaluate_presence_state(
             "detail": str(rec.get("detail") or ""),
         }
 
-    # 4. Evaluate each family member
+    # 4. Evaluate each family member using assigned indicators
     tracker_entries: list[dict[str, Any]] = []
     home_count = 0
     away_count = 0
@@ -1203,12 +1833,11 @@ def _evaluate_presence_state(
             if mac and any(src != eid for src in mac_home_sources.get(mac, [])):
                 devolo_home = True
 
-        gps_home = bool(eid == "device_tracker.galaxy_z_fold8" and ralf_gps_home)
-        person_sigs = [
-            sv
-            for sid, sv in sig_views.items()
-            if sv["owner_tracker"] == eid and sid != "ralf_gps"
-        ]
+        assigned_ids = person_signals.get(eid) or []
+        gps_assigned = "ralf_gps" in assigned_ids
+        gps_home = bool(gps_assigned and ralf_gps_home)
+        person_all_sigs = [sig_views[s] for s in assigned_ids if s in sig_views]
+        person_sigs = [sv for sv in person_all_sigs if sv["id"] != "ralf_gps"]
         valid_sigs = sorted(
             (sv for sv in person_sigs if sv["valid"]),
             key=lambda sv: (0 if sv["active_now"] else 1, sv["age_min"] or 0.0),
@@ -1234,7 +1863,7 @@ def _evaluate_presence_state(
                 reason = f"{top['short_label']} aktiv"
             else:
                 reason = f"{top['short_label']} (vor {int(round(top['age_min'] or 0))} Min.)"
-        elif primary_away or (eid == "device_tracker.galaxy_z_fold8" and sig_enabled["ralf_gps"] and gps_raw in AWAY_LIKE_STATES):
+        elif primary_away or (gps_assigned and sig_enabled.get("ralf_gps") and gps_raw in AWAY_LIKE_STATES):
             person_home = False
             via = "away"
             reason = "Nicht im WLAN"
@@ -1275,7 +1904,7 @@ def _evaluate_presence_state(
         )
 
     # 5. Evaluate house-wide Lebenszeichen and final all_away / any_home
-    house_signals = [sv for sv in sig_views.values() if sv["owner_tracker"] is None]
+    house_signals = [sv for sv in sig_views.values() if not sv.get("assignable", True)]
     valid_house = sorted((s for s in house_signals if s["valid"]), key=lambda s: s["age_min"] or 0.0)
     house_veto = bool(valid_house)
     raw_all_away = bool(away_count > 0 and home_count == 0 and unknown_count == 0)
@@ -1543,8 +2172,15 @@ def evaluate_caretaker_snapshot(
         return base
 
     # ------------------------------------------------------------------
-    # Presence Evaluation (WLAN + devolo + GPS + Lebenszeichen)
+    # Presence Evaluation (WLAN + devolo + GPS + variable Lebenszeichen)
     # ------------------------------------------------------------------
+    indicator_catalog = build_presence_indicator_catalog(devices, state_map)
+    silenced_targets = _collect_silenced_indicator_targets(
+        pr_cfg=pr_cfg,
+        devices=devices,
+        state_map=state_map,
+        catalog=indicator_catalog,
+    )
     presence_summary, all_away, any_home, away_minutes = _evaluate_presence_state(
         pr_cfg=pr_cfg,
         rt=rt,
@@ -1552,12 +2188,14 @@ def evaluate_caretaker_snapshot(
         state_map=state_map,
         now_iso=now_iso,
         now_ts=now_ts,
+        catalog=indicator_catalog,
     )
+    presence_summary["silenced_device_ids"] = sorted(silenced_targets["device_ids"])
 
     # ------------------------------------------------------------------
     # 1. presence_lights — Vergessene Lichter bei Abwesenheit
     # ------------------------------------------------------------------
-    excluded_lights = set(pr_cfg.get("lights_excluded_ids") or [])
+    excluded_lights = set(pr_cfg.get("lights_excluded_ids") or []) | silenced_targets["device_ids"]
     eligible_lights = [d for d in devices if is_caretaker_light_device(d, excluded_lights)]
     active_lights = [d for d in eligible_lights if d.online is not False and d.is_on is True]
     lights_grace = int(pr_cfg.get("lights_away_minutes", 15))
@@ -2264,6 +2902,8 @@ def evaluate_caretaker_snapshot(
         seen_names: set[str] = set()
 
         for dev in devices:
+            if dev.id in silenced_targets["device_ids"]:
+                continue
             ex = dev.extra or {}
             if dev.type == "shelly_button":
                 bp = _safe_int(ex.get("battery_pct"))
@@ -2317,7 +2957,13 @@ def evaluate_caretaker_snapshot(
         shelly_upds = [
             str(i.get("name") or i.get("device_id"))
             for i in fw_items
-            if isinstance(i, dict) and i.get("has_update")
+            if isinstance(i, dict)
+            and i.get("has_update")
+            and not _is_update_silenced(
+                silenced=silenced_targets,
+                device_id=str(i.get("device_id") or i.get("id") or ""),
+                name=str(i.get("name") or ""),
+            )
         ]
         ha_upds: list[str] = []
         for eid, st in state_map.items():
@@ -2327,6 +2973,8 @@ def evaluate_caretaker_snapshot(
             if str(st.get("state") or "").lower() == "on":
                 attrs = st.get("attributes") or {}
                 fn = str(attrs.get("friendly_name") or eid.split(".", 1)[1])
+                if _is_update_silenced(silenced=silenced_targets, entity_id=eid, name=fn):
+                    continue
                 lat = str(attrs.get("latest_version") or "").strip()
                 ha_upds.append(f"{fn} ({lat})" if lat else fn)
 
@@ -2400,6 +3048,13 @@ def evaluate_caretaker_snapshot(
         min_ink = int(p.get("min_ink_pct", 15))
         if printer_dev is None:
             _add("printer_ink", severity="ok", message="Kein Drucker mit Tintenstand")
+        elif printer_dev.id in silenced_targets["device_ids"]:
+            _add(
+                "printer_ink",
+                severity="ok",
+                message=f"{printer_dev.name} als Anwesenheits-Indikator aktiv (Hinweise deaktiviert)",
+                device_id=printer_dev.id,
+            )
         else:
             ex = printer_dev.extra or {}
             low_inks: list[str] = []
@@ -2465,6 +3120,8 @@ def evaluate_caretaker_snapshot(
         load_dev_id: str | None = None
         for d in devices:
             if not d.visible or d.type not in ("shelly_gen1", "shelly_gen2"):
+                continue
+            if d.id in silenced_targets["device_ids"]:
                 continue
             nl = (d.name or "").lower()
             matched = (watch_shoe and "schuhtrockner" in nl) or (
@@ -2705,6 +3362,7 @@ class CaretakerEngine:
         self._last_signal_save: dict[str, float] = {}
         self._last_shelly_firmware: dict[str, Any] | None = None
         self._last_energy: dict[str, Any] | None = None
+        self._last_indicator_catalog: dict[str, dict[str, Any]] = {}
 
     def is_door_inverted(self, device_id: str) -> bool:
         return bool(((self.persistence.config.get("garage") or {}).get("door_invert") or {}).get(device_id, False))
@@ -2742,14 +3400,22 @@ class CaretakerEngine:
         return False
 
     def is_presence_signal_enabled(self, sig_id: str) -> bool:
-        meta = PRESENCE_SIGNAL_CATALOG.get(sig_id)
-        if not meta:
-            return False
         pr_cfg = self.persistence.config.get("presence") or {}
-        sigs = pr_cfg.get("signals")
-        if isinstance(sigs, dict) and sig_id in sigs:
-            return bool(sigs[sig_id])
-        return bool(meta.get("default_enabled", True))
+        meta = PRESENCE_SIGNAL_CATALOG.get(sig_id)
+        if meta and meta.get("owner_tracker") is None:
+            sigs = pr_cfg.get("signals")
+            if isinstance(sigs, dict) and sig_id in sigs:
+                return bool(sigs[sig_id])
+            return bool(meta.get("default_enabled", True))
+        if isinstance(pr_cfg.get("person_signals"), dict):
+            _ps, owners_for_sig = _resolve_person_signal_assignments(pr_cfg)
+            return bool(owners_for_sig.get(sig_id))
+        if meta:
+            sigs = pr_cfg.get("signals")
+            if isinstance(sigs, dict) and sig_id in sigs:
+                return bool(sigs[sig_id])
+            return bool(meta.get("default_enabled", True))
+        return False
 
     def record_presence_signal(
         self,
@@ -2798,7 +3464,10 @@ class CaretakerEngine:
         if "haust" in (device.name or "").lower() and new_is_on is False:
             return False
         if _is_marcus_light_device(device) and new_is_on is True:
-            self.record_presence_signal("marcus_lights", detail=device.name, active_now=True)
+            self.record_presence_signal("marcus_lights", detail=device.name, active_now=False)
+        dev_sig = f"sig:dev:{device.id}"
+        if new_is_on is True and self.is_presence_signal_enabled(dev_sig):
+            self.record_presence_signal(dev_sig, detail=device.name, active_now=False)
         return self.record_presence_signal(
             "house_manual_control", detail=f"{source}: {device.name}", active_now=False
         )
@@ -2850,7 +3519,7 @@ class CaretakerEngine:
         attrs = new_obj.get("attributes") if isinstance(new_obj.get("attributes"), dict) else {}
         fn = str(attrs.get("friendly_name") or eid)
 
-        # Edge & active signals
+        # Edge & active signals (core)
         if eid == MARCUS_PC_ENTITY and old_st in TRANSITION_OFFLINE_STATES and new_st in HOME_LIKE_STATES:
             return self.record_presence_signal("marcus_pc", detail="DESKTOP-Marcus eingeschaltet")
 
@@ -2877,30 +3546,69 @@ class CaretakerEngine:
                 return self.record_presence_signal("marcus_capsule", detail="Capsule 3 Laser", active_now=True)
 
         if eid.startswith("light.marcus_zimmer_") and new_st == "on":
-            self.record_presence_signal("marcus_lights", detail=fn, active_now=True)
+            self.record_presence_signal("marcus_lights", detail=fn, active_now=False)
 
         if eid.startswith("device_tracker.") and _is_watch_ultra_entity(eid, attrs) and new_st in HOME_LIKE_STATES:
             return self.record_presence_signal("ralf_watch", detail="Samsung Watch Ultra", active_now=True)
+
+        # Dynamic curated per-person signals (sig:media:*, sig:tracker:*, sig:dev:*)
+        media_sid = f"sig:media:{eid}"
+        if eid.startswith("media_player.") and self.is_presence_signal_enabled(media_sid):
+            meta = self._last_indicator_catalog.get(media_sid) or {}
+            valid_set = _STRICT_MEDIA_STATES if meta.get("media_strict") else ACTIVE_MEDIA_STATES
+            if new_st in valid_set:
+                return self.record_presence_signal(media_sid, detail=fn, active_now=True)
+
+        trk_sid = f"sig:tracker:{eid}"
+        if eid.startswith("device_tracker.") and self.is_presence_signal_enabled(trk_sid):
+            meta = self._last_indicator_catalog.get(trk_sid) or {}
+            is_pc_like = (meta.get("kind") == "pulse") or any(
+                k in eid.lower() for k in ("yoga", "laptop", "desktop", "steamdeck")
+            )
+            if is_pc_like:
+                if old_st in TRANSITION_OFFLINE_STATES and new_st in HOME_LIKE_STATES:
+                    return self.record_presence_signal(trk_sid, detail=fn, active_now=False)
+            elif new_st in HOME_LIKE_STATES:
+                return self.record_presence_signal(trk_sid, detail=fn, active_now=True)
+
+        # Dynamic dev signal matched via cached catalog or MAC hex12/slug
+        _ps, owners_for_sig = _resolve_person_signal_assignments(self.persistence.config.get("presence") or {})
+        eid_hexes = set(_HEX12_EXTRACT_RE.findall(eid.lower()))
+        eid_slug = _norm_slug(eid.split(".", 1)[-1])
+        dev_matched_any = False
+        if eid.startswith(("light.", "switch.")) and new_st == "on" and old_st != "on":
+            for sid, owners in owners_for_sig.items():
+                if not owners or not sid.startswith("sig:dev:"):
+                    continue
+                meta = self._last_indicator_catalog.get(sid) or {}
+                meta_eids = {str(x).lower() for x in (meta.get("entity_ids") or ())}
+                did_hex = re.sub(r"[^0-9a-f]", "", sid.removeprefix("sig:dev:").lower())
+                hit = (eid.lower() in meta_eids) or (len(did_hex) == 12 and did_hex in eid_hexes)
+                if not hit and meta.get("names") and len(eid_slug) >= 6:
+                    hit = any(_norm_slug(nm) == eid_slug for nm in meta["names"])
+                if hit:
+                    self.record_presence_signal(sid, detail=fn, active_now=False)
+                    dev_matched_any = True
 
         # Manual controls (exclude automations, GA command context, Caretaker own actions, system switches)
         domain = eid.split(".", 1)[0]
         if domain in ("light", "switch", "cover", "lock", "fan"):
             if _is_system_ha_entity(eid):
-                return False
+                return dev_matched_any
             if old_st in ("", "unavailable", "unknown") or new_st in ("", "unavailable", "unknown"):
-                return False
+                return dev_matched_any
             if eid in _IMPULSE_DOOR_ENTITIES and new_st in ("off", "closed"):
-                return False
+                return dev_matched_any
             if ctx.get("parent_id"):
-                return False
+                return dev_matched_any
             ctx_id = str(ctx.get("id") or "").strip()
             if ctx_id and self._recent_ga_ctx.get(ctx_id, 0.0) >= now_m:
-                return False
+                return dev_matched_any
             if self.is_automated_target(eid):
-                return False
-            return self.record_presence_signal("house_manual_control", detail=fn)
+                return dev_matched_any
+            return self.record_presence_signal("house_manual_control", detail=fn) or dev_matched_any
 
-        return False
+        return dev_matched_any
 
     def append_event(self, kind: str, title: str, message: str, *, severity: str = "info") -> None:
         entry = {
@@ -3461,6 +4169,7 @@ class CaretakerEngine:
                 states = await self.ha_client.fetch_all_states(sess, timeout=6.0)
             states_map = _state_map_from(states)
             devices = await self.device_store.list_devices()
+            self._last_indicator_catalog = build_presence_indicator_catalog(devices, states_map)
 
             eval_res = evaluate_caretaker_snapshot(
                 config=self.persistence.config,

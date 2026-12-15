@@ -7927,9 +7927,9 @@ async def test_caretaker_lebenszeichen_ha_events_and_suppression(tmp_path: Path)
     ) is True
     assert "marcus_pc" in engine.persistence.runtime["presence_signals"]
 
-    # UI markers sanity check for Lebenszeichen
+    # UI markers sanity check for Lebenszeichen / Anwesenheits-Indikatoren
     app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
-    assert "Lebenszeichen-Erkennung" in app_js
+    assert "Anwesenheits-Indikatoren" in app_js and "Lebenszeichen" in app_js
     assert "data-ct-pr-signal" in app_js
     assert "caretaker-veto-banner" in app_js
 
@@ -8282,5 +8282,662 @@ async def test_caretaker_suppression_guardrails_escalation_and_api(tmp_path: Pat
     assert ".caretaker-finding-swipe-wrap" in styles_css
     assert ".caretaker-archive-row" in styles_css
     assert 'html[data-theme="light"] .caretaker-finding-card.sev-warning' in styles_css
+
+
+# ---------------------------------------------------------------------------------------
+# v1.25.0 – Variable Anwesenheits-Indikatoren pro Person & Geräte-Stummschaltung
+# ---------------------------------------------------------------------------------------
+
+
+def test_caretaker_v125_catalog_filtering_and_sanitization() -> None:
+    from app.caretaker import (
+        DEFAULT_PERSON_SIGNALS,
+        build_presence_indicator_catalog,
+        default_caretaker_config,
+        sanitize_caretaker_config,
+    )
+
+    assert DEFAULT_PERSON_SIGNALS == {
+        "device_tracker.galaxy_z_fold8": ["ralf_watch", "ralf_gps"],
+        "device_tracker.s23_von_ivonne": ["ivonne_tv_wohnzimmer", "ivonne_tv_gaestezimmer"],
+        "device_tracker.galaxy_s24": ["marcus_lights", "marcus_capsule", "marcus_pc"],
+        "device_tracker.a56_von_simon_2": [],
+    }
+
+    devices = [
+        Device(
+            id="pc-keller",
+            ip="192.168.178.90",
+            type="ha_pc",
+            name="Keller PC",
+            room="Partykeller",
+            ha_entity_id="switch.keller_pc",
+            online=True,
+        ),
+        Device(
+            id="44:17:93:a9:85:f0",
+            ip="192.168.178.41",
+            type="shelly_gen1",
+            name="Gästezimmer Licht",
+            room="Gästezimmer",
+            category="lights",
+            ha_entity_id="device_tracker.gaestezimmerlicht",
+            online=True,
+        ),
+        Device(
+            id="kellerbar-spuele",
+            ip="192.168.178.42",
+            type="shelly_gen2",
+            name="Kellerbar Licht Spüle",
+            room="Partykeller",
+            category="lights",
+            online=True,
+        ),
+        Device(
+            id="marcus-licht-1",
+            ip="192.168.178.43",
+            type="shelly_gen2",
+            name="Marcus Licht 1",
+            room="Marcus",
+            category="lights",
+            online=True,
+        ),
+        # Verbotene Sicherheits-, Infrastruktur-, Geräte- & Schalter-Kandidaten:
+        Device(id="freezer-1", ip="192.168.178.51", type="shelly_gen2", name="Gefriertruhe", category="appliances"),
+        Device(id="smoke-1", ip="192.168.178.52", type="shelly_gen2", name="Heizung Räucherkammer", category="appliances"),
+        Device(id="shoe-1", ip="192.168.178.53", type="shelly_gen2", name="Schuhtrockner", category="appliances"),
+        Device(id="door-1", ip="192.168.178.54", type="shelly_gen1", name="Haustüre", ha_entity_id="switch.hausture"),
+        Device(id="tor-1", ip="192.168.178.55", type="shelly_gen1", name="Garagentor 1"),
+        Device(id="tor-2", ip="192.168.178.56", type="shelly_gen2", name="Garagentor 2"),
+        Device(id="rauch-1", ip="", type="ha_smoke", name="Rauchmelder Flur", ha_entity_id="binary_sensor.rauchmelder_flur"),
+        Device(id="cam-1", ip="", type="ha_camera", name="Kamera Garage", ha_entity_id="camera.garage"),
+        Device(id="fritz-1", ip="192.168.178.1", type="http_web", name="FRITZ!Box 7590"),
+        Device(id="rep-1", ip="192.168.178.2", type="http_web", name="FRITZ!Repeater 2400"),
+        Device(id="vitocal-1", ip="", type="ha_climate", name="Vitocal Wärmepumpe", ha_entity_id="climate.e3_vitocal_heizung"),
+        Device(id="fronius-1", ip="192.168.178.60", type="fronius", name="Fronius Symo"),
+        Device(id="bluetti-1", ip="", type="ha_powerstation", name="Bluetti AC200"),
+        Device(id="kiosk-1", ip="192.168.178.70", type="http_web", name="Kiosk-Tablet Wand"),
+        Device(id="switch-flur", ip="192.168.178.71", type="shelly_gen1", name="Lichtschalter Flur", category="lights"),
+        Device(id="epson-1", ip="192.168.178.80", type="http_web", name="EPSON ET-2850"),
+    ]
+    ha_states = {
+        "device_tracker.lenovo_yoga_x1_ralf": {
+            "entity_id": "device_tracker.lenovo_yoga_x1_ralf",
+            "state": "not_home",
+            "attributes": {"friendly_name": "Lenovo Yoga X1 Ralf"},
+        },
+        "device_tracker.galaxy_tab_a_sim_ralf": {
+            "entity_id": "device_tracker.galaxy_tab_a_sim_ralf",
+            "state": "not_home",
+            "attributes": {"friendly_name": "Galaxy Tab A Ralf"},
+        },
+        "media_player.google_tv_partykeller": {
+            "entity_id": "media_player.google_tv_partykeller",
+            "state": "off",
+            "attributes": {"friendly_name": "Google TV Partykeller"},
+        },
+        "media_player.flur_hub_2": {
+            "entity_id": "media_player.flur_hub_2",
+            "state": "idle",
+            "attributes": {"friendly_name": "Flur Hub"},
+        },
+        "media_player.partykeller_hub": {
+            "entity_id": "media_player.partykeller_hub",
+            "state": "idle",
+            "attributes": {"friendly_name": "Partykeller Hub"},
+        },
+        "switch.gastezimmer_licht": {
+            "entity_id": "switch.gastezimmer_licht",
+            "state": "off",
+            "attributes": {"friendly_name": "Gästezimmer Licht"},
+        },
+    }
+
+    catalog = build_presence_indicator_catalog(devices, ha_states)
+    assert isinstance(catalog, dict)
+    ids = set(catalog.keys())
+    labels = " | ".join(str(entry.get("label") or "") for entry in catalog.values())
+
+    assert "ralf_watch" in ids
+    assert "marcus_lights" in ids
+    assert "ivonne_tv_wohnzimmer" in ids
+    assert "sig:tracker:device_tracker.lenovo_yoga_x1_ralf" in ids
+    assert "sig:tracker:device_tracker.galaxy_tab_a_sim_ralf" in ids
+    assert "sig:media:media_player.google_tv_partykeller" in ids
+    assert "sig:media:media_player.flur_hub_2" in ids
+    assert "sig:media:media_player.partykeller_hub" in ids
+    assert any(sid.startswith("sig:dev:") and "Keller PC" in (entry.get("label") or "") for sid, entry in catalog.items())
+    assert any(sid.startswith("sig:dev:") and "Gästezimmer Licht" in (entry.get("label") or "") for sid, entry in catalog.items())
+    assert any(sid.startswith("sig:dev:") and "Kellerbar Licht Spüle" in (entry.get("label") or "") for sid, entry in catalog.items())
+
+    for forbidden in (
+        "Gefriertruhe",
+        "Räucherkammer",
+        "Schuhtrockner",
+        "Haustüre",
+        "Garagentor",
+        "Rauchmelder",
+        "Kamera Garage",
+        "FRITZ!Box",
+        "Repeater",
+        "Vitocal",
+        "Fronius",
+        "Bluetti",
+        "Kiosk",
+        "Lichtschalter",
+        "EPSON",
+    ):
+        assert forbidden not in labels, f"Verbotener Indikator im Katalog aufgetaucht: {forbidden}"
+
+    # Legacy migration without person_signals
+    legacy = default_caretaker_config()
+    legacy["presence"].pop("person_signals", None)
+    legacy["presence"]["signals"] = {
+        "ralf_watch": False,
+        "ralf_gps": True,
+        "ivonne_tv_wohnzimmer": True,
+        "ivonne_tv_gaestezimmer": False,
+        "marcus_lights": True,
+        "marcus_capsule": False,
+        "marcus_pc": True,
+        "house_google_assistant": True,
+        "house_manual_control": False,
+    }
+    migrated = sanitize_caretaker_config(legacy)
+    ps = migrated["presence"]["person_signals"]
+    assert ps["device_tracker.galaxy_z_fold8"] == ["ralf_gps"]
+    assert ps["device_tracker.s23_von_ivonne"] == ["ivonne_tv_wohnzimmer"]
+    assert ps["device_tracker.galaxy_s24"] == ["marcus_lights", "marcus_pc"]
+    assert migrated["presence"]["signals"]["house_manual_control"] is False
+
+    # Updating person_signals syncs core global flags automatically
+    migrated["presence"]["person_signals"]["device_tracker.galaxy_s24"] = ["marcus_pc"]
+    migrated["presence"]["person_signals"]["device_tracker.a56_von_simon_2"] = [
+        "sig:media:media_player.google_tv_partykeller",
+        "sig:media:media_player.google_tv_partykeller",
+        "",
+    ]
+    resynced = sanitize_caretaker_config(migrated)
+    assert resynced["presence"]["person_signals"]["device_tracker.a56_von_simon_2"] == ["sig:media:media_player.google_tv_partykeller"]
+    assert resynced["presence"]["signals"]["marcus_lights"] is False
+    assert resynced["presence"]["signals"]["marcus_pc"] is True
+    assert resynced["presence"]["signals"]["house_google_assistant"] is True
+
+
+def test_caretaker_v125_variable_person_indicators_and_60m_pulse() -> None:
+    from datetime import datetime, timedelta, timezone
+    from app.caretaker import (
+        build_presence_indicator_catalog,
+        default_caretaker_config,
+        default_caretaker_runtime,
+        evaluate_caretaker_snapshot,
+    )
+
+    guest_light = Device(
+        id="44:17:93:a9:85:f0",
+        ip="192.168.178.41",
+        type="shelly_gen1",
+        name="Gästezimmer Licht",
+        room="Gästezimmer",
+        category="lights",
+        ha_entity_id="device_tracker.gaestezimmerlicht",
+        is_on=False,
+        online=True,
+    )
+    marcus_light = Device(
+        id="marcus-licht-1",
+        ip="192.168.178.43",
+        type="shelly_gen2",
+        name="Marcus Licht 1",
+        room="Marcus",
+        category="lights",
+        is_on=False,
+        online=True,
+    )
+    hall_light = Device(
+        id="flur-licht",
+        ip="192.168.178.44",
+        type="shelly_gen2",
+        name="Flur Licht",
+        room="Flur",
+        category="lights",
+        is_on=True,
+        online=True,
+    )
+    devices = [guest_light, marcus_light, hall_light]
+
+    def _ha(*, hub_state: str = "idle", tv_state: str = "off", guest_sw: str = "off", yoga: str = "not_home") -> dict:
+        return {
+            "device_tracker.galaxy_z_fold8": {"entity_id": "device_tracker.galaxy_z_fold8", "state": "not_home"},
+            "device_tracker.s23_von_ivonne": {"entity_id": "device_tracker.s23_von_ivonne", "state": "not_home"},
+            "device_tracker.galaxy_s24": {"entity_id": "device_tracker.galaxy_s24", "state": "not_home"},
+            "device_tracker.a56_von_simon_2": {"entity_id": "device_tracker.a56_von_simon_2", "state": "not_home"},
+            "device_tracker.lenovo_yoga_x1_ralf": {
+                "entity_id": "device_tracker.lenovo_yoga_x1_ralf",
+                "state": yoga,
+                "attributes": {"friendly_name": "Lenovo Yoga X1 Ralf"},
+            },
+            "media_player.partykeller_hub": {
+                "entity_id": "media_player.partykeller_hub",
+                "state": hub_state,
+                "attributes": {"friendly_name": "Partykeller Hub"},
+            },
+            "media_player.google_tv_partykeller": {
+                "entity_id": "media_player.google_tv_partykeller",
+                "state": tv_state,
+                "attributes": {"friendly_name": "Google TV Partykeller"},
+            },
+            "switch.gastezimmer_licht": {
+                "entity_id": "switch.gastezimmer_licht",
+                "state": guest_sw,
+                "attributes": {"friendly_name": "Gästezimmer Licht"},
+            },
+        }
+
+    catalog = build_presence_indicator_catalog(devices, _ha())
+    guest_sig = next(sid for sid, entry in catalog.items() if sid.startswith("sig:dev:") and "Gästezimmer Licht" in entry["label"])
+
+    cfg = default_caretaker_config()
+    cfg["quiet_hours_enabled"] = False
+    cfg["presence"]["signal_hold_minutes"] = 60
+    cfg["presence"]["lights_away_minutes"] = 0
+    for tr in cfg["presence"]["trackers"]:
+        tr["enabled"] = True
+    cfg["presence"]["person_signals"] = {
+        "device_tracker.galaxy_z_fold8": ["sig:tracker:device_tracker.lenovo_yoga_x1_ralf"],
+        "device_tracker.s23_von_ivonne": [guest_sig],
+        "device_tracker.galaxy_s24": ["marcus_lights"],
+        "device_tracker.a56_von_simon_2": ["sig:media:media_player.partykeller_hub", "sig:media:media_player.google_tv_partykeller"],
+    }
+
+    t0 = datetime(2026, 12, 15, 10, 0, 0, tzinfo=timezone.utc)
+    rt = default_caretaker_runtime()
+
+    # Step 1: initial all away, hub is idle (strict media state ignores idle!)
+    res0 = evaluate_caretaker_snapshot(
+        config=cfg,
+        runtime_state=rt,
+        devices=devices,
+        ha_states=_ha(hub_state="idle"),
+        now_utc=t0,
+    )
+    rt = res0["next_runtime"]
+    assert res0["presence"]["all_away"] is True
+    assert {d.id for d in res0["pending_actions"]["turn_off_lights"]} == {"flur-licht"}
+
+    # Step 2: Marcus light turns ON -> 60m pulse makes Marcus home; hub idle still ignores
+    marcus_light.is_on = True
+    res1 = evaluate_caretaker_snapshot(
+        config=cfg,
+        runtime_state=rt,
+        devices=devices,
+        ha_states=_ha(hub_state="idle"),
+        now_utc=t0 + timedelta(minutes=5),
+    )
+    rt = res1["next_runtime"]
+    assert res1["presence"]["all_away"] is False
+    marcus_row = next(p for p in res1["presence"]["trackers"] if p["entity_id"] == "device_tracker.galaxy_s24")
+    simon_row = next(p for p in res1["presence"]["trackers"] if p["entity_id"] == "device_tracker.a56_von_simon_2")
+    assert marcus_row["state"] == "home"
+    assert simon_row["state"] == "away"
+
+    # Step 3: +45m later Marcus light STILL ON -> 60m hold still holds Marcus home; hub playing makes Simon home
+    res2 = evaluate_caretaker_snapshot(
+        config=cfg,
+        runtime_state=rt,
+        devices=devices,
+        ha_states=_ha(hub_state="playing"),
+        now_utc=t0 + timedelta(minutes=50),
+    )
+    rt = res2["next_runtime"]
+    assert next(p for p in res2["presence"]["trackers"] if p["entity_id"] == "device_tracker.galaxy_s24")["state"] == "home"
+    assert next(p for p in res2["presence"]["trackers"] if p["entity_id"] == "device_tracker.a56_von_simon_2")["state"] == "home"
+
+    # Step 4: +65m after both light pulse & hub playback stop -> Marcus & Simon away, ONLY Flur Licht flagged!
+    res3 = evaluate_caretaker_snapshot(
+        config=cfg,
+        runtime_state=rt,
+        devices=devices,
+        ha_states=_ha(hub_state="idle"),
+        now_utc=t0 + timedelta(minutes=115),
+    )
+    rt = res3["next_runtime"]
+    assert res3["presence"]["all_away"] is True
+    assert {d.id for d in res3["pending_actions"]["turn_off_lights"]} == {"flur-licht"}
+
+    # Step 5: Dynamic guest light turns ON for Ivonne -> triggers 60m pulse, then expires if forgotten ON >60m, NEVER flagged by presence_lights
+    guest_light.is_on = True
+    res4 = evaluate_caretaker_snapshot(
+        config=cfg,
+        runtime_state=rt,
+        devices=devices,
+        ha_states=_ha(guest_sw="on"),
+        now_utc=t0 + timedelta(minutes=116),
+    )
+    rt = res4["next_runtime"]
+    ivonne_row = next(p for p in res4["presence"]["trackers"] if p["entity_id"] == "device_tracker.s23_von_ivonne")
+    assert ivonne_row["state"] == "home"
+
+    res5 = evaluate_caretaker_snapshot(
+        config=cfg,
+        runtime_state=rt,
+        devices=devices,
+        ha_states=_ha(guest_sw="on"),
+        now_utc=t0 + timedelta(minutes=181),
+    )
+    assert res5["presence"]["all_away"] is True
+    assert {d.id for d in res5["pending_actions"]["turn_off_lights"]} == {"flur-licht"}
+
+
+def test_caretaker_v125_complete_device_silencing_except_safety() -> None:
+    from datetime import datetime, timedelta, timezone
+    from app.caretaker import (
+        _collect_silenced_indicator_targets,
+        _is_update_silenced,
+        build_presence_indicator_catalog,
+        default_caretaker_config,
+        default_caretaker_runtime,
+        evaluate_caretaker_snapshot,
+    )
+
+    now_utc = datetime(2026, 12, 15, 11, 0, 0, tzinfo=timezone.utc)
+    two_hours_ago = (now_utc - timedelta(hours=3)).isoformat()
+    four_hours_ago = (now_utc - timedelta(hours=4)).isoformat()
+
+    guest_light = Device(
+        id="44:17:93:a9:85:f0",
+        ip="192.168.178.41",
+        type="shelly_gen1",
+        name="Gästezimmer Licht",
+        room="Gästezimmer",
+        category="lights",
+        ha_entity_id="device_tracker.gaestezimmerlicht",
+        is_on=True,
+        online=True,
+    )
+    hall_light = Device(
+        id="flur-licht",
+        ip="192.168.178.44",
+        type="shelly_gen2",
+        name="Flur Licht",
+        room="Flur",
+        category="lights",
+        is_on=True,
+        online=True,
+    )
+    keller_pc = Device(
+        id="pc-keller",
+        ip="192.168.178.90",
+        type="ha_pc",
+        name="Keller PC",
+        room="Partykeller",
+        ha_entity_id="switch.keller_pc",
+        is_on=True,
+        power_w=120.0,
+        online=True,
+    )
+    smoker = Device(
+        id="smoker-1",
+        ip="192.168.178.92",
+        type="shelly_gen2",
+        name="Heizung Räucherkammer",
+        room="Werkstatt",
+        is_on=True,
+        online=True,
+    )
+    btn_flur = Device(
+        id="btn-flur",
+        ip="",
+        type="shelly_button",
+        name="Flur Button",
+        online=True,
+        extra={"battery_pct": 5},
+    )
+    devices = [guest_light, hall_light, keller_pc, smoker, btn_flur]
+
+    ha_states = {
+        "device_tracker.galaxy_z_fold8": {"entity_id": "device_tracker.galaxy_z_fold8", "state": "not_home"},
+        "device_tracker.s23_von_ivonne": {"entity_id": "device_tracker.s23_von_ivonne", "state": "not_home"},
+        "device_tracker.galaxy_s24": {"entity_id": "device_tracker.galaxy_s24", "state": "not_home"},
+        "switch.gastezimmer_licht": {
+            "entity_id": "switch.gastezimmer_licht",
+            "state": "on",
+            "last_changed": two_hours_ago,
+            "attributes": {"friendly_name": "Gästezimmer Licht"},
+        },
+        "switch.keller_pc": {
+            "entity_id": "switch.keller_pc",
+            "state": "on",
+            "last_changed": two_hours_ago,
+            "attributes": {"friendly_name": "Keller PC"},
+        },
+        "update.gastezimmer_licht_firmware": {
+            "entity_id": "update.gastezimmer_licht_firmware",
+            "state": "on",
+            "attributes": {"friendly_name": "Gästezimmer Licht Firmware", "installed_version": "1.0", "latest_version": "1.1"},
+        },
+        "update.flur_licht_firmware": {
+            "entity_id": "update.flur_licht_firmware",
+            "state": "on",
+            "attributes": {"friendly_name": "Flur Licht Firmware", "installed_version": "1.0", "latest_version": "1.1"},
+        },
+        "binary_sensor.gastezimmer_licht_overheating": {
+            "entity_id": "binary_sensor.gastezimmer_licht_overheating",
+            "state": "on",
+            "attributes": {"device_class": "heat", "friendly_name": "Gästezimmer Licht Überhitzung"},
+        },
+        "binary_sensor.gastezimmer_licht_overpowering": {
+            "entity_id": "binary_sensor.gastezimmer_licht_overpowering",
+            "state": "on",
+            "attributes": {"device_class": "power", "friendly_name": "Gästezimmer Licht Überlast"},
+        },
+    }
+
+    catalog = build_presence_indicator_catalog(devices, ha_states)
+    guest_sig = next(sid for sid, entry in catalog.items() if sid.startswith("sig:dev:") and "Gästezimmer Licht" in entry["label"])
+    pc_sig = next(sid for sid, entry in catalog.items() if sid.startswith("sig:dev:") and "Keller PC" in entry["label"])
+
+    cfg = default_caretaker_config()
+    cfg["quiet_hours_enabled"] = False
+    cfg["presence"]["lights_away_minutes"] = 5
+    cfg["presence"]["person_signals"]["device_tracker.s23_von_ivonne"] = [guest_sig]
+    cfg["presence"]["person_signals"]["device_tracker.galaxy_s24"] = [pc_sig]
+    cfg["watchers"]["forgotten_loads"]["enabled"] = True
+    cfg["watchers"]["updates_available"]["enabled"] = True
+    cfg["watchers"]["low_batteries"]["enabled"] = True
+    cfg["watchers"]["shelly_safety"]["enabled"] = True
+
+    rt = default_caretaker_runtime()
+    rt["all_away_since"] = (now_utc - timedelta(minutes=25)).isoformat()
+    rt["condition_since"]["load_on:smoker-1"] = four_hours_ago
+
+    shelly_fw = {
+        "items": [
+            {"device_id": "44:17:93:a9:85:f0", "name": "Gästezimmer Licht", "has_update": True, "current_version": "1.0", "latest_version": "1.1"},
+            {"device_id": "flur-licht", "name": "Flur Licht", "has_update": True, "current_version": "1.0", "latest_version": "1.1"},
+        ]
+    }
+
+    res = evaluate_caretaker_snapshot(
+        config=cfg,
+        runtime_state=rt,
+        devices=devices,
+        ha_states=ha_states,
+        shelly_firmware=shelly_fw,
+        now_utc=now_utc,
+    )
+    findings = {f["id"]: f for f in res["findings"]}
+
+    assert "44:17:93:a9:85:f0" in res["presence"]["silenced_device_ids"]
+    assert "pc-keller" in res["presence"]["silenced_device_ids"]
+
+    # Helper checks exact entity & update silencing target sets
+    silenced = _collect_silenced_indicator_targets(
+        pr_cfg=cfg["presence"], devices=devices, state_map=ha_states, catalog=catalog
+    )
+    assert "44:17:93:a9:85:f0" in silenced["device_ids"]
+    assert "switch.gastezimmer_licht" in silenced["entity_ids"]
+    assert _is_update_silenced(silenced=silenced, device_id="44:17:93:a9:85:f0", name="Gästezimmer Licht") is True
+    assert _is_update_silenced(silenced=silenced, entity_id="update.gastezimmer_licht_firmware", name="Gästezimmer Licht Firmware") is True
+    assert _is_update_silenced(silenced=silenced, device_id="flur-licht", entity_id="update.flur_licht_firmware", name="Flur Licht") is False
+
+    # 1) presence_lights: only unassigned Flur Licht
+    assert {d.id for d in res["pending_actions"]["turn_off_lights"]} == {"flur-licht"}
+
+    # 2) updates_available: Gästezimmer silenced (both Shelly FW and HA update.*), Flur remains
+    upd_msg = str(findings["updates_available"]["message"]).lower()
+    assert "flur licht" in upd_msg
+    assert "gästezimmer" not in upd_msg
+
+    # 3) Unassigned watchers still fire normally
+    assert "räucherkammer" in str(findings["forgotten_loads"]["message"]).lower()
+    assert "flur button" in str(findings["low_batteries"]["message"]).lower()
+
+    # 4) shelly_safety MUST STILL FIRE critical even on an assigned indicator device!
+    safety = findings.get("shelly_safety")
+    assert safety is not None and safety["severity"] == "critical"
+    assert "gästezimmer" in str(safety["message"]).lower()
+
+
+@pytest.mark.asyncio
+async def test_caretaker_v125_engine_events_api_and_ui(tmp_path: Path) -> None:
+    ha_states = {
+        "device_tracker.galaxy_z_fold8": {"entity_id": "device_tracker.galaxy_z_fold8", "state": "not_home"},
+        "device_tracker.s23_von_ivonne": {"entity_id": "device_tracker.s23_von_ivonne", "state": "not_home"},
+        "device_tracker.galaxy_s24": {"entity_id": "device_tracker.galaxy_s24", "state": "not_home"},
+        "device_tracker.a56_von_simon_2": {"entity_id": "device_tracker.a56_von_simon_2", "state": "not_home"},
+        "device_tracker.lenovo_yoga_x1_ralf": {
+            "entity_id": "device_tracker.lenovo_yoga_x1_ralf",
+            "state": "not_home",
+            "attributes": {"friendly_name": "Lenovo Yoga X1 Ralf"},
+        },
+        "media_player.partykeller_hub": {
+            "entity_id": "media_player.partykeller_hub",
+            "state": "idle",
+            "attributes": {"friendly_name": "Partykeller Hub"},
+        },
+        "switch.gastezimmer_licht": {
+            "entity_id": "switch.gastezimmer_licht",
+            "state": "off",
+            "attributes": {"friendly_name": "Gästezimmer Licht"},
+        },
+    }
+
+    settings = AppSettings(
+        data_dir=tmp_path / "data",
+        devices_file=tmp_path / "data" / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://supervisor/core/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    runtime = app.state.runtime
+
+    guest_light = Device(
+        id="44:17:93:a9:85:f0",
+        ip="192.168.178.41",
+        type="shelly_gen1",
+        name="Gästezimmer Licht",
+        room="Gästezimmer",
+        category="lights",
+        ha_entity_id="device_tracker.gaestezimmerlicht",
+        is_on=False,
+        online=True,
+    )
+    hall_light = Device(
+        id="flur-licht",
+        ip="192.168.178.44",
+        type="shelly_gen2",
+        name="Flur Licht",
+        room="Flur",
+        category="lights",
+        is_on=False,
+        online=True,
+    )
+    await runtime.store.merge_scan_results([guest_light, hall_light])
+
+    with TestClient(app) as client:
+        runtime.controllers._last_ha_states = dict(ha_states)
+        r_get = client.get("/api/caretaker")
+        assert r_get.status_code == 200
+        data = r_get.json()
+        catalog = data["presence_signal_catalog"]
+        assert isinstance(catalog, dict)
+        guest_sig = next(sid for sid, entry in catalog.items() if sid.startswith("sig:dev:") and "Gästezimmer Licht" in entry["label"])
+        assert "person_signals" in data["config"]["presence"]
+        assert isinstance(data["silenced_indicator_device_ids"], list)
+        assert any(c["id"] == "44:17:93:a9:85:f0" and c["silenced_by_indicator"] is False for c in data["candidate_lights"])
+
+        # Assign Gästezimmer Licht to Ivonne + Lenovo Yoga to Ralf + Partykeller Hub to Marcus via PUT API
+        new_ps = dict(data["config"]["presence"]["person_signals"])
+        new_ps["device_tracker.s23_von_ivonne"] = [guest_sig]
+        new_ps["device_tracker.galaxy_z_fold8"] = ["ralf_watch", "sig:tracker:device_tracker.lenovo_yoga_x1_ralf"]
+        new_ps["device_tracker.galaxy_s24"] = ["marcus_pc", "sig:media:media_player.partykeller_hub"]
+        r_put = client.put("/api/caretaker/config", json={"config": {"presence": {"person_signals": new_ps}}})
+        assert r_put.status_code == 200
+        upd = r_put.json()
+        assert "44:17:93:a9:85:f0" in upd["silenced_indicator_device_ids"]
+        assert any(c["id"] == "44:17:93:a9:85:f0" and c["silenced_by_indicator"] is True for c in upd["candidate_lights"])
+
+        # Engine signal queries & live events
+        engine = runtime.controllers.caretaker
+        engine._last_indicator_catalog = dict(catalog)
+        assert engine.is_presence_signal_enabled(guest_sig) is True
+        assert engine.is_presence_signal_enabled("sig:tracker:device_tracker.lenovo_yoga_x1_ralf") is True
+        assert engine.is_presence_signal_enabled("sig:media:media_player.partykeller_hub") is True
+        assert engine.is_presence_signal_enabled("marcus_lights") is False
+
+        assert engine.on_local_switch_toggle(guest_light, new_is_on=True) is True
+        assert guest_sig in engine.persistence.runtime.get("presence_signals", {})
+
+        assert engine.process_ha_event(
+            "state_changed",
+            {
+                "entity_id": "media_player.partykeller_hub",
+                "old_state": {"state": "idle"},
+                "new_state": {"state": "playing", "attributes": {"friendly_name": "Partykeller Hub"}},
+            },
+        ) is True
+        assert engine.process_ha_event(
+            "state_changed",
+            {
+                "entity_id": "device_tracker.lenovo_yoga_x1_ralf",
+                "old_state": {"state": "not_home"},
+                "new_state": {"state": "home", "attributes": {"friendly_name": "Lenovo Yoga X1 Ralf"}},
+            },
+        ) is True
+        sigs = engine.persistence.runtime.get("presence_signals", {})
+        assert "sig:media:media_player.partykeller_hub" in sigs
+        assert "sig:tracker:device_tracker.lenovo_yoga_x1_ralf" in sigs
+
+    # UI & CSS markers check
+    root = Path(__file__).resolve().parents[1]
+    app_js = (root / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    styles_css = (root / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    for marker in (
+        "caretaker-person-cards",
+        "caretaker-person-card",
+        "caretaker-ind-chip",
+        "caretaker-person-picker",
+        "data-ct-person-sig",
+        "data-ct-remove-person-sig",
+        "data-ct-picker-eid",
+        "Präsenz-Indikator",
+        "presence_signal_catalog",
+    ):
+        assert marker in app_js, f"UI marker missing in app.js: {marker}"
+    for css_marker in (
+        ".caretaker-person-card",
+        ".caretaker-ind-chip",
+        ".caretaker-person-picker",
+        ".caretaker-check-row.is-ind-protected",
+        'html[data-theme="light"] .caretaker-person-card',
+    ):
+        assert css_marker in styles_css, f"CSS marker missing in styles.css: {css_marker}"
+
 
 

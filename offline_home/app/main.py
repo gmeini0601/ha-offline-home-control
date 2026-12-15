@@ -24,6 +24,7 @@ from .caretaker import (
     DOMAIN_LABELS,
     PRESENCE_SIGNAL_CATALOG,
     WATCHER_CATALOG,
+    build_presence_indicator_catalog,
     is_caretaker_light_device,
     is_in_quiet_hours,
     sanitize_caretaker_config,
@@ -530,6 +531,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             trackers_map.values(),
             key=lambda t: (family_order.get(t["entity_id"], 99), t["name"].lower()),
         )
+        pres_eval = eval_res.get("presence") or {}
+        silenced_ids = list(pres_eval.get("silenced_device_ids") or [])
+        silenced_set = set(silenced_ids)
+        indicator_catalog = build_presence_indicator_catalog(devices=devices, ha_states=ha_states)
         candidate_lights = [
             {
                 "id": d.id,
@@ -537,6 +542,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 "room": d.room or "",
                 "is_on": bool(d.is_on),
                 "excluded": d.id in excluded_lights,
+                "silenced_by_indicator": d.id in silenced_set,
             }
             for d in devices
             if d.visible
@@ -574,10 +580,11 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "status": "ok",
             "config": cfg,
             "watcher_catalog": WATCHER_CATALOG,
-            "presence_signal_catalog": PRESENCE_SIGNAL_CATALOG,
+            "presence_signal_catalog": indicator_catalog,
+            "silenced_indicator_device_ids": silenced_ids,
             "domain_labels": DOMAIN_LABELS,
             "eval": eval_res,
-            "presence": eval_res.get("presence") or {},
+            "presence": pres_eval,
             "findings": eval_res.get("findings") or [],
             "suppressed_findings": eval_res.get("suppressed_findings") or [],
             "summary": eval_res.get("summary") or {},
