@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from datetime import datetime
 import json
 import logging
 import socket
@@ -62,7 +63,13 @@ from .shelly_ota import (
     is_updatable_shelly,
     trigger_shelly_update,
 )
-from .caretaker import CaretakerEngine, compute_door_open
+from .caretaker import (
+    CaretakerEngine,
+    _local_now,
+    compute_door_open,
+    is_before_today_sunrise,
+    state_map_from,
+)
 from .storage import Device, DeviceControlRequest, DeviceStore, utc_now_iso
 from .vitocal_history import (
     VitocalHistoryStore,
@@ -163,6 +170,101 @@ def extract_fronius_energy(
         "source_name": source_name,
         "updated_at": utc_now_iso(),
     }
+
+
+def sanitize_fronius_day_kwh(
+    device_id: str,
+    *,
+    raw_day_kwh: float | None,
+    pv_w: float,
+    now_local: datetime,
+    tracker: dict[str, dict[str, Any]],
+    ha_states: dict[str, dict[str, Any]] | list[dict[str, Any]] | None = None,
+) -> float | None:
+    """Suppress classic Fronius Symo yesterday E_Day carried over past midnight until sunrise reset."""
+    if raw_day_kwh is None:
+        return None
+    smap = state_map_from(ha_states)
+    has_ha_sun = "sun.sun" in smap
+    before_sunrise = (
+        is_before_today_sunrise(now_local, smap)
+        if has_ha_sun
+        else now_local.hour < 5
+    )
+    today = now_local.strftime("%Y-%m-%d")
+    entry = tracker.get(device_id)
+
+    # Case A: date rolled over while running
+    if entry is not None and entry.get("date") != today:
+        if pv_w <= 15.0 and raw_day_kwh > 0.0:
+            tracker[device_id] = {
+                "date": today,
+                "stale_raw": raw_day_kwh,
+                "reset_seen": False,
+                "reset_observed": False,
+                "last_raw": raw_day_kwh,
+            }
+            return 0.0
+        tracker[device_id] = {
+            "date": today,
+            "stale_raw": None,
+            "reset_seen": True,
+            "reset_observed": raw_day_kwh <= 0.01,
+            "last_raw": raw_day_kwh,
+        }
+        return raw_day_kwh
+
+    # Case B: fresh startup
+    if entry is None:
+        if before_sunrise and pv_w <= 15.0 and raw_day_kwh > 0.0:
+            tracker[device_id] = {
+                "date": today,
+                "stale_raw": raw_day_kwh,
+                "reset_seen": False,
+                "reset_observed": False,
+                "last_raw": raw_day_kwh,
+            }
+            return 0.0
+        tracker[device_id] = {
+            "date": today,
+            "stale_raw": None,
+            "reset_seen": True,
+            "reset_observed": raw_day_kwh <= 0.01,
+            "last_raw": raw_day_kwh,
+        }
+        return raw_day_kwh
+
+    # Case C: same day
+    if (
+        entry.get("reset_seen")
+        and before_sunrise
+        and has_ha_sun
+        and pv_w <= 15.0
+        and raw_day_kwh > 0.0
+        and not entry.get("reset_observed")
+    ):
+        entry["stale_raw"] = raw_day_kwh
+        entry["reset_seen"] = False
+        entry["last_raw"] = raw_day_kwh
+        return 0.0
+
+    if not entry.get("reset_seen"):
+        stale_raw = entry.get("stale_raw")
+        if (
+            raw_day_kwh <= 0.01
+            or (stale_raw is not None and raw_day_kwh < stale_raw - 0.05)
+            or (pv_w > 15.0 and stale_raw is not None and abs(raw_day_kwh - stale_raw) >= 0.05)
+        ):
+            entry["reset_seen"] = True
+            entry["reset_observed"] = True
+            entry["stale_raw"] = None
+            entry["last_raw"] = raw_day_kwh
+            return raw_day_kwh
+        entry["last_raw"] = raw_day_kwh
+        return 0.0
+
+    entry["last_raw"] = raw_day_kwh
+    return raw_day_kwh
 
 
 _FRONIUS_STATUS_LABELS: dict[int, str] = {
@@ -1140,6 +1242,7 @@ class DeviceControllerManager:
         self._fronius_web = FroniusGen24WebClient()
         self._fronius_soc_cache: dict[str, dict[str, Any]] = {}
         self._fronius_soc_last_poll: dict[str, float] = {}
+        self._fronius_day_tracker: dict[str, dict[str, Any]] = {}
         self.soc_auto = SocAutomationStore(self.store.path.parent / "soc_automation.json")
         self._last_ha_pv_data: dict[str, Any] | None = None
         self.vitocal_history = VitocalHistoryStore(
@@ -1427,6 +1530,15 @@ class DeviceControllerManager:
                     data, source_ip=device.ip, source_name=device.name
                 )
                 if energy is not None:
+                    if energy.get("day_kwh") is not None:
+                        energy["day_kwh"] = sanitize_fronius_day_kwh(
+                            device.id,
+                            raw_day_kwh=energy["day_kwh"],
+                            pv_w=float(energy.get("pv_w") or 0.0),
+                            now_local=_local_now(),
+                            tracker=self._fronius_day_tracker,
+                            ha_states=self._last_ha_states,
+                        )
                     prev = self.latest_energy
                     energy_changed = (
                         prev is None

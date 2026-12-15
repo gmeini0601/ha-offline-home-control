@@ -56,6 +56,9 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TZ = "Europe/Berlin"
 CARETAKER_DEVICE_ID = "caretaker_main"
+HA_PV_DAY_ENTITY = "sensor.solarnet_pv_erzeugung_heute"
+HA_BYD_DISCHARGE_DAY_ENTITY = "sensor.byd_battery_p030t020z2202170549_batterie_entladung_tag"
+HA_BYD_CHARGE_DAY_ENTITY = "sensor.byd_battery_p030t020z2202170549_batterie_ladung_tag"
 
 DOMAIN_LABELS: dict[str, str] = {
     "presence": "🏠 Anwesenheit & Schutz",
@@ -1597,6 +1600,71 @@ def state_map_from(
 _state_map_from = state_map_from
 
 
+def is_before_today_sunrise(
+    now_local: datetime,
+    state_map: list[dict[str, Any]] | dict[str, dict[str, Any]] | None,
+) -> bool:
+    """Return True if HA sun.sun indicates it is currently pre-dawn before today's sunrise.
+
+    Returns False when sun.sun is absent (preserving unit tests and offline fallbacks)
+    and returns False in the evening after sunset (when next_rising is tomorrow).
+    """
+    smap = state_map_from(state_map)
+    sun_st = smap.get("sun.sun")
+    if not isinstance(sun_st, dict):
+        return False
+    if str(sun_st.get("state") or "").strip().lower() != "below_horizon":
+        return False
+    attrs = sun_st.get("attributes") if isinstance(sun_st.get("attributes"), dict) else {}
+    raw_nr = attrs.get("next_rising")
+    if raw_nr:
+        try:
+            s = str(raw_nr).strip()
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            nr_dt = datetime.fromisoformat(s)
+            if nr_dt.tzinfo is None:
+                nr_dt = nr_dt.replace(tzinfo=timezone.utc)
+            nr_local = nr_dt.astimezone(now_local.tzinfo) if now_local.tzinfo else nr_dt
+            return nr_local.date() == now_local.date() and nr_local > now_local
+        except (TypeError, ValueError):
+            pass
+    elev = _safe_float(attrs.get("elevation"))
+    return bool(elev is not None and elev < -0.5 and now_local.hour < 12)
+
+
+def resolve_pv_day_kwh(
+    fronius_devs: list[Device],
+    state_map: list[dict[str, Any]] | dict[str, dict[str, Any]] | None,
+    now_local: datetime,
+) -> float:
+    """Determine accurate daily PV yield in kWh, avoiding Symo stale E_Day overnight."""
+    smap = state_map_from(state_map)
+    pv_st = smap.get(HA_PV_DAY_ENTITY)
+    if isinstance(pv_st, dict):
+        val = _safe_float(pv_st.get("state"))
+        if val is not None and val >= 0.0:
+            attrs = pv_st.get("attributes") if isinstance(pv_st.get("attributes"), dict) else {}
+            unit = str(attrs.get("unit_of_measurement") or "").strip().lower()
+            if unit == "wh":
+                val /= 1000.0
+            return round(val, 1)
+
+    if is_before_today_sunrise(now_local, smap):
+        total_pv_w = sum(
+            max(
+                0.0,
+                _safe_float((d.extra or {}).get("pv_w") if (d.extra or {}).get("pv_w") is not None else d.power_w)
+                or 0.0,
+            )
+            for d in fronius_devs
+        )
+        if total_pv_w <= 15.0:
+            return 0.0
+
+    return round(sum(float((d.extra or {}).get("day_kwh") or 0.0) for d in fronius_devs), 1)
+
+
 def _find_outdoor_temp(
     state_map: dict[str, dict[str, Any]], energy: dict[str, Any] | None
 ) -> float | None:
@@ -3045,12 +3113,13 @@ def evaluate_caretaker_snapshot(
                 device_id=fronius_devs[0].id if fronius_devs else None,
             )
         else:
-            day_kwh = sum(float((fd.extra or {}).get("day_kwh") or 0.0) for fd in fronius_devs)
-            msg = (
-                f"PV-Anlage OK · aktuell {int(round(total_pv_w))} W"
-                if total_pv_w > 15
-                else f"PV-Anlage OK (Tagesertrag {day_kwh:.1f} kWh)"
-            )
+            day_kwh = resolve_pv_day_kwh(fronius_devs, state_map, now_local)
+            if total_pv_w > 15:
+                msg = f"PV-Anlage OK · aktuell {int(round(total_pv_w))} W"
+            elif day_kwh == 0.0 and is_before_today_sunrise(now_local, state_map):
+                msg = "PV-Anlage OK · Nacht/Standby (heute 0,0 kWh)"
+            else:
+                msg = f"PV-Anlage OK (Tagesertrag {day_kwh:.1f} kWh)"
             _add(
                 "pv_inverter_health",
                 severity="ok",
@@ -3536,12 +3605,15 @@ def _build_deterministic_report(
         (d for d in fronius_devs if isinstance((d.extra or {}).get("byd"), dict) or "gen24" in d.name.lower()),
         fronius_devs[0] if fronius_devs else None,
     )
-    pv_day_kwh = round(sum(float((d.extra or {}).get("day_kwh") or 0.0) for d in fronius_devs), 1)
+    smap = state_map_from(ha_states)
+    pv_day_kwh = resolve_pv_day_kwh(fronius_devs, smap, now_local)
     byd_soc = _safe_float((gen24.extra or {}).get("battery_soc")) if gen24 else None
+    byd_discharge_kwh = _safe_float((smap.get(HA_BYD_DISCHARGE_DAY_ENTITY) or {}).get("state"))
+    byd_charge_kwh = _safe_float((smap.get(HA_BYD_CHARGE_DAY_ENTITY) or {}).get("state"))
 
-    heat_kwh = _safe_float((ha_states.get("sensor.heizungskeller_e3_vitocal_16_vitocal_waerme_tag_lokal") or {}).get("state"))
-    elec_kwh = _safe_float((ha_states.get("sensor.heizungskeller_e3_vitocal_16_vitocal_strom_tag_lokal") or {}).get("state"))
-    cop = _safe_float((ha_states.get("sensor.vitocal_tages_cop") or {}).get("state"))
+    heat_kwh = _safe_float((smap.get("sensor.heizungskeller_e3_vitocal_16_vitocal_waerme_tag_lokal") or {}).get("state"))
+    elec_kwh = _safe_float((smap.get("sensor.heizungskeller_e3_vitocal_16_vitocal_strom_tag_lokal") or {}).get("state"))
+    cop = _safe_float((smap.get("sensor.vitocal_tages_cop") or {}).get("state"))
 
     findings = eval_res.get("findings") or []
     alerts = [f for f in findings if f["severity"] in ("critical", "warning", "info")]
@@ -3550,6 +3622,8 @@ def _build_deterministic_report(
     kpis = {
         "pv_day_kwh": pv_day_kwh,
         "byd_soc_pct": int(round(byd_soc)) if byd_soc is not None else None,
+        "byd_discharge_day_kwh": round(byd_discharge_kwh, 1) if byd_discharge_kwh is not None else None,
+        "byd_charge_day_kwh": round(byd_charge_kwh, 1) if byd_charge_kwh is not None else None,
         "vitocal_heat_kwh": round(heat_kwh, 1) if heat_kwh is not None else None,
         "vitocal_elec_kwh": round(elec_kwh, 1) if elec_kwh is not None else None,
         "vitocal_cop": round(cop, 2) if cop is not None else None,
@@ -3559,9 +3633,17 @@ def _build_deterministic_report(
         "events_count": len(events_today),
     }
 
-    lines = [
-        f"PV-Ertrag heute: {pv_day_kwh:.1f} kWh" + (f" · BYD Speicher: {kpis['byd_soc_pct']} %" if kpis["byd_soc_pct"] is not None else ""),
-    ]
+    pv_line = f"PV-Ertrag heute: {pv_day_kwh:.1f} kWh"
+    if kpis["byd_soc_pct"] is not None:
+        pv_line += f" · BYD Speicher: {kpis['byd_soc_pct']} %"
+        byd_parts = []
+        if kpis["byd_charge_day_kwh"] is not None and kpis["byd_charge_day_kwh"] > 0:
+            byd_parts.append(f"{kpis['byd_charge_day_kwh']:.1f} kWh geladen")
+        if kpis["byd_discharge_day_kwh"] is not None and kpis["byd_discharge_day_kwh"] > 0:
+            byd_parts.append(f"{kpis['byd_discharge_day_kwh']:.1f} kWh entladen")
+        if byd_parts:
+            pv_line += f" (heute {' / '.join(byd_parts)})"
+    lines = [pv_line]
     if heat_kwh is not None or cop is not None:
         v_parts = []
         if heat_kwh is not None:
@@ -4692,7 +4774,8 @@ class CaretakerEngine:
                 prompt = (
                     "Du bist der präzise, freundliche Smartphone-Hausmeister für Offline Home Control.\n"
                     "Fasse ausschließlich die folgenden gemessenen Tages-Fakten in 3–4 kurzen, gut lesbaren Sätzen auf Deutsch zusammen.\n"
-                    "Erfinde KEINE Zahlen oder Geräte dazu. Nenne direkt, ob alles in Ordnung ist oder worauf geachtet werden sollte.\n\n"
+                    "Erfinde KEINE Zahlen oder Geräte dazu. Nenne direkt, ob alles in Ordnung ist oder worauf geachtet werden sollte.\n"
+                    "Wichtig: pv_day_kwh ist der reine PV-Solarertrag heute (0.0 nachts/vor Sonnenaufgang ist normal – behaupte bei 0.0 NICHT, dass die PV-Anlage etwas beigesteuert hat). byd_discharge_day_kwh/byd_charge_day_kwh sind Speicher-Entladung/-Ladung heute und getrennt vom PV-Ertrag zu behandeln.\n\n"
                     f"Fakten: {json.dumps(facts, ensure_ascii=False)}"
                 )
                 ai_resp = await _gemini_generate_content(

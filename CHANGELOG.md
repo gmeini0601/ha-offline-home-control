@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.29.1
+- **Nacht-Fix für PV-Tagesertrag & getrennte BYD-Tageswerte (`caretaker.py`, `controllers.py`, `app.js`):**
+  - **Ursache behoben:** Der klassische `Fronius Symo 12.5-3-m` setzt `E_Day` um Mitternacht nicht zurück, sondern meldet nachts noch den Vortageswert (z. B. `3,2 kWh`), während der `GEN24` über die lokale Solar-API `E_Day: null` liefert. Dadurch wirkte es im Morgenbericht so, als hätte die PV-Anlage nachts schon Strom erzeugt.
+  - `resolve_pv_day_kwh()` im Hausmeister nutzt nun vorrangig den kombinierten, reinen PV-Tageszähler aus Home Assistant (`sensor.solarnet_pv_erzeugung_heute`, um 00:00 Uhr auf `0` zurückgesetzt) und unterdrückt vor Sonnenaufgang (`sun.sun`) bei ≤ 15 W PV-Leistung den veralteten Nachtwert als Fallback.
+  - `sanitize_fronius_day_kwh()` im Fronius-Poller unterdrückt den veralteten `day_kwh`-Wert des Symo direkt beim Tageswechsel bzw. Start vor Sonnenaufgang, bis der Wechselrichter morgens zurücksetzt.
+  - Tagesbericht & Gemini-Prompt weisen `byd_discharge_day_kwh` (`sensor.byd_..._batterie_entladung_tag`) und `byd_charge_day_kwh` jetzt getrennt aus und stellen klar, dass `pv_day_kwh == 0.0` nachts normal ist.
+
 ## 1.29.0
 - **3-Stufen-Meldungsmodell – Stufe 3: KI-Kontextrichter im Schattenmodus (`ai_judge.py`, `caretaker.py`, `main.py`, `app.js`, `styles.css`):**
   - Geht eine **Warnung** per Push raus, bewertet Gemini sie danach im Hintergrund anhand reiner Fakten (Meldung, gelernte Normalwerte aus Stufe 2, Push-/Ereignis-Verlauf der letzten 7 Tage, frühere Urteile): **📲 Push sinnvoll**, **📝 Nur Tagesbericht** oder **🔁 Bekanntes Muster** – inkl. Begründung & Sicherheit.

@@ -12305,7 +12305,12 @@
       const kpis = rep.kpis || {};
       const chipParts = [];
       if (typeof kpis.pv_day_kwh === "number") chipParts.push(`☀️ ${kpis.pv_day_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh`);
-      if (typeof kpis.byd_soc_pct === "number") chipParts.push(`🔋 ${kpis.byd_soc_pct} %`);
+      if (typeof kpis.byd_soc_pct === "number") {
+        const disPart = typeof kpis.byd_discharge_day_kwh === "number" && kpis.byd_discharge_day_kwh > 0
+          ? ` (−${kpis.byd_discharge_day_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh)`
+          : "";
+        chipParts.push(`🔋 ${kpis.byd_soc_pct} %${disPart}`);
+      }
       if (typeof kpis.vitocal_heat_kwh === "number") chipParts.push(`🔥 ${kpis.vitocal_heat_kwh.toLocaleString("de-DE", { maximumFractionDigits: 1 })} kWh`);
       if (typeof kpis.vitocal_cop === "number") chipParts.push(`COP ${kpis.vitocal_cop.toLocaleString("de-DE", { maximumFractionDigits: 2 })}`);
       if (typeof kpis.recordings_today === "number") chipParts.push(`📷 ${kpis.recordings_today} Clips`);

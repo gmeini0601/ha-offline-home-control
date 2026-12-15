@@ -9462,3 +9462,149 @@ async def test_caretaker_v129_ai_shadow_never_blocks_push(tmp_path: Path) -> Non
     app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
     for token in ("renderCaretakerAiJudgeSection", "ai-judge-test", "ai_judge_model", "renderCaretakerAiBadge"):
         assert token in app_js
+
+
+def test_caretaker_v1291_pv_day_kwh_and_symo_overnight_stale() -> None:
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    from app.caretaker import (
+        HA_BYD_CHARGE_DAY_ENTITY,
+        HA_BYD_DISCHARGE_DAY_ENTITY,
+        HA_PV_DAY_ENTITY,
+        _build_deterministic_report,
+        default_caretaker_config,
+        default_caretaker_runtime,
+        evaluate_caretaker_snapshot,
+        is_before_today_sunrise,
+        resolve_pv_day_kwh,
+    )
+    from app.controllers import sanitize_fronius_day_kwh
+
+    tz = ZoneInfo("Europe/Berlin")
+    symo = Device(
+        id="symo-1",
+        ip="192.168.178.62",
+        type="fronius",
+        name="Fronius Symo 12.5-3-m",
+        visible=True,
+        online=True,
+        power_w=0.0,
+        extra={"pv_w": 0.0, "day_kwh": 3.24},
+    )
+    gen24 = Device(
+        id="gen24-1",
+        ip="192.168.178.67",
+        type="fronius",
+        name="Fronius Gen 24",
+        visible=True,
+        online=True,
+        power_w=0.0,
+        extra={"pv_w": 0.0, "battery_soc": 69, "byd": {"error_number": 0, "towers": [{"tower": 1, "cell_delta_mv": 10}]}},
+    )
+    devices = [gen24, symo]
+
+    t_0615 = datetime(2026, 12, 15, 6, 15, tzinfo=tz)
+    t_2000 = datetime(2026, 12, 15, 20, 0, tzinfo=tz)
+    sun_pre_dawn = {
+        "entity_id": "sun.sun",
+        "state": "below_horizon",
+        "attributes": {"elevation": -14.2, "next_rising": "2026-12-15T07:02:33+00:00"},
+    }
+    sun_evening = {
+        "entity_id": "sun.sun",
+        "state": "below_horizon",
+        "attributes": {"elevation": -28.0, "next_rising": "2026-12-16T07:03:10+00:00"},
+    }
+
+    assert is_before_today_sunrise(t_0615, {"sun.sun": sun_pre_dawn}) is True
+    assert is_before_today_sunrise(t_2000, {"sun.sun": sun_evening}) is False
+    assert is_before_today_sunrise(t_0615, {}) is False
+
+    # 1) resolve_pv_day_kwh prefers HA combined PV utility meter (even when Symo stale == 3.24 or GEN24 day_kwh == None)
+    assert resolve_pv_day_kwh(
+        devices,
+        {HA_PV_DAY_ENTITY: {"entity_id": HA_PV_DAY_ENTITY, "state": "0", "attributes": {"unit_of_measurement": "kWh"}}, "sun.sun": sun_pre_dawn},
+        t_0615,
+    ) == 0.0
+    assert resolve_pv_day_kwh(
+        devices,
+        {HA_PV_DAY_ENTITY: {"entity_id": HA_PV_DAY_ENTITY, "state": "5.62", "attributes": {"unit_of_measurement": "kWh"}}, "sun.sun": sun_evening},
+        t_2000,
+    ) == 5.6
+    # Wh conversion
+    assert resolve_pv_day_kwh(
+        devices,
+        {HA_PV_DAY_ENTITY: {"entity_id": HA_PV_DAY_ENTITY, "state": "2450", "attributes": {"unit_of_measurement": "Wh"}}},
+        t_2000,
+    ) == 2.5
+
+    # Without HA PV meter: sun.sun pre-dawn + 0 W suppresses stale 3.24 -> 0.0
+    assert resolve_pv_day_kwh(devices, {"sun.sun": sun_pre_dawn}, t_0615) == 0.0
+    # After sunset (next_rising is tomorrow): keeps 3.2!
+    assert resolve_pv_day_kwh(devices, {"sun.sun": sun_evening}, t_2000) == 3.2
+    # Completely offline (no HA sensors at all): falls back to sum(day_kwh)
+    assert resolve_pv_day_kwh(devices, {}, t_0615) == 3.2
+
+    # 2) evaluate_caretaker_snapshot + _build_deterministic_report at 06:15
+    ha_0615 = {
+        "sun.sun": sun_pre_dawn,
+        HA_PV_DAY_ENTITY: {"entity_id": HA_PV_DAY_ENTITY, "state": "0", "attributes": {"unit_of_measurement": "kWh"}},
+        HA_BYD_DISCHARGE_DAY_ENTITY: {"entity_id": HA_BYD_DISCHARGE_DAY_ENTITY, "state": "2.4"},
+        HA_BYD_CHARGE_DAY_ENTITY: {"entity_id": HA_BYD_CHARGE_DAY_ENTITY, "state": "0"},
+    }
+    cfg = default_caretaker_config()
+    rt = default_caretaker_runtime()
+    eval_res = evaluate_caretaker_snapshot(
+        config=cfg, runtime_state=rt, devices=devices, ha_states=ha_0615, now_utc=t_0615.astimezone(timezone.utc)
+    )
+    pv_f = next(f for f in eval_res["findings"] if f["watcher_id"] == "pv_inverter_health")
+    assert pv_f["severity"] == "ok"
+    assert "3.2" not in pv_f["message"]
+    assert "0,0 kWh" in pv_f["message"] and "Nacht/Standby" in pv_f["message"]
+
+    rep = _build_deterministic_report(
+        now_local=t_0615,
+        eval_res=eval_res,
+        devices=devices,
+        ha_states=ha_0615,
+        recordings_today=0,
+        events_today=[],
+    )
+    assert rep["kpis"]["pv_day_kwh"] == 0.0
+    assert rep["kpis"]["byd_discharge_day_kwh"] == 2.4
+    assert rep["kpis"]["byd_charge_day_kwh"] == 0.0
+    assert "3.2 kWh" not in rep["text"] and "3,2 kWh" not in rep["text"]
+    assert "2.4 kWh entladen" in rep["text"]
+
+    # 3) sanitize_fronius_day_kwh: midnight rollover, startup race & evening preservation
+    tracker: dict[str, dict] = {}
+    # Day 1 evening -> 3.24 preserved
+    assert sanitize_fronius_day_kwh("symo-1", raw_day_kwh=3.24, pv_w=0.0, now_local=datetime(2026, 12, 14, 23, 55, tzinfo=tz), tracker=tracker, ha_states={}) == 3.24
+    # Midnight rollover 00:05 with pv_w=0 -> stale 3.24 suppressed -> 0.0
+    assert sanitize_fronius_day_kwh("symo-1", raw_day_kwh=3.24, pv_w=0.0, now_local=datetime(2026, 12, 15, 0, 5, tzinfo=tz), tracker=tracker, ha_states={}) == 0.0
+    # 09:00 overcast, still hasn't reset -> stays 0.0
+    assert sanitize_fronius_day_kwh("symo-1", raw_day_kwh=3.24, pv_w=0.0, now_local=datetime(2026, 12, 15, 9, 0, tzinfo=tz), tracker=tracker, ha_states={}) == 0.0
+    # Symo wakes up and resets to 0.0 -> reset_seen = True
+    assert sanitize_fronius_day_kwh("symo-1", raw_day_kwh=0.0, pv_w=120.0, now_local=datetime(2026, 12, 15, 9, 5, tzinfo=tz), tracker=tracker, ha_states={}) == 0.0
+    assert sanitize_fronius_day_kwh("symo-1", raw_day_kwh=0.45, pv_w=350.0, now_local=datetime(2026, 12, 15, 9, 30, tzinfo=tz), tracker=tracker, ha_states={}) == 0.45
+
+    # Alternative reset: Symo jumps directly from stale 3.24 to new lower yield 0.12
+    tracker_drop: dict[str, dict] = {}
+    sanitize_fronius_day_kwh("symo-1", raw_day_kwh=3.24, pv_w=0.0, now_local=datetime(2026, 12, 14, 23, 59, tzinfo=tz), tracker=tracker_drop, ha_states={})
+    assert sanitize_fronius_day_kwh("symo-1", raw_day_kwh=3.24, pv_w=0.0, now_local=datetime(2026, 12, 15, 6, 15, tzinfo=tz), tracker=tracker_drop, ha_states={}) == 0.0
+    assert sanitize_fronius_day_kwh("symo-1", raw_day_kwh=0.12, pv_w=150.0, now_local=datetime(2026, 12, 15, 8, 20, tzinfo=tz), tracker=tracker_drop, ha_states={}) == 0.12
+
+    # Startup race: boot at 06:15 before _last_ha_states arrives, then sun.sun arrives on poll 2 -> retroactively 0.0
+    tracker_race: dict[str, dict] = {}
+    assert sanitize_fronius_day_kwh("symo-1", raw_day_kwh=3.24, pv_w=0.0, now_local=t_0615, tracker=tracker_race, ha_states={}) == 3.24
+    assert sanitize_fronius_day_kwh("symo-1", raw_day_kwh=3.24, pv_w=0.0, now_local=t_0615, tracker=tracker_race, ha_states={"sun.sun": sun_pre_dawn}) == 0.0
+    assert sanitize_fronius_day_kwh("symo-1", raw_day_kwh=3.24, pv_w=0.0, now_local=datetime(2026, 12, 15, 6, 16, tzinfo=tz), tracker=tracker_race, ha_states={"sun.sun": sun_pre_dawn}) == 0.0
+
+    # Evening restart at 20:00 with sun.sun next_rising tomorrow -> preserves today's 3.24!
+    tracker_eve: dict[str, dict] = {}
+    assert sanitize_fronius_day_kwh("symo-1", raw_day_kwh=3.24, pv_w=0.0, now_local=t_2000, tracker=tracker_eve, ha_states={"sun.sun": sun_evening}) == 3.24
+
+    app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "byd_discharge_day_kwh" in app_js
+
