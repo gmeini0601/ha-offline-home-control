@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.30.0
+- **Neue Kachel „Home Assistant“ in den Favoriten (Raum: Heizungskeller) (`ha_system.py`, `config.yaml`, `storage.py`, `main.py`, `app.js`, `styles.css`):**
+  - Virtuelle Favoriten-Kachel (`ha_system:home_assistant`) im Raum **Heizungskeller** mit Live-Kompaktanzeige (Core-Version, CPU %, RAM %, CPU-Temperatur, Speicher/DB-Badge, Update-Badge) und Direkt-Button zur Weboberfläche (`https://gmeini-ha.duckdns.org/`).
+  - Aktiviert `hassio_api: true` (`hassio_role: manager`) für direkten Zugriff auf Host-Telemetrie, Add-ons, Supervisor-Updates, Voll-Backups und Host-Neustart.
+  - Vollständiges Detail-Modal (A–E): System- & Gesundheitsstatus (CPU/RAM/Disk/CPU-Temp/Uptime/DB-Größe + nicht verfügbare Entitäten), Updates & Voll-Backup, Add-on-Übersicht mit Start/Stopp/Neustart, Schnellaktionen (Konfigurationsprüfung, YAML-/Automationen-/Skripte-/Szenen-/Templates-Reload, Core-Neustart, Host-Reboot) sowie Diagnose (Error-Log & letzte Automationen).
+  - Abgestufter Schutz über die bestehende `admin_pin`: Core-Neustart, Host-Reboot sowie Add-on-Stopp/-Neustart verlangen Bestätigung + Admin-PIN; Config-Check, Reloads und Voll-Backup funktionieren direkt per Klick.
+
 ## 1.29.3
 - **Google Home Freigaben – Speicher-Leiste fest unten verankert (`index.html`, `styles.css`, `app.js`):**
   - `.ga-sheet` nutzt nun ein echtes 3-Zonen-Flex-Layout (Kopfzeile oben fix, `.ga-modal-body` scrollt dazwischen allein, `#ga-footer` liegt außerhalb des Scroll-Bereichs fest am unteren Rand) — komplett ohne `position: sticky`, sodass der Button *„💾 Speichern & mit Google synchronisieren“* nicht mehr mitten im Bild hängen bleibt.

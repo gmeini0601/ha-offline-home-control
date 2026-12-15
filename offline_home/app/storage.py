@@ -33,6 +33,7 @@ DeviceType = Literal[
     "ha_smoke",
     "shelly_button",
     "ha_caretaker",
+    "ha_system",
 ]
 SafetyMode = Literal["normal", "confirm", "readonly"]
 

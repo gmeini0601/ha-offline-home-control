@@ -9521,3 +9521,517 @@ html[data-theme="light"] .ct-bl-bar.is-now { background: #0284c7; }
 .ct-ai-row.is-error { border-left: 3px solid rgba(180, 180, 180, 0.5); }
 .ct-ai-meta { opacity: 0.6; font-size: 0.72rem; }
 .ct-log-more { margin-top: 8px; }
+
+
+/* =========================================================================
+   Home Assistant System Tile & Detail Modal (v1.30.0)
+   ========================================================================= */
+.device-tile.type-ha-system {
+  border-color: rgba(24, 188, 242, 0.38);
+  background: linear-gradient(155deg, rgba(24, 188, 242, 0.16), rgba(15, 23, 42, 0.92) 66%);
+}
+
+.device-tile.type-ha-system .tile-icon {
+  background: rgba(24, 188, 242, 0.22);
+  color: #38bdf8;
+}
+
+.device-tile.type-ha-system.is-warn {
+  border-color: rgba(245, 158, 11, 0.56);
+  background: linear-gradient(155deg, rgba(245, 158, 11, 0.18), rgba(15, 23, 42, 0.92) 66%);
+}
+
+.device-tile.type-ha-system.is-warn .tile-icon {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+}
+
+.device-tile.type-ha-system.is-error {
+  border-color: rgba(239, 68, 68, 0.72);
+  background: linear-gradient(155deg, rgba(239, 68, 68, 0.22), rgba(127, 29, 29, 0.65) 70%);
+}
+
+.device-tile.type-ha-system.is-error .tile-icon {
+  background: rgba(239, 68, 68, 0.26);
+  color: #fecaca;
+}
+
+.ha-web-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.15s ease;
+}
+
+.ha-web-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.ha-web-btn:hover {
+  background: rgba(56, 189, 248, 0.28);
+  transform: translateY(-1px);
+}
+
+.ha-sys-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 12px;
+}
+
+.ha-sys-hero-left,
+.ha-sys-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ha-sys-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.ha-sys-pill.is-ok {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+.ha-sys-pill.is-error {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+.ha-sys-ver {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ha-sys-loading {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.ha-sys-section {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ha-sys-section-title {
+  font-size: 0.84rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+}
+
+.ha-sys-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 520px) {
+  .ha-sys-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.ha-sys-metric {
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ha-sys-metric.is-warn {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.ha-sys-metric-label {
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+}
+
+.ha-sys-metric-val {
+  font-size: 1.02rem;
+  color: var(--text-primary);
+}
+
+.ha-sys-metric-sub {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.ha-sys-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  font-size: 0.8rem;
+}
+
+.ha-sys-meta-grid > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px dashed var(--border-subtle);
+  padding-bottom: 4px;
+}
+
+.ha-sys-meta-grid span {
+  color: var(--text-secondary);
+}
+
+.ha-sys-meta-grid strong {
+  color: var(--text-primary);
+  text-align: right;
+  word-break: break-word;
+}
+
+.ha-sys-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.ha-sys-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.07);
+}
+
+.ha-sys-row-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.ha-sys-row-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ha-sys-row-sub {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ha-sys-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.ha-sys-dot.is-on {
+  background: #22c55e;
+}
+
+.ha-sys-dot.is-off {
+  background: #94a3b8;
+}
+
+.ha-sys-tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.ha-sys-tag.is-info {
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+}
+
+.ha-sys-tag.is-warn {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+
+.ha-sys-tag.is-error {
+  background: rgba(239, 68, 68, 0.24);
+  color: #fca5a5;
+}
+
+.ha-sys-backup-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.ha-sys-backup-info {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.ha-sys-action-group,
+.ha-sys-danger-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ha-sys-danger-bar {
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.ha-sys-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  color: var(--text-primary);
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.ha-sys-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ha-sys-btn.is-primary {
+  background: #0284c7;
+  border-color: #0ea5e9;
+  color: #ffffff;
+}
+
+.ha-sys-btn.is-accent {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
+.ha-sys-btn.is-warn {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fcd34d;
+}
+
+.ha-sys-btn.is-danger {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+}
+
+.ha-sys-addon-btns {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ha-sys-mini-btn {
+  padding: 5px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-primary);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ha-sys-mini-btn.is-ok {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
+.ha-sys-mini-btn.is-danger {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.48);
+  color: #fca5a5;
+}
+
+.ha-sys-check-result {
+  padding: 9px 11px;
+  border-radius: 12px;
+  font-size: 0.8rem;
+}
+
+.ha-sys-check-result.is-ok {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  color: #6ee7b7;
+}
+
+.ha-sys-check-result.is-error {
+  background: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+}
+
+.ha-sys-check-result pre {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  font-size: 0.75rem;
+}
+
+.ha-sys-details summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 4px 0;
+}
+
+.ha-sys-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  margin-top: 6px;
+}
+
+.ha-sys-log-item {
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.45);
+  border-left: 3px solid #f59e0b;
+  font-size: 0.76rem;
+}
+
+.ha-sys-log-item.is-error {
+  border-left-color: #ef4444;
+}
+
+.ha-sys-log-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 3px;
+}
+
+.ha-sys-log-ts,
+.ha-sys-log-src {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.ha-sys-log-msg {
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.ha-sys-empty {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+/* Light theme overrides */
+html[data-theme="light"] .device-tile.type-ha-system {
+  background: linear-gradient(155deg, rgba(14, 165, 233, 0.14), #ffffff 68%);
+  border-color: rgba(2, 132, 199, 0.36);
+}
+
+html[data-theme="light"] .device-tile.type-ha-system .tile-icon {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+html[data-theme="light"] .device-tile.type-ha-system.is-warn {
+  background: linear-gradient(155deg, rgba(245, 158, 11, 0.16), #ffffff 68%);
+  border-color: rgba(217, 119, 6, 0.45);
+}
+
+html[data-theme="light"] .device-tile.type-ha-system.is-error {
+  background: linear-gradient(155deg, rgba(239, 68, 68, 0.2), #fef2f2 70%);
+  border-color: #dc2626;
+}
+
+html[data-theme="light"] .ha-web-btn {
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+  color: #0369a1;
+}
+
+html[data-theme="light"] .ha-sys-pill.is-ok,
+html[data-theme="light"] .ha-sys-btn.is-accent,
+html[data-theme="light"] .ha-sys-mini-btn.is-ok,
+html[data-theme="light"] .ha-sys-check-result.is-ok {
+  background: #d1fae5;
+  color: #047857;
+}
+
+html[data-theme="light"] .ha-sys-pill.is-error,
+html[data-theme="light"] .ha-sys-btn.is-danger,
+html[data-theme="light"] .ha-sys-mini-btn.is-danger,
+html[data-theme="light"] .ha-sys-tag.is-error,
+html[data-theme="light"] .ha-sys-check-result.is-error {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+html[data-theme="light"] .ha-sys-btn.is-warn,
+html[data-theme="light"] .ha-sys-tag.is-warn {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+html[data-theme="light"] .ha-sys-tag.is-info {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+html[data-theme="light"] .ha-sys-log-item {
+  background: #f8fafc;
+}

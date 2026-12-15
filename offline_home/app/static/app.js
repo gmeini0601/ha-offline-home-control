@@ -295,6 +295,7 @@
     ha_smoke: "Rauchmelder (Shelly Plus Smoke)",
     shelly_button: "Shelly Button1 (Taster)",
     ha_caretaker: "Smartphone-Hausmeister",
+    ha_system: "Home Assistant Server",
   };
 
   function isSwitchable(device) {
@@ -331,7 +332,8 @@
       device.type === "ha_pc" ||
       device.type === "ha_smoke" ||
       device.type === "shelly_button" ||
-      device.type === "ha_caretaker"
+      device.type === "ha_caretaker" ||
+      device.type === "ha_system"
     );
   }
 
@@ -345,6 +347,7 @@
       device.type === "ha_smoke" ||
       device.type === "shelly_button" ||
       device.type === "ha_caretaker" ||
+      device.type === "ha_system" ||
       hasCapability(device, "blu_gateway") ||
       hasCapability(device, "printer_ink") ||
       hasCapability(device, "router_guest_wifi")
@@ -473,6 +476,16 @@
       return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>
         <path d="m9 12 2 2 4-4"/>
+      </svg>`;
+    }
+
+    if (device.type === "ha_system") {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 10.5 12 3l9 7.5"/>
+        <path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/>
+        <circle cx="12" cy="14" r="2"/>
+        <path d="M12 16v5"/>
+        <path d="M9 17.5 12 15l3 2.5"/>
       </svg>`;
     }
 
@@ -1836,6 +1849,11 @@
           const sev = extra.enabled === false ? "paused" : (extra.overall_severity || "ok");
           tileClasses.push(`is-${sev}`);
         }
+        else if (device.type === "ha_system") {
+          tileClasses.push("type-ha-system");
+          const sev = !isOnline ? "error" : (extra.overall_severity || "ok");
+          tileClasses.push(`is-${sev}`);
+        }
         else if (!switchable) tileClasses.push("type-web");
         if (
           (device.type === "shelly_gen1" || device.type === "shelly_gen2") &&
@@ -2068,6 +2086,28 @@
               ? `<span class="tile-power" title="Alle Familien-Smartphones abwesend">🌙 Abwesend</span>`
               : `<span class="tile-power" title="Aktuell anwesende Familien-Smartphones">🏠 ${homeP}/${totalP}</span>`;
           }
+        } else if (device.type === "ha_system") {
+          if (!isOnline) {
+            stateLabel = "Offline · Nicht erreichbar";
+          } else {
+            const mParts = [];
+            if (extra.version) mParts.push(`v${extra.version}`);
+            if (typeof extra.cpu_percent === "number") {
+              mParts.push(`CPU ${Math.round(extra.cpu_percent)} %`);
+            }
+            if (typeof extra.memory_percent === "number") {
+              mParts.push(`RAM ${Math.round(extra.memory_percent)} %`);
+            }
+            if (typeof extra.cpu_temp_c === "number") {
+              mParts.push(`${extra.cpu_temp_c.toLocaleString("de-DE", { maximumFractionDigits: 0 })} °C`);
+            }
+            stateLabel = mParts.length ? mParts.join(" · ") : "Online";
+            if (typeof extra.disk_percent === "number") {
+              rightBadgeHtml = `<span class="tile-power" title="Speicherbelegung">💾 ${Math.round(extra.disk_percent)} %</span>`;
+            } else if (typeof extra.db_size_mb === "number") {
+              rightBadgeHtml = `<span class="tile-power" title="Datenbankgröße">🗄️ ${extra.db_size_mb.toLocaleString("de-DE", { maximumFractionDigits: 0 })} MB</span>`;
+            }
+          }
         } else {
           stateLabel = "Weboberfläche ↗";
         }
@@ -2191,6 +2231,17 @@
           } else {
             froniusTileBadge = `<span class="fronius-tile-badge is-ok">✅ Alles OK</span>`;
           }
+        } else if (device.type === "ha_system") {
+          if (!isOnline) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-error">🔴 Offline</span>`;
+          } else if ((extra.updates_count || 0) > 0) {
+            const uCnt = extra.updates_count;
+            froniusTileBadge = `<span class="fronius-tile-badge is-calibrating" title="Ausstehende Home-Assistant-Updates">⬆ ${uCnt} Update${uCnt === 1 ? "" : "s"}</span>`;
+          } else if ((extra.unavailable_count || 0) >= 5) {
+            froniusTileBadge = `<span class="fronius-tile-badge is-calibrating" title="Nicht verfügbare Entitäten in Home Assistant">⚠ ${extra.unavailable_count} offline</span>`;
+          } else {
+            froniusTileBadge = `<span class="fronius-tile-badge is-ok">● Online</span>`;
+          }
         } else if (
           (device.type === "shelly_gen1" || device.type === "shelly_gen2") &&
           extra.door_sensor_present
@@ -2275,6 +2326,23 @@
                 </svg>
               </button>`;
 
+        const haWebBtnHtml =
+          device.type === "ha_system"
+            ? `<button
+                type="button"
+                class="ha-web-btn"
+                data-web-url="${escapeHtml(device.web_url || "https://gmeini-ha.duckdns.org/")}"
+                aria-label="Home Assistant Weboberfläche öffnen"
+                title="Home Assistant öffnen (${escapeHtml(device.web_url || "https://gmeini-ha.duckdns.org/")})"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                  <polyline points="15 3 21 3 21 9"/>
+                  <line x1="10" y1="14" x2="21" y2="3"/>
+                </svg>
+              </button>`
+            : "";
+
         return `<article
           class="${tileClasses.join(" ")}"
           data-device-id="${escapeHtml(device.id)}"
@@ -2286,6 +2354,7 @@
             <div class="tile-icon" aria-hidden="true">${getDeviceIconSvg(device)}</div>
             <div class="tile-top-actions">
               ${newBadge}
+              ${haWebBtnHtml}
               ${detailButtonHtml}
               ${favButtonHtml}
               ${editButtonHtml}
@@ -5522,6 +5591,503 @@
     }
   }
 
+  let haSystemData = null;
+  let haSystemLoading = false;
+  let haSystemBusyAction = null;
+  let haSystemConfigCheck = null;
+
+  function formatHaSysDate(isoStr) {
+    if (!isoStr) return "–";
+    try {
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return String(isoStr);
+      return d.toLocaleString("de-DE", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch (_err) {
+      return String(isoStr);
+    }
+  }
+
+  async function fetchHaSystemData({ refresh = false } = {}) {
+    if (haSystemLoading) return;
+    haSystemLoading = true;
+    const curDev = activeDetailDeviceId
+      ? state.devices.find((d) => d.id === activeDetailDeviceId && d.type === "ha_system")
+      : null;
+    if (curDev) renderDetailModal(curDev);
+    try {
+      const resp = await fetch(`./api/ha-system${refresh ? "?refresh=1" : ""}`, {
+        cache: "no-store",
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const payload = await resp.json();
+      if (payload && payload.system) {
+        haSystemData = payload.system;
+      }
+    } catch (err) {
+      showToast(`Home-Assistant-Daten konnten nicht geladen werden: ${err.message}`, "error");
+    } finally {
+      haSystemLoading = false;
+      const activeDev = activeDetailDeviceId
+        ? state.devices.find((d) => d.id === activeDetailDeviceId && d.type === "ha_system")
+        : null;
+      if (activeDev) renderDetailModal(activeDev);
+    }
+  }
+
+  function renderHaSystemDetailHtml(device) {
+    const extra = device.extra || {};
+    const sys = haSystemData || {};
+    const core = sys.core || {};
+    const sup = sys.supervisor || {};
+    const osInfo = sys.os || {};
+    const host = sys.host || {};
+    const db = sys.database || {};
+    const entities = sys.entities || {};
+    const updates = Array.isArray(sys.updates) ? sys.updates : [];
+    const backups = sys.backups || {};
+    const addons = sys.addons || {};
+    const errLog = sys.error_log || {};
+    const automations = sys.automations || {};
+
+    const online = sys.checked_at ? Boolean(sys.online) : device.online !== false;
+    const webUrl = device.web_url || sys.web_url || "https://gmeini-ha.duckdns.org/";
+    const coreVer = core.version || extra.version || "–";
+    const cpuPct = typeof host.cpu_percent === "number" ? host.cpu_percent : extra.cpu_percent;
+    const memPct = typeof host.memory_percent === "number" ? host.memory_percent : extra.memory_percent;
+    const diskPct = typeof host.disk_percent === "number" ? host.disk_percent : extra.disk_percent;
+    const cpuTemp = typeof host.cpu_temp_c === "number" ? host.cpu_temp_c : extra.cpu_temp_c;
+    const dbMb = typeof db.size_mb === "number" ? db.size_mb : extra.db_size_mb;
+    const uptimeLbl = host.uptime_label || extra.uptime_label || "–";
+    const unavailCnt = typeof entities.unavailable_count === "number" ? entities.unavailable_count : (extra.unavailable_count || 0);
+    const totalEnt = typeof entities.total === "number" ? entities.total : (extra.entities_total || 0);
+    const unavailItems = Array.isArray(entities.unavailable_items) ? entities.unavailable_items : [];
+    const addonItems = Array.isArray(addons.items) ? addons.items : [];
+    const backupItems = Array.isArray(backups.items) ? backups.items : [];
+    const logEntries = Array.isArray(errLog.entries) ? errLog.entries : [];
+    const recentAutos = Array.isArray(automations.recent) ? automations.recent : [];
+
+    const fmtNum = (v, unit = "", digits = 1) =>
+      typeof v === "number"
+        ? `${v.toLocaleString("de-DE", { maximumFractionDigits: digits })}${unit}`
+        : "–";
+
+    const busy = Boolean(haSystemBusyAction);
+
+    // Header + Web-UI CTA
+    const headerHtml = `
+      <div class="ha-sys-hero">
+        <div class="ha-sys-hero-left">
+          <span class="ha-sys-pill ${online ? "is-ok" : "is-error"}">${online ? "● Online" : "● Offline"}</span>
+          <span class="ha-sys-ver">Core ${escapeHtml(coreVer)}</span>
+          ${haSystemLoading ? `<span class="ha-sys-loading">Lädt…</span>` : ""}
+        </div>
+        <div class="ha-sys-hero-actions">
+          <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="refresh" ${haSystemLoading ? "disabled" : ""}>
+            ↻ Aktualisieren
+          </button>
+          <a class="ha-sys-btn is-primary" href="${escapeHtml(webUrl)}" target="_blank" rel="noopener noreferrer">
+            Weboberfläche ↗
+          </a>
+        </div>
+      </div>
+    `;
+
+    // A. System & Health
+    const memSub =
+      typeof host.memory_used_mb === "number" && typeof host.memory_total_mb === "number"
+        ? `${Math.round(host.memory_used_mb)} / ${Math.round(host.memory_total_mb)} MB`
+        : "";
+    const diskSub =
+      typeof host.disk_free_gb === "number" && typeof host.disk_total_gb === "number"
+        ? `${host.disk_free_gb.toLocaleString("de-DE", { maximumFractionDigits: 1 })} GB frei`
+        : "";
+
+    const unavailListHtml = unavailItems.length
+      ? `<details class="ha-sys-details">
+          <summary>Nicht verfügbare Entitäten anzeigen (${unavailItems.length})</summary>
+          <div class="ha-sys-list">
+            ${unavailItems
+              .map(
+                (item) => `<div class="ha-sys-row">
+                  <div class="ha-sys-row-main">
+                    <span class="ha-sys-row-title">${escapeHtml(item.name || item.entity_id)}</span>
+                    <span class="ha-sys-row-sub">${escapeHtml(item.entity_id)}</span>
+                  </div>
+                  <span class="ha-sys-tag is-warn">${escapeHtml(item.state || "unavailable")}</span>
+                </div>`
+              )
+              .join("")}
+          </div>
+        </details>`
+      : "";
+
+    const sectionA = `
+      <section class="detail-section ha-sys-section">
+        <div class="ha-sys-section-title">A · System- &amp; Gesundheitsstatus</div>
+        <div class="ha-sys-metrics-grid">
+          <div class="ha-sys-metric">
+            <span class="ha-sys-metric-label">CPU</span>
+            <strong class="ha-sys-metric-val">${escapeHtml(fmtNum(cpuPct, " %", 0))}</strong>
+          </div>
+          <div class="ha-sys-metric ${typeof memPct === "number" && memPct >= 85 ? "is-warn" : ""}">
+            <span class="ha-sys-metric-label">RAM</span>
+            <strong class="ha-sys-metric-val">${escapeHtml(fmtNum(memPct, " %", 0))}</strong>
+            ${memSub ? `<span class="ha-sys-metric-sub">${escapeHtml(memSub)}</span>` : ""}
+          </div>
+          <div class="ha-sys-metric ${typeof diskPct === "number" && diskPct >= 85 ? "is-warn" : ""}">
+            <span class="ha-sys-metric-label">Speicher</span>
+            <strong class="ha-sys-metric-val">${escapeHtml(fmtNum(diskPct, " %", 0))}</strong>
+            ${diskSub ? `<span class="ha-sys-metric-sub">${escapeHtml(diskSub)}</span>` : ""}
+          </div>
+          <div class="ha-sys-metric ${typeof cpuTemp === "number" && cpuTemp >= 75 ? "is-warn" : ""}">
+            <span class="ha-sys-metric-label">CPU-Temp</span>
+            <strong class="ha-sys-metric-val">${escapeHtml(fmtNum(cpuTemp, " °C", 1))}</strong>
+          </div>
+          <div class="ha-sys-metric">
+            <span class="ha-sys-metric-label">Laufzeit</span>
+            <strong class="ha-sys-metric-val">${escapeHtml(uptimeLbl)}</strong>
+          </div>
+          <div class="ha-sys-metric">
+            <span class="ha-sys-metric-label">Datenbank</span>
+            <strong class="ha-sys-metric-val">${escapeHtml(fmtNum(dbMb, " MB", 1))}</strong>
+          </div>
+        </div>
+        <div class="ha-sys-meta-grid">
+          <div><span>HA Core</span><strong>${escapeHtml(coreVer)}</strong></div>
+          <div><span>Supervisor</span><strong>${escapeHtml(sup.version || (sup.available ? "Aktiv" : "–"))}</strong></div>
+          <div><span>HA OS</span><strong>${escapeHtml(osInfo.version || osInfo.operating_system || "–")}</strong></div>
+          <div><span>Host / Board</span><strong>${escapeHtml(osInfo.hostname || osInfo.board || core.machine || "–")}</strong></div>
+          <div><span>Entitäten</span><strong>${totalEnt} gesamt · ${unavailCnt} offline</strong></div>
+          <div><span>Web-URL</span><strong>${escapeHtml(webUrl.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</strong></div>
+        </div>
+        ${unavailListHtml}
+      </section>
+    `;
+
+    // B. Updates & Backups
+    const updatesHtml = updates.length
+      ? `<div class="ha-sys-list">
+          ${updates
+            .map(
+              (u) => `<div class="ha-sys-row">
+                <div class="ha-sys-row-main">
+                  <span class="ha-sys-row-title">${escapeHtml(u.title || u.id)}</span>
+                  <span class="ha-sys-row-sub">${escapeHtml(u.category || "Update")}</span>
+                </div>
+                <span class="ha-sys-tag is-info">${escapeHtml(u.installed_version || "?")} → ${escapeHtml(u.latest_version || "?")}</span>
+              </div>`
+            )
+            .join("")}
+        </div>`
+      : `<div class="ha-sys-empty">✅ Alle Systeme &amp; Add-ons sind aktuell.</div>`;
+
+    const latestBackup = backups.latest || null;
+    const backupMeta = latestBackup
+      ? `Letztes Backup: <strong>${escapeHtml(latestBackup.name)}</strong> (${escapeHtml(formatHaSysDate(latestBackup.date))}${typeof latestBackup.size_mb === "number" ? ` · ${latestBackup.size_mb.toLocaleString("de-DE", { maximumFractionDigits: 1 })} MB` : ""})`
+      : `${backups.count || 0} Backups vorhanden`;
+
+    const sectionB = `
+      <section class="detail-section ha-sys-section">
+        <div class="ha-sys-section-title">B · Updates (${updates.length}) &amp; Backups (${backups.count || 0})</div>
+        ${updatesHtml}
+        <div class="ha-sys-backup-bar">
+          <div class="ha-sys-backup-info">${backupMeta}</div>
+          <button type="button" class="ha-sys-btn is-accent" data-ha-sys-action="backup" ${busy ? "disabled" : ""}>
+            ${haSystemBusyAction === "backup" ? "⏳ Backup läuft…" : "💾 Voll-Backup erstellen"}
+          </button>
+        </div>
+        ${
+          backupItems.length > 1
+            ? `<details class="ha-sys-details">
+                <summary>Weitere Backups anzeigen (${backupItems.length})</summary>
+                <div class="ha-sys-list">
+                  ${backupItems
+                    .map(
+                      (b) => `<div class="ha-sys-row">
+                        <div class="ha-sys-row-main">
+                          <span class="ha-sys-row-title">${escapeHtml(b.name)}</span>
+                          <span class="ha-sys-row-sub">${escapeHtml(formatHaSysDate(b.date))} · ${escapeHtml(b.type || "full")}</span>
+                        </div>
+                        <span class="ha-sys-tag">${typeof b.size_mb === "number" ? `${b.size_mb.toLocaleString("de-DE", { maximumFractionDigits: 1 })} MB` : "–"}</span>
+                      </div>`
+                    )
+                    .join("")}
+                </div>
+              </details>`
+            : ""
+        }
+      </section>
+    `;
+
+    // C. Add-ons
+    const addonsListHtml = addonItems.length
+      ? `<div class="ha-sys-list ha-sys-addons-list">
+          ${addonItems
+            .map((a) => {
+              const running = Boolean(a.running);
+              const isSelf = Boolean(a.is_self);
+              return `<div class="ha-sys-row">
+                <div class="ha-sys-row-main">
+                  <span class="ha-sys-row-title">
+                    <span class="ha-sys-dot ${running ? "is-on" : "is-off"}"></span>
+                    ${escapeHtml(a.name)}
+                    ${a.update_available ? `<span class="ha-sys-tag is-info">⬆ ${escapeHtml(a.version_latest)}</span>` : ""}
+                  </span>
+                  <span class="ha-sys-row-sub">v${escapeHtml(a.version || "–")} · ${running ? "Läuft" : "Gestoppt"}</span>
+                </div>
+                <div class="ha-sys-addon-btns">
+                  ${
+                    running
+                      ? `<button type="button" class="ha-sys-mini-btn" data-ha-sys-action="addon" data-addon-slug="${escapeHtml(a.slug)}" data-addon-name="${escapeHtml(a.name)}" data-addon-cmd="restart" ${busy ? "disabled" : ""} title="Mit Admin-PIN neu starten">🔒 ↻</button>
+                         ${
+                           isSelf
+                             ? ""
+                             : `<button type="button" class="ha-sys-mini-btn is-danger" data-ha-sys-action="addon" data-addon-slug="${escapeHtml(a.slug)}" data-addon-name="${escapeHtml(a.name)}" data-addon-cmd="stop" ${busy ? "disabled" : ""} title="Mit Admin-PIN stoppen">🔒 ■</button>`
+                         }`
+                      : `<button type="button" class="ha-sys-mini-btn is-ok" data-ha-sys-action="addon" data-addon-slug="${escapeHtml(a.slug)}" data-addon-name="${escapeHtml(a.name)}" data-addon-cmd="start" ${busy ? "disabled" : ""} title="Add-on starten">▶ Start</button>`
+                  }
+                </div>
+              </div>`;
+            })
+            .join("")}
+        </div>`
+      : `<div class="ha-sys-empty">${sup.available ? "Keine Add-ons gefunden." : "Supervisor-API nicht aktiv – Add-on nach Update ggf. einmal neu starten."}</div>`;
+
+    const sectionC = `
+      <section class="detail-section ha-sys-section">
+        <div class="ha-sys-section-title">C · Add-ons (${addons.running || 0} aktiv · ${addons.stopped || 0} gestoppt)</div>
+        ${addonsListHtml}
+      </section>
+    `;
+
+    // D. Quick Actions & Maintenance
+    const checkBoxHtml = haSystemConfigCheck
+      ? `<div class="ha-sys-check-result ${haSystemConfigCheck.valid ? "is-ok" : "is-error"}">
+          <strong>${haSystemConfigCheck.valid ? "✅ Konfiguration ist gültig." : "❌ Konfigurationsfehler gefunden:"}</strong>
+          ${haSystemConfigCheck.errors ? `<pre>${escapeHtml(haSystemConfigCheck.errors)}</pre>` : ""}
+        </div>`
+      : "";
+
+    const sectionD = `
+      <section class="detail-section ha-sys-section">
+        <div class="ha-sys-section-title">D · Schnellaktionen &amp; Wartung</div>
+        <div class="ha-sys-action-group">
+          <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="check-config" ${busy ? "disabled" : ""}>
+            ${haSystemBusyAction === "check-config" ? "⏳ Prüfe…" : "✓ Konfiguration prüfen"}
+          </button>
+          <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="reload" data-reload-target="all" ${busy ? "disabled" : ""}>
+            ↻ Alle YAML neu laden
+          </button>
+          <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="reload" data-reload-target="automations" ${busy ? "disabled" : ""}>
+            ↻ Automationen
+          </button>
+          <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="reload" data-reload-target="scripts" ${busy ? "disabled" : ""}>
+            ↻ Skripte
+          </button>
+          <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="reload" data-reload-target="scenes" ${busy ? "disabled" : ""}>
+            ↻ Szenen
+          </button>
+          <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="reload" data-reload-target="templates" ${busy ? "disabled" : ""}>
+            ↻ Templates
+          </button>
+        </div>
+        ${checkBoxHtml}
+        <div class="ha-sys-danger-bar">
+          <button type="button" class="ha-sys-btn is-warn" data-ha-sys-action="restart-core" ${busy ? "disabled" : ""}>
+            🔒 HA Core neu starten
+          </button>
+          <button type="button" class="ha-sys-btn is-danger" data-ha-sys-action="reboot-host" ${busy ? "disabled" : ""}>
+            🔒 Host / Server neu starten
+          </button>
+        </div>
+      </section>
+    `;
+
+    // E. Diagnostics & Logs
+    const logsHtml = logEntries.length
+      ? `<div class="ha-sys-log-list">
+          ${logEntries
+            .map(
+              (entry) => `<div class="ha-sys-log-item is-${String(entry.level || "WARNING").toLowerCase()}">
+                <div class="ha-sys-log-head">
+                  <span class="ha-sys-tag ${entry.level === "ERROR" ? "is-error" : "is-warn"}">${escapeHtml(entry.level)}</span>
+                  <span class="ha-sys-log-ts">${escapeHtml(entry.timestamp || "")}</span>
+                  <span class="ha-sys-log-src">${escapeHtml(entry.source || "")}</span>
+                </div>
+                <div class="ha-sys-log-msg">${escapeHtml(entry.message || "")}</div>
+              </div>`
+            )
+            .join("")}
+        </div>`
+      : `<div class="ha-sys-empty">Keine aktuellen Fehler oder Warnungen im Log.</div>`;
+
+    const autosHtml = recentAutos.length
+      ? `<details class="ha-sys-details">
+          <summary>Letzte Automationen (${automations.active || 0} aktiv / ${automations.total || 0} gesamt)</summary>
+          <div class="ha-sys-list">
+            ${recentAutos
+              .map(
+                (au) => `<div class="ha-sys-row">
+                  <div class="ha-sys-row-main">
+                    <span class="ha-sys-row-title">${escapeHtml(au.name || au.entity_id)}</span>
+                    <span class="ha-sys-row-sub">${escapeHtml(au.entity_id)}</span>
+                  </div>
+                  <span class="ha-sys-tag">${escapeHtml(formatHaSysDate(au.last_triggered))}</span>
+                </div>`
+              )
+              .join("")}
+          </div>
+        </details>`
+      : "";
+
+    const sectionE = `
+      <section class="detail-section ha-sys-section">
+        <div class="ha-sys-section-title">E · Diagnose &amp; Logs (${errLog.error_count || 0} Fehler · ${errLog.warning_count || 0} Warnungen)</div>
+        <details class="ha-sys-details" ${logEntries.length > 0 ? "open" : ""}>
+          <summary>Letzte Fehler &amp; Warnungen (${logEntries.length})</summary>
+          ${logsHtml}
+        </details>
+        ${autosHtml}
+      </section>
+    `;
+
+    return `${headerHtml}${sectionA}${sectionB}${sectionC}${sectionD}${sectionE}`;
+  }
+
+  async function handleHaSystemAction(action, dataset) {
+    if (haSystemBusyAction && action !== "refresh") return;
+
+    if (action === "refresh") {
+      await fetchHaSystemData({ refresh: true });
+      showToast("Home-Assistant-Status aktualisiert.", "success");
+      return;
+    }
+
+    const rerender = () => {
+      const activeDev = activeDetailDeviceId
+        ? state.devices.find((d) => d.id === activeDetailDeviceId && d.type === "ha_system")
+        : null;
+      if (activeDev) renderDetailModal(activeDev);
+    };
+
+    const askPin = (label) => {
+      if (!window.confirm(`${label}\n\nWirklich ausführen?`)) return null;
+      const entered = window.prompt(`Admin-PIN für „${label}“ eingeben:`);
+      if (entered === null) return null;
+      const clean = String(entered).trim();
+      if (!clean) {
+        showToast("Bitte Admin-PIN eingeben.", "error");
+        return null;
+      }
+      return clean;
+    };
+
+    try {
+      if (action === "check-config") {
+        haSystemBusyAction = "check-config";
+        rerender();
+        const resp = await fetch("./api/ha-system/check-config", { method: "POST" });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        haSystemConfigCheck = data.check || null;
+        showToast(
+          haSystemConfigCheck && haSystemConfigCheck.valid
+            ? "Home-Assistant-Konfiguration ist gültig."
+            : "Konfigurationsfehler gefunden!",
+          haSystemConfigCheck && haSystemConfigCheck.valid ? "success" : "error"
+        );
+      } else if (action === "reload") {
+        const target = dataset.reloadTarget || "all";
+        haSystemBusyAction = `reload:${target}`;
+        rerender();
+        const resp = await fetch("./api/ha-system/reload", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        showToast(data.message || "Neu geladen.", "success");
+      } else if (action === "backup") {
+        if (!window.confirm("Jetzt ein vollständiges Home-Assistant-Backup erstellen?")) return;
+        haSystemBusyAction = "backup";
+        rerender();
+        const resp = await fetch("./api/ha-system/backup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        showToast(data.message || "Backup erstellt.", "success");
+        await fetchHaSystemData({ refresh: true });
+      } else if (action === "restart-core") {
+        const pin = askPin("Home Assistant Core neu starten");
+        if (!pin) return;
+        haSystemBusyAction = "restart-core";
+        rerender();
+        const resp = await fetch("./api/ha-system/restart-core", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        showToast(data.message || "Home Assistant Core wird neu gestartet…", "success");
+      } else if (action === "reboot-host") {
+        const pin = askPin("Host / Server komplett neu starten");
+        if (!pin) return;
+        haSystemBusyAction = "reboot-host";
+        rerender();
+        const resp = await fetch("./api/ha-system/reboot-host", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        showToast(data.message || "Host / Server wird neu gestartet…", "success");
+      } else if (action === "addon") {
+        const slug = dataset.addonSlug || "";
+        const name = dataset.addonName || slug;
+        const cmd = dataset.addonCmd || "";
+        let pin = "";
+        if (cmd === "stop" || cmd === "restart") {
+          const verb = cmd === "stop" ? "stoppen" : "neu starten";
+          const entered = askPin(`Add-on „${name}“ ${verb}`);
+          if (!entered) return;
+          pin = entered;
+        } else if (cmd === "start") {
+          if (!window.confirm(`Add-on „${name}“ starten?`)) return;
+        }
+        haSystemBusyAction = `addon:${slug}:${cmd}`;
+        rerender();
+        const resp = await fetch(
+          `./api/ha-system/addons/${encodeURIComponent(slug)}/${encodeURIComponent(cmd)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pin }),
+          }
+        );
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        showToast(data.message || "Add-on-Aktion ausgeführt.", "success");
+        await fetchHaSystemData({ refresh: true });
+      }
+    } catch (err) {
+      showToast(err.message || "Aktion fehlgeschlagen.", "error");
+    } finally {
+      haSystemBusyAction = null;
+      rerender();
+    }
+  }
+
   function openDetailModal(device) {
     if (!elDetailBackdrop || !device) return;
     if (device.type === "ha_caretaker") {
@@ -5559,6 +6125,10 @@
     }
 
     renderDetailModal(device, { resetScroll: true });
+    if (device.type === "ha_system") {
+      haSystemConfigCheck = null;
+      fetchHaSystemData({ refresh: true });
+    }
     elDetailBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
   }
@@ -5723,6 +6293,14 @@
       device.ip ? device.ip : null,
     ].filter(Boolean);
     elDetailSubtitle.textContent = parts.join(" · ");
+
+    if (device.type === "ha_system") {
+      elDetailBody.innerHTML = renderHaSystemDetailHtml(device);
+      if (prevScrollTop > 0) {
+        elDetailBody.scrollTop = prevScrollTop;
+      }
+      return;
+    }
 
     const sections = [];
 
@@ -8633,6 +9211,13 @@
     );
 
     elDetailBody.addEventListener("click", (event) => {
+      const haSysBtn = event.target.closest("[data-ha-sys-action]");
+      if (haSysBtn) {
+        event.preventDefault();
+        hapticTap();
+        handleHaSystemAction(haSysBtn.dataset.haSysAction, haSysBtn.dataset);
+        return;
+      }
       const lightTabBtn = event.target.closest("[data-light-tab]");
       if (lightTabBtn && activeDetailDeviceId) {
         const nextTab = lightTabBtn.dataset.lightTab === "white" ? "white" : "color";
@@ -9418,6 +10003,13 @@
   }
 
   function handleTileInteraction(target) {
+    const haWebBtn = target.closest(".ha-web-btn");
+    if (haWebBtn) {
+      const url = haWebBtn.dataset.webUrl || "https://gmeini-ha.duckdns.org/";
+      window.open(url, "_blank", "noopener,noreferrer");
+      hapticTap();
+      return;
+    }
     const detailBtn = target.closest(".detail-btn");
     if (detailBtn) {
       const dev = state.devices.find((d) => d.id === detailBtn.dataset.detailId);

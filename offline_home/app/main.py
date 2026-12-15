@@ -54,6 +54,7 @@ from .google_assistant import (
     write_google_pin,
 )
 from .ha_client import HomeAssistantClient
+from .ha_system import HASystemManager
 from .ha_ws import HAEventMonitor, build_doorbell_payload, proxy_camera_webrtc
 from .recorder import CameraRecorderManager
 from .scanner import collect_resync_enrichments, scan_network
@@ -151,6 +152,18 @@ class GoogleAssistantSaveRequest(BaseModel):
     sync: bool = True
 
 
+class HASystemReloadRequest(BaseModel):
+    target: str = "all"
+
+
+class HASystemBackupRequest(BaseModel):
+    name: str | None = None
+
+
+class HASystemPinActionRequest(BaseModel):
+    pin: str = ""
+
+
 class AppRuntime:
     """Container holding runtime services so tests can cleanly instantiate isolated apps."""
 
@@ -196,6 +209,14 @@ class AppRuntime:
             ws_bridge=self.ws_bridge,
             recorder=self.recorder,
             controllers=self.controllers,
+        )
+        self.ha_system = HASystemManager(
+            store=self.store,
+            ha_client=self.ha_client,
+            ws_bridge=self.ws_bridge,
+            supervisor_token=settings.supervisor_token,
+            supervisor_api_base=settings.supervisor_api_base,
+            ha_config_dir=settings.ha_config_dir,
         )
         self.scan_lock = asyncio.Lock()
         self.scanning = False
@@ -273,6 +294,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         await runtime.controllers.start()
         await runtime.recorder.start()
         await runtime.ha_events.start()
+        await runtime.ha_system.start()
         if runtime.ha_client.enabled:
             runtime._startup_camera_task = asyncio.create_task(
                 _sync_ha_cameras_background(), name="startup-ha-camera-sync"
@@ -293,6 +315,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                     await runtime._startup_camera_task
                 except asyncio.CancelledError:
                     pass
+            await runtime.ha_system.stop()
             await runtime.ha_events.stop()
             await runtime.recorder.stop()
             await runtime.controllers.stop()
@@ -402,6 +425,82 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         if not submitted or not hmac.compare_digest(submitted, expected):
             raise HTTPException(status_code=401, detail="Falsche PIN.")
         return {"valid": True}
+
+    def _verify_admin_pin_or_401(pin: str | None) -> None:
+        expected = runtime.settings.admin_pin.strip()
+        if not expected:
+            return
+        submitted = (pin or "").strip()
+        if not submitted or not hmac.compare_digest(submitted, expected):
+            raise HTTPException(status_code=401, detail="Falsche Admin-PIN.")
+
+    @application.get("/api/ha-system")
+    async def get_ha_system(refresh: bool = False) -> dict[str, Any]:
+        if refresh or not runtime.ha_system.latest_status.get("checked_at"):
+            status = await runtime.ha_system.refresh(include_logs=True)
+        else:
+            status = runtime.ha_system.latest_status
+        return {"system": status}
+
+    @application.post("/api/ha-system/check-config")
+    async def check_ha_config_api() -> dict[str, Any]:
+        try:
+            res = await runtime.ha_system.check_config()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", "check": res}
+
+    @application.post("/api/ha-system/reload")
+    async def reload_ha_target_api(body: HASystemReloadRequest) -> dict[str, Any]:
+        try:
+            res = await runtime.ha_system.reload_target(body.target)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", **res}
+
+    @application.post("/api/ha-system/backup")
+    async def create_ha_backup_api(body: HASystemBackupRequest | None = None) -> dict[str, Any]:
+        try:
+            res = await runtime.ha_system.create_backup(body.name if body else None)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", **res}
+
+    @application.post("/api/ha-system/restart-core")
+    async def restart_ha_core_api(body: HASystemPinActionRequest) -> dict[str, Any]:
+        _verify_admin_pin_or_401(body.pin)
+        try:
+            res = await runtime.ha_system.restart_core()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", **res}
+
+    @application.post("/api/ha-system/reboot-host")
+    async def reboot_ha_host_api(body: HASystemPinActionRequest) -> dict[str, Any]:
+        _verify_admin_pin_or_401(body.pin)
+        try:
+            res = await runtime.ha_system.reboot_host()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", **res}
+
+    @application.post("/api/ha-system/addons/{slug}/{action}")
+    async def ha_addon_action_api(
+        slug: str,
+        action: str,
+        body: HASystemPinActionRequest | None = None,
+    ) -> dict[str, Any]:
+        if action.strip().lower() in ("stop", "restart"):
+            _verify_admin_pin_or_401(body.pin if body else "")
+        try:
+            res = await runtime.ha_system.addon_action(slug, action)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", **res}
 
     @application.get("/api/energy")
     async def get_energy() -> dict[str, Any]:
