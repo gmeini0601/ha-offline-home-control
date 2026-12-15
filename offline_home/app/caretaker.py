@@ -1633,6 +1633,23 @@ def is_before_today_sunrise(
     return bool(elev is not None and elev < -0.5 and now_local.hour < 12)
 
 
+def is_timestamp_before_today(raw_ts: Any, now_local: datetime) -> bool:
+    """Return True if ISO timestamp `raw_ts` falls on a local calendar date earlier than `now_local`."""
+    if not raw_ts:
+        return False
+    try:
+        s = str(raw_ts).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        local_dt = dt.astimezone(now_local.tzinfo) if now_local.tzinfo else dt
+        return local_dt.date() < now_local.date()
+    except (TypeError, ValueError):
+        return False
+
+
 def resolve_pv_day_kwh(
     fronius_devs: list[Device],
     state_map: list[dict[str, Any]] | dict[str, dict[str, Any]] | None,
@@ -1662,7 +1679,14 @@ def resolve_pv_day_kwh(
         if total_pv_w <= 15.0:
             return 0.0
 
-    return round(sum(float((d.extra or {}).get("day_kwh") or 0.0) for d in fronius_devs), 1)
+    return round(
+        sum(
+            float((d.extra or {}).get("day_kwh") or 0.0)
+            for d in fronius_devs
+            if not is_timestamp_before_today(d.last_seen, now_local)
+        ),
+        1,
+    )
 
 
 def _find_outdoor_temp(

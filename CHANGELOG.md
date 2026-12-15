@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.29.2
+- **Nacht-Bereinigung für schlafende Fronius-Wechselrichter (`controllers.py`, `caretaker.py`):**
+  - Da klassische Symo-Wechselrichter nach Sonnenuntergang komplett abschalten (`last_seen` bleibt vom Vortag, z. B. 16:01 Uhr), setzt `_clear_stale_sleeping_fronius_day_kwh()` am Folgetag einen noch gespeicherten Vortages-`day_kwh`-Wert auf `0,0 kWh` zurück und merkt ihn für den ersten Aufwach-Poll vor, ohne `online` oder `last_seen` anzufassen.
+  - `resolve_pv_day_kwh()` ignoriert im Offline-Fallback ebenfalls Wechselrichter, deren `last_seen` von einem früheren Kalendertag stammt (`is_timestamp_before_today`).
+
 ## 1.29.1
 - **Nacht-Fix für PV-Tagesertrag & getrennte BYD-Tageswerte (`caretaker.py`, `controllers.py`, `app.js`):**
   - **Ursache behoben:** Der klassische `Fronius Symo 12.5-3-m` setzt `E_Day` um Mitternacht nicht zurück, sondern meldet nachts noch den Vortageswert (z. B. `3,2 kWh`), während der `GEN24` über die lokale Solar-API `E_Day: null` liefert. Dadurch wirkte es im Morgenbericht so, als hätte die PV-Anlage nachts schon Strom erzeugt.

@@ -9608,3 +9608,83 @@ def test_caretaker_v1291_pv_day_kwh_and_symo_overnight_stale() -> None:
     app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
     assert "byd_discharge_day_kwh" in app_js
 
+
+@pytest.mark.asyncio
+async def test_caretaker_v1292_sleeping_symo_day_kwh_cleared(tmp_path: Path) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.caretaker import is_timestamp_before_today, resolve_pv_day_kwh
+    from app.controllers import ClientWSManager, DeviceControllerManager, sanitize_fronius_day_kwh
+
+    tz = ZoneInfo("Europe/Berlin")
+    t_0615 = datetime(2026, 12, 15, 6, 15, tzinfo=tz)
+
+    assert is_timestamp_before_today("2026-12-14T15:01:30+00:00", t_0615) is True
+    assert is_timestamp_before_today("2026-12-15T05:39:07+00:00", t_0615) is False
+    assert is_timestamp_before_today(None, t_0615) is False
+
+    # resolve_pv_day_kwh offline ignores sleeping Symo with yesterday's last_seen
+    symo = Device(
+        id="symo-1",
+        ip="192.168.178.62",
+        type="fronius",
+        name="Fronius Symo 12.5-3-m",
+        visible=True,
+        online=True,
+        last_seen="2026-12-14T15:01:30+00:00",
+        power_w=0.0,
+        extra={"pv_w": 0.0, "day_kwh": 3.24},
+    )
+    assert resolve_pv_day_kwh([symo], {}, t_0615) == 0.0
+
+    # DeviceControllerManager._clear_stale_sleeping_fronius_day_kwh clears persisted day_kwh
+    # without altering last_seen / online and seeds _fronius_day_tracker against sunrise stale value
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    await store.merge_scan_results([symo])
+    saved_symo = await store.get_device("symo-1")
+    assert saved_symo is not None
+    saved_symo.last_seen = "2026-12-14T15:01:30+00:00"
+    await store.update_runtime_state(
+        "symo-1",
+        online=True,
+        power_w=0.0,
+        extra={"day_kwh": 3.24, "pv_w": 0.0},
+        persist=True,
+    )
+    # Restore yesterday's last_seen after update_runtime_state(online=True) stamped now
+    async with store._lock:
+        store._devices["symo-1"].last_seen = "2026-12-14T15:01:30+00:00"
+        store._write_atomic_sync()
+
+    mgr = DeviceControllerManager(
+        store=store,
+        ws_bridge=ClientWSManager(),
+        ha_client=HomeAssistantClient(None),
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+    )
+    cur_symo = await store.get_device("symo-1")
+    assert cur_symo is not None
+    await mgr._clear_stale_sleeping_fronius_day_kwh(cur_symo, now_local=t_0615)
+
+    after = await store.get_device("symo-1")
+    assert after is not None
+    assert after.extra["day_kwh"] == 0.0
+    assert after.online is True
+    assert after.last_seen == "2026-12-14T15:01:30+00:00"
+
+    # First wake-up poll returning stale 3.24 stays 0.0 because _fronius_day_tracker was seeded
+    assert (
+        sanitize_fronius_day_kwh(
+            "symo-1",
+            raw_day_kwh=3.24,
+            pv_w=10.0,
+            now_local=datetime(2026, 12, 15, 8, 5, tzinfo=tz),
+            tracker=mgr._fronius_day_tracker,
+            ha_states={},
+        )
+        == 0.0
+    )
+

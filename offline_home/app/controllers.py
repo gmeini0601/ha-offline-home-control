@@ -68,6 +68,7 @@ from .caretaker import (
     _local_now,
     compute_door_open,
     is_before_today_sunrise,
+    is_timestamp_before_today,
     state_map_from,
 )
 from .storage import Device, DeviceControlRequest, DeviceStore, utc_now_iso
@@ -1511,6 +1512,39 @@ class DeviceControllerManager:
         except Exception:  # noqa: BLE001
             return None
 
+    async def _clear_stale_sleeping_fronius_day_kwh(
+        self, device: Device, *, now_local: datetime | None = None
+    ) -> None:
+        now_l = now_local or _local_now()
+        old_day = (device.extra or {}).get("day_kwh")
+        if (
+            isinstance(old_day, (int, float))
+            and not isinstance(old_day, bool)
+            and old_day > 0.0
+            and is_timestamp_before_today(device.last_seen, now_l)
+        ):
+            today = now_l.strftime("%Y-%m-%d")
+            self._fronius_day_tracker[device.id] = {
+                "date": today,
+                "stale_raw": float(old_day),
+                "reset_seen": False,
+                "reset_observed": False,
+                "last_raw": float(old_day),
+            }
+            updated, changed = await self.store.update_runtime_state(
+                device.id,
+                power_w=0.0,
+                extra={"day_kwh": 0.0, "pv_w": 0.0},
+                persist=True,
+            )
+            if updated and changed:
+                await self.ws_bridge.broadcast(
+                    {
+                        "type": "device_update",
+                        "device": updated.model_dump(mode="json"),
+                    }
+                )
+
     async def _poll_single_fronius(self, device: Device) -> None:
         if not self._http_session:
             return
@@ -1521,6 +1555,7 @@ class DeviceControllerManager:
                 url, timeout=aiohttp.ClientTimeout(total=2.5)
             ) as resp:
                 if resp.status != 200:
+                    await self._clear_stale_sleeping_fronius_day_kwh(device)
                     return
                 data = await resp.json(content_type=None)
                 if not isinstance(data, dict):
@@ -1643,7 +1678,7 @@ class DeviceControllerManager:
                             }
                         )
         except Exception:  # noqa: BLE001
-            pass
+            await self._clear_stale_sleeping_fronius_day_kwh(device)
 
     async def _govee_poll_loop(self) -> None:
         """Poll local Govee LAN devices every 6s via UDP 4003/4002 for live status, brightness & color."""
