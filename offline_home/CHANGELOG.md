@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.33.0
+- **Smarte Garagen-Aufnahmen (`recorder.py`, `app.js`, `styles.css`):** 25-Sek.-Tor-Nachweis bleibt erhalten und verlängert sich bei **BLU Garage**-Bewegung (bzw. Tor-Öffnung während BLU-Clip) dynamisch um **+20 Sek. bis max. 60 Sek.**; automatische Archiv-Hochstufung auf **`🚪🏃 Tor + Bewegung`** (`garage_door_motion`); `blu_motion` wird nach einem leeren Tor-Clip nie mehr vom 30-Sek.-Cooldown blockiert.
+- **Hausmeister Garagentor-Sicherheit (`caretaker.py`):** Live-**BLU Garage**-Prüfung direkt nach der TTS-Vorwarnung bricht das automatische Schließen bei Betreten sofort (< 1 s) ab; reine leere `garage_door`-Clips werden nicht mehr als Bewegung gewertet.
+- **Hilfe, KI & Doku (`help_registry.py`, `DOCS.md`, `test_offline_home.py`):** Alle Hilfetexte, KI-Wissensindex und Unit-Tests auf Stand **v1.33.0** aktualisiert.
+
 ## 1.32.0
 - **Einheitliches Hilfe-Standardkonzept & Single Source of Truth (`help_registry.py`, `main.py`, `index.html`, `app.js`, `styles.css`):**
   - Neue zentrale **`help_registry.py`** + **`GET /api/help`** (mit `localStorage`-Offline-Cache) als gemeinsame Datenquelle für alle UI-Hilfen und die Offline Home KI.

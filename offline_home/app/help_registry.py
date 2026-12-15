@@ -182,8 +182,8 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
                 "heading": "⏺ Sofort-Aufnahme (< 1 Sek.) & Doppel-Clip-Schutz",
                 "items": [
                     "<strong>⏺ Manuell aufnehmen:</strong> Speichert sofort einen MP4-Clip lokal in der Galerie <em>🎬 Kamera-Aufnahmen</em>.",
-                    "<strong>Garage Sofort-Trigger (BLU Garage &amp; Tor-Kontakte):</strong> Erkennt der <em>BLU Garage</em> Bewegungsmelder Bewegung (auch bei geschlossenem Tor) oder öffnet Garagentor 1/2, startet der 25-Sek.-Clip der Garagen-Kamera in <strong>unter 1 Sekunde</strong> statt erst nach Nest-Cloud-Latenz.",
-                    "<strong>1 sauberer Clip pro Ereignis:</strong> Welcher lokale Trigger zuerst feuert, startet die Aufnahme — direkt nachfolgende BLU-/Tor- oder verspätete Nest-Events (inkl. Nest-Pre-Roll) werden innerhalb des Cooldowns unterdrückt.",
+                    "<strong>Garage Sofort-Trigger &amp; dynamische Verlängerung:</strong> Erkennt <em>BLU Garage</em> Bewegung oder öffnet Garagentor 1/2, startet der 25-Sek.-Clip in <strong>unter 1 Sekunde</strong>. Tritt während des Clips weitere Bewegung am <em>BLU Garage</em> auf (oder öffnet das Tor während eines BLU-Clips), verlängert sich der laufende Clip automatisch um <strong>+20 Sek. bis max. 60 Sek.</strong>",
+                    "<strong>Kein Cooldown-Blocker &amp; Doppel-Clip-Schutz:</strong> Folgt nach einem leeren 25-Sek.-Tor-Clip direkt Bewegung am <em>BLU Garage</em> (auch innerhalb der 30-Sek.-Sperrzeit), startet sofort ein neuer Clip. Verspätete Nest-Events (inkl. Nest-Pre-Roll) werden während aktiver/verlängerter Aufnahme zuverlässig unterdrückt.",
                     "<strong>Automatisches Vorlauf-Archiv:</strong> Bei Bewegung, Person oder Türklingeln an anderen Nest-Kameras sichert Offline Home automatisch einen Clip inklusive Vorlauf.",
                 ],
             },
@@ -216,13 +216,18 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
             "aufbewahrung",
             "löschen",
             "download",
+            "verlängerung",
+            "tor + bewegung",
+            "ferngesteuert",
+            "blu garage",
         ],
         "blocks": [
             {
                 "heading": "🏷️ Auslöser-Badges verstehen",
                 "items": [
-                    "<strong>📡 BLU Bewegung:</strong> Sofort-Clip der Garagen-Kamera ausgelöst durch den lokalen Sensor <em>BLU Garage</em> (&lt; 1 Sek. Reaktionszeit).",
-                    "<strong>🚪 Garagentor:</strong> Sofort-Clip gestartet beim Öffnen von Garagentor 1 oder Garagentor 2.",
+                    "<strong>🚪🏃 Tor + Bewegung:</strong> Garagentor-Clip, während dessen echte Bewegung über <em>BLU Garage</em> erkannt wurde — dynamisch verlängert (+20 Sek. ab Bewegung, bis max. 60 Sek.).",
+                    "<strong>🚪 Garagentor:</strong> Reiner 25-Sek.-Öffnungsnachweis von Garagentor 1 oder 2 (z. B. ferngesteuert geöffnet, ohne dass während des Clips jemand die Garage betrat).",
+                    "<strong>📡 BLU Bewegung:</strong> Sofort-Clip der Garagen-Kamera ausgelöst durch den lokalen Sensor <em>BLU Garage</em> (&lt; 1 Sek. Reaktionszeit, bei anhaltender Bewegung bis max. 60 Sek. verlängert; startet nach einem leeren Tor-Clip ohne Cooldown-Pause).",
                     "<strong>🔔 Klingel / 🚶 Person / ⚡ Bewegung:</strong> Clips durch Nest-Türklingel, Personen- oder Bewegungserkennung (inkl. Vorlauf-Archiv).",
                     "<strong>⏺ Manuell:</strong> Von dir per Hand aus der Kamera-Live-Ansicht gestarteter Clip.",
                 ],
@@ -272,8 +277,8 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
                 "heading": "🛡️ Garagentor-Sicherheitskette (BLU Garage + Kamera + Nest Mini)",
                 "items": [
                     "<strong>Magnetsensoren:</strong> Beide Tore melden lokal über die Shelly-Add-ons <em>Geschlossen</em> oder <em>OFFEN</em> (bei vertauschter Polarität im Einstellungs-Tab <em>Kontakt invertieren</em> aktivieren).",
-                    "<strong>Kombi-Timer „Jüngste Bewegung gewinnt“:</strong> Solange der <em>BLU Garage</em> (<code>binary_sensor.bthome_sensor_2019_bewegung</code>) Bewegung meldet, bleibt die Ruhezeit auf <strong>0 Min.</strong> und das Schließen ist blockiert. Danach zählt die kürzeste Ruhezeit aus BLU Garage, Nest-Kamera und letzter Aufnahme — fällt BLU aus, übernimmt automatisch die Kamera allein.",
-                    "<strong>Sprach-Vorwarnung &amp; Reversierschutz:</strong> Vor dem Schließimpuls warnt optional Nest Mini / Flur Hub per Ansage. Nach dem Impuls prüft der Hausmeister nach der Nachprüfzeit (Standard 60 s) erneut — bleibt das Tor wegen eines Hindernisses offen, folgt ein Notfall-Push statt eines blinden zweiten Impulses.",
+                    "<strong>Kombi-Timer „Jüngste Bewegung gewinnt“:</strong> Solange der <em>BLU Garage</em> (<code>binary_sensor.bthome_sensor_2019_bewegung</code>) Bewegung meldet, bleibt die Ruhezeit auf <strong>0 Min.</strong> und das Schließen ist blockiert. Danach zählt die kürzeste Ruhezeit aus BLU Garage, Nest-Kamera und echten Bewegungs-Clips (reine leere <code>Garagentor</code>-Öffnungsnachweise setzen den Timer nicht fälschlich zurück) — fällt BLU aus, übernimmt automatisch die Kamera allein.",
+                    "<strong>Sprach-Vorwarnung, BLU-Abbruch &amp; Reversierschutz:</strong> Vor dem Schließimpuls warnt optional Nest Mini / Flur Hub per Ansage. Unmittelbar vor dem Impuls prüft der Hausmeister sowohl <em>BLU Garage</em> (&lt; 1 Sek.) als auch die Nest-Kamera live — ein Betreten während der Vorwarnung bricht das Schließen sofort ab. Nach dem Impuls prüft der Hausmeister nach der Nachprüfzeit (Standard 60 s) erneut — bleibt das Tor wegen eines Hindernisses offen, folgt ein Notfall-Push statt eines blinden zweiten Impulses.",
                 ],
             },
             {
@@ -882,7 +887,7 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
                 "items": [
                     "<strong>Lokaler Einzelimpuls:</strong> Ein Tipp löst den kurzen Taster-Impuls direkt lokal am Shelly aus — auch ohne Internet.",
                     "<strong>Echter Torstand (Magnetkontakt):</strong> Zeigt direkt auf der Kachel und hier im Detail <em>🔓 Tor OFFEN</em> oder <em>🔒 Geschlossen</em>.",
-                    "<strong>Sofort-Aufnahme &amp; Hausmeister:</strong> Beim Öffnen startet automatisch ein Sofort-Clip der Garagen-Kamera; der Hausmeister überwacht das offene Tor gemeinsam mit <em>BLU Garage</em> &amp; Kamera.",
+                    "<strong>Sofort-Aufnahme &amp; Hausmeister:</strong> Beim Öffnen startet automatisch ein 25-Sek.-Öffnungsnachweis der Garagen-Kamera (verlängert sich bei <em>BLU Garage</em>-Bewegung automatisch auf bis zu 60 Sek. als <em>🚪🏃 Tor + Bewegung</em>). Der Hausmeister überwacht das offene Tor gemeinsam mit <em>BLU Garage</em> &amp; Kamera und bricht ein automatisches Schließen bei Bewegung während der Vorwarnung sofort ab.",
                 ],
             },
         ],

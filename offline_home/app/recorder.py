@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ TRIGGER_LABELS: dict[str, str] = {
     "motion": "Bewegung",
     "blu_motion": "BLU Bewegung",
     "garage_door": "Garagentor",
+    "garage_door_motion": "Tor + Bewegung",
     "manual": "Manuell",
     "preroll_doorbell": "Klingeln · Vorlauf",
     "preroll_person": "Person · Vorlauf",
@@ -42,6 +44,18 @@ GARAGE_DOOR_CONTACT_ENTITIES: tuple[str, ...] = (
 _WEBRTC_CONFIG_TTL_SECONDS = 600.0
 _ICE_MAX_GATHER_SECONDS = 0.9
 _ICE_POST_SRFLX_GRACE_SECONDS = 0.12
+RECORDING_EXTENSION_SECONDS = 20
+RECORDING_MAX_DURATION_SECONDS = 60
+
+
+@dataclass
+class _ActiveRecording:
+    camera_id: str
+    trigger: str
+    started_mono: float
+    deadline_mono: float
+    max_deadline_mono: float
+    extended_count: int = 0
 
 _EVENT_SUFFIX_RE = re.compile(
     r"_(bewegung|klingeln|motion|doorbell|person|chime|sound|geraeusch)$",
@@ -342,7 +356,9 @@ class CameraRecorderManager:
         self.trigger_mode = trigger_mode
 
         self._active_cameras: set[str] = set()
+        self._active_sessions: dict[str, _ActiveRecording] = {}
         self._last_started: dict[str, float] = {}
+        self._last_started_trigger: dict[str, str] = {}
         self._tasks: set[asyncio.Task] = set()
         self._cleanup_task: asyncio.Task | None = None
         self._warmup_task: asyncio.Task | None = None
@@ -407,6 +423,7 @@ class CameraRecorderManager:
             await asyncio.gather(*self._tasks, return_exceptions=True)
             self._tasks.clear()
         self._active_cameras.clear()
+        self._active_sessions.clear()
 
     def _sync_device_map_from_store(self, devices: list[Device]) -> None:
         for dev in devices:
@@ -580,6 +597,9 @@ class CameraRecorderManager:
         now_mono = time.monotonic()
         is_local_garage_trigger = trigger_kind in ("blu_motion", "garage_door")
         if is_local_garage_trigger:
+            if camera_id in self._active_sessions:
+                if self._extend_active_recording(camera_id, trigger=trigger_kind, now_mono=now_mono):
+                    return True
             webrtc_scheduled = self._schedule_recording(
                 camera_id,
                 trigger=trigger_kind,
@@ -779,6 +799,64 @@ class CameraRecorderManager:
             respect_cooldown=False,
         )
 
+    def _extend_active_recording(
+        self,
+        camera_id: str,
+        *,
+        trigger: str,
+        now_mono: float | None = None,
+    ) -> bool:
+        """Dynamically extend a running recording on BLU Garage / door activity (up to max cap)."""
+        session = self._active_sessions.get(camera_id)
+        if session is None:
+            return False
+
+        now = now_mono if now_mono is not None else time.monotonic()
+        should_extend = False
+        upgraded = False
+
+        if trigger == "blu_motion" and session.trigger in (
+            "garage_door",
+            "garage_door_motion",
+            "blu_motion",
+            "motion",
+            "person",
+        ):
+            should_extend = True
+            if session.trigger == "garage_door":
+                session.trigger = "garage_door_motion"
+                upgraded = True
+        elif trigger == "garage_door" and session.trigger in ("blu_motion", "garage_door_motion"):
+            should_extend = True
+            if session.trigger == "blu_motion":
+                session.trigger = "garage_door_motion"
+                upgraded = True
+
+        if not should_extend:
+            return False
+
+        new_deadline = min(session.max_deadline_mono, now + float(RECORDING_EXTENSION_SECONDS))
+        extended = False
+        if new_deadline > session.deadline_mono:
+            session.deadline_mono = new_deadline
+            session.extended_count += 1
+            extended = True
+
+        self._last_local_trigger[camera_id] = now
+        self._last_started_trigger[camera_id] = session.trigger
+
+        if extended or upgraded:
+            remaining = max(0.0, session.deadline_mono - now)
+            logger.info(
+                "Laufende Aufnahme für %s dynamisch verlängert (Event: %s -> Auslöser: %s, Restzeit: %.0fs, Verlängerungen: %d).",
+                camera_id,
+                trigger,
+                TRIGGER_LABELS.get(session.trigger, session.trigger),
+                remaining,
+                session.extended_count,
+            )
+        return True
+
     def _schedule_recording(
         self,
         camera_id: str,
@@ -794,7 +872,9 @@ class CameraRecorderManager:
         now = time.monotonic()
         if respect_cooldown:
             last = self._last_started.get(camera_id, 0.0)
-            if now - last < self.cooldown_seconds:
+            last_trig = self._last_started_trigger.get(camera_id, "")
+            bypass_for_blu_after_door = trigger == "blu_motion" and last_trig == "garage_door"
+            if not bypass_for_blu_after_door and (now - last < self.cooldown_seconds):
                 logger.debug(
                     "Aufnahme für %s im Cooldown (%.0fs/%ds) — überspringe (%s).",
                     camera_id,
@@ -803,11 +883,33 @@ class CameraRecorderManager:
                     trigger,
                 )
                 return False
+            if bypass_for_blu_after_door and (now - last < self.cooldown_seconds):
+                logger.info(
+                    "Cooldown für %s übersprungen: BLU Garage startet sofort nach Garagentor-Clip (%.1fs nach Tor-Öffnung).",
+                    camera_id,
+                    now - last,
+                )
 
+        safe_trigger = trigger if trigger in TRIGGER_LABELS else "motion"
+        max_dur = max(RECORDING_MAX_DURATION_SECONDS, int(duration_seconds))
+        session = _ActiveRecording(
+            camera_id=camera_id,
+            trigger=safe_trigger,
+            started_mono=now,
+            deadline_mono=now + float(duration_seconds),
+            max_deadline_mono=now + float(max_dur),
+        )
         self._active_cameras.add(camera_id)
+        self._active_sessions[camera_id] = session
         self._last_started[camera_id] = now
+        self._last_started_trigger[camera_id] = safe_trigger
         task = asyncio.create_task(
-            self._run_recording_job(camera_id, trigger=trigger, duration_seconds=duration_seconds),
+            self._run_recording_job(
+                camera_id,
+                trigger=safe_trigger,
+                duration_seconds=duration_seconds,
+                session=session,
+            ),
             name=f"rec-{camera_id}",
         )
         self._tasks.add(task)
@@ -820,21 +922,20 @@ class CameraRecorderManager:
         *,
         trigger: str,
         duration_seconds: int,
+        session: _ActiveRecording | None = None,
     ) -> None:
         self.recordings_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         slug = _camera_slug(camera_id)
         safe_trigger = trigger if trigger in TRIGGER_LABELS else "motion"
-        final_name = f"{stamp}__{slug}__{safe_trigger}.mp4"
-        final_path = self.recordings_dir / final_name
         part_path = self.recordings_dir / f".{stamp}__{slug}__{safe_trigger}.part.mp4"
 
         logger.info(
-            "Starte Kamera-Aufnahme: %s (Auslöser: %s, Dauer: %ds) -> %s",
+            "Starte Kamera-Aufnahme: %s (Auslöser: %s, Dauer: %ds, max. %ds)",
             camera_id,
             TRIGGER_LABELS.get(safe_trigger, safe_trigger),
             duration_seconds,
-            final_name,
+            max(RECORDING_MAX_DURATION_SECONDS, int(duration_seconds)),
         )
         await self.ws_bridge.broadcast(
             {
@@ -850,15 +951,21 @@ class CameraRecorderManager:
                 camera_id=camera_id,
                 output_path=part_path,
                 duration_seconds=duration_seconds,
+                session=session,
             )
+            final_trigger = session.trigger if session is not None else safe_trigger
+            final_trigger = final_trigger if final_trigger in TRIGGER_LABELS else safe_trigger
+            final_name = f"{stamp}__{slug}__{final_trigger}.mp4"
+            final_path = self.recordings_dir / final_name
             if ok and part_path.is_file() and part_path.stat().st_size > 4096:
                 os.replace(part_path, final_path)
                 devices = await self.store.list_devices()
                 saved_meta = self._build_entry(final_path, devices)
                 logger.info(
-                    "Kamera-Aufnahme gespeichert: %s (%.1f KB)",
+                    "Kamera-Aufnahme gespeichert: %s (%.1f KB%s)",
                     final_name,
                     final_path.stat().st_size / 1024.0,
+                    f", {session.extended_count}× verlängert" if (session and session.extended_count) else "",
                 )
             else:
                 logger.warning("Kamera-Aufnahme für %s lieferte keine gültigen Daten.", camera_id)
@@ -874,6 +981,10 @@ class CameraRecorderManager:
                 part_path.unlink(missing_ok=True)
         finally:
             self._active_cameras.discard(camera_id)
+            if session is not None:
+                if self._active_sessions.get(camera_id) is session:
+                    self._active_sessions.pop(camera_id, None)
+                self._last_started_trigger[camera_id] = session.trigger
             await self.ws_bridge.broadcast(
                 {
                     "type": "recording_status",
@@ -888,6 +999,7 @@ class CameraRecorderManager:
         camera_id: str,
         output_path: Path,
         duration_seconds: int,
+        session: _ActiveRecording | None = None,
     ) -> bool:
         """Connect to Home Assistant WebRTC API using aiortc (Turbo startup) and write MP4."""
         from aiortc import (
@@ -1042,11 +1154,30 @@ class CameraRecorderManager:
                 "ja" if used_cached_cfg else "nein",
             )
 
-            # Record for the configured duration (or until shutdown)
-            try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=float(duration_seconds))
-            except asyncio.TimeoutError:
-                pass
+            # Record for the configured (and dynamically extendable) duration or until shutdown
+            if session is not None:
+                t_ready = time.monotonic()
+                max_dur = max(RECORDING_MAX_DURATION_SECONDS, int(duration_seconds))
+                session.max_deadline_mono = t_ready + float(max_dur)
+                base_deadline = t_ready + float(duration_seconds)
+                if session.deadline_mono < base_deadline:
+                    session.deadline_mono = base_deadline
+                if session.deadline_mono > session.max_deadline_mono:
+                    session.deadline_mono = session.max_deadline_mono
+
+                while not self._stop_event.is_set():
+                    remaining = session.deadline_mono - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=min(remaining, 1.0))
+                    except asyncio.TimeoutError:
+                        continue
+            else:
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=float(duration_seconds))
+                except asyncio.TimeoutError:
+                    pass
 
             return tracks_received > 0
         finally:

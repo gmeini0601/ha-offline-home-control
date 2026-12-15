@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.33.0
+- **Smarte Garagen-Aufnahmen — dynamische Clip-Verlängerung, Cooldown-Bypass & Archiv-Badge (`recorder.py`, `app.js`, `styles.css`):**
+  - **Dynamische Verlängerung (+20 s bis max. 60 s):** Jeder `garage_door`-Clip bleibt als 25-Sek.-Öffnungsnachweis erhalten. Erkennt **BLU Garage** während der laufenden Aufnahme echte Bewegung (oder öffnet das Tor während einer laufenden `blu_motion`-Aufnahme), verlängert sich der laufende Clip nahtlos um **+20 Sek. ab Ereignis** bis maximal **60 Sek.** — kein Abreißen mehr beim späten Einfahren oder Aussteigen.
+  - **Kein Cooldown-Blocker nach leerem Tor-Clip:** Betritt jemand die Garage erst nach Ende des 25-Sek.-Tor-Clips innerhalb der 30-Sek.-Sperrzeit, überspringt `blu_motion` den `garage_door`-Cooldown und startet sofort (< 1 s) eine neue Aufnahme. Regulärer Cooldown zwischen gleichartigen Events sowie Nest-Duplikat-Unterdrückung bleiben aktiv.
+  - **Klare Archiv-Kennzeichnung (`🚪🏃 Tor + Bewegung`):** Wird ein Tor-Clip durch **BLU Garage** verlängert (oder ein BLU-Clip durch Tor-Öffnung), wird der gespeicherte Clip automatisch als **`garage_door_motion`** (`🚪🏃 Tor + Bewegung`) mit eigener Akzent-Badge im Archiv gespeichert — leere Öffnungsnachweise bleiben auf einen Blick als `🚪 Garagentor` erkennbar.
+- **Hausmeister Garagentor-Automatik — BLU-Garage-Sicherheitsabbruch & Aktivitätstrennung (`caretaker.py`):**
+  - **Sofort-Abbruch bei Bewegung während der Vorwarnung:** Unmittelbar vor dem Schließimpuls (nach der TTS-Vorwarnung) prüft `_safe_close_garage_door` zusätzlich zur Nest-Kamera nun auch **BLU Garage** live über die HA-API (`< 1 Sek.` Reaktionszeit) und bricht das Schließen sofort mit Notfall-Push ab, falls jemand die Garage betritt.
+  - **Saubere Trennung von Tor-Nachweis und Bewegung:** `_get_last_garage_recording_ts()` wertet reine `garage_door`-Öffnungsnachweise nicht mehr fälschlich als Bewegung — nur bestätigte Bewegungs-Clips (`blu_motion`, `garage_door_motion`, `motion`, `person`, `preroll_*`) zählen für die Ruhezeit.
+- **Hilfe, KI, Doku & Tests synchronisiert (`help_registry.py`, `DOCS.md`, `test_offline_home.py`):**
+  - Hilfetexte (`camera`, `recordings`, `caretaker`, `garage_door_shelly`), Offline- & Gemini-KI-Wissensindex, `DOCS.md` und 5 neue Unit-Tests auf Stand **v1.33.0** aktualisiert.
+
 ## 1.32.0
 - **Einheitliches Hilfe-Standardkonzept & Single Source of Truth (`help_registry.py`, `main.py`, `index.html`, `app.js`, `styles.css`):**
   - Neue zentrale **`help_registry.py`** + **`GET /api/help`** (mit `localStorage`-Offline-Cache) als gemeinsame Datenquelle für alle UI-Hilfen und die Offline Home KI — alle älteren, verstreuten Hilfetexte in `app.js` abgelöst und auf Stand **v1.32.0** gebracht (inkl. *BLU Garage* Sofort-Aufnahme, Hausmeister Kombi-Timer, Stufe-3 KI-Richter, 14-Tage-Berichts-Bereinigung).

@@ -2717,7 +2717,7 @@ def evaluate_caretaker_snapshot(
         is_evening_window = cur_min_of_day >= ev_min_of_day or cur_min_of_day < 360
 
         # Combined activity timer ("most recent motion wins"):
-        # 1) Local Shelly BLU Motion (Reserve) (< 1s latency, active "on" = 0 min quiet)
+        # 1) Local Shelly BLU Garage (< 1s latency, active "on" = 0 min quiet)
         blu_entity_id = str(
             ga_cfg.get("motion_entity_id") or "binary_sensor.bthome_sensor_2019_bewegung"
         ).strip()
@@ -2805,9 +2805,9 @@ def evaluate_caretaker_snapshot(
                     any_open_alert = True
                     if effective_quiet_min is not None:
                         if blu_available and cam_quiet_min is not None:
-                            cam_hint = f" · BLU & Kamera seit {int(effective_quiet_min)} Min. ohne Bewegung"
+                            cam_hint = f" · BLU Garage & Kamera seit {int(effective_quiet_min)} Min. ohne Bewegung"
                         elif blu_available:
-                            cam_hint = f" · BLU Motion seit {int(effective_quiet_min)} Min. ohne Bewegung"
+                            cam_hint = f" · BLU Garage seit {int(effective_quiet_min)} Min. ohne Bewegung"
                         else:
                             cam_hint = f" · Kamera seit {int(effective_quiet_min)} Min. ohne Bewegung (BLU offline)"
                     else:
@@ -2840,7 +2840,7 @@ def evaluate_caretaker_snapshot(
                 else:
                     req_q = evening_min if is_evening_window else float(inact_min)
                     if blu_active:
-                        open_info_names.append(f"{gd.name} ({int(open_min)} Min. · BLU Motion aktiv)")
+                        open_info_names.append(f"{gd.name} ({int(open_min)} Min. · BLU Garage aktiv)")
                     elif effective_quiet_min is not None and effective_quiet_min < req_q:
                         src_lbl = "BLU" if (blu_quiet_min is not None and (cam_quiet_min is None or blu_quiet_min <= cam_quiet_min)) else "Kamera"
                         open_info_names.append(f"{gd.name} ({int(open_min)} Min. · {src_lbl}-Bewegung vor {int(effective_quiet_min)} Min.)")
@@ -4403,6 +4403,11 @@ class CaretakerEngine:
                 cam_id = str(rec.get("camera_id") or "").lower()
                 if "garage" not in cam_id:
                     continue
+                # Pure garage_door opening-proof clips contain no confirmed motion inside the garage;
+                # only real motion clips (blu_motion, garage_door_motion, motion, person, preroll_*) count.
+                trig = str(rec.get("trigger") or "").strip().lower()
+                if trig == "garage_door":
+                    continue
                 ts = _parse_iso_ts(rec.get("created_at"))
                 if ts is None and rec.get("mtime"):
                     try:
@@ -4564,6 +4569,13 @@ class CaretakerEngine:
         self.persistence.save_sync()
 
         motion_before = str((ha_states.get("event.garage_garage_camera_bewegung") or {}).get("state") or "")
+        blu_entity_id = str(
+            ga_cfg.get("motion_entity_id") or "binary_sensor.bthome_sensor_2019_bewegung"
+        ).strip()
+        blu_before_obj = ha_states.get(blu_entity_id) if blu_entity_id else None
+        blu_before_changed = (
+            str(blu_before_obj.get("last_changed") or "") if isinstance(blu_before_obj, dict) else ""
+        )
         delay_s = int(ga_cfg.get("tts_delay_s", 8))
 
         if ga_cfg.get("tts_enabled", True) and (ga_cfg.get("tts_players") or []):
@@ -4575,12 +4587,44 @@ class CaretakerEngine:
             await self.speak_tts_warning(session, ha_states, message=spoken_msg)
             await asyncio.sleep(max(1, delay_s))
 
-        # Re-check door sensor and camera motion right before triggering impulse
+        # Re-check door sensor, local BLU Garage (< 1s), and Nest camera motion right before triggering impulse
         after_dev = await self.device_store.get_device(fresh.id) or fresh
         if not (after_dev.extra or {}).get("door_open"):
             self.append_event("info", fresh.name, "Tor wurde inzwischen manuell geschlossen.")
             return
         if getattr(self.ha_client, "enabled", False):
+            # 1) Fast local BLU Garage PIR re-check (< 1s latency)
+            if blu_entity_id:
+                blu_res = await self.ha_client._request(
+                    session, "GET", f"/states/{blu_entity_id}", timeout=4.0
+                )
+                if blu_res and blu_res[0] == 200:
+                    blu_obj = blu_res[1]
+                    if isinstance(blu_obj, str):
+                        try:
+                            blu_obj = json.loads(blu_obj)
+                        except json.JSONDecodeError:
+                            blu_obj = None
+                    if isinstance(blu_obj, dict):
+                        blu_state_after = str(blu_obj.get("state") or "").strip().lower()
+                        blu_changed_after = str(blu_obj.get("last_changed") or "")
+                        if blu_state_after == "on" or (
+                            blu_changed_after and blu_before_changed and blu_changed_after != blu_before_changed
+                        ):
+                            msg = f"Schließen von {fresh.name} abgebrochen: Bewegung am Sensor BLU Garage erkannt!"
+                            self.append_event("warning", fresh.name, msg, severity="warning")
+                            await self.send_push(
+                                session,
+                                title=f"⚠️ {fresh.name}: Schließen abgebrochen",
+                                message=msg,
+                                emergency=True,
+                                tag=f"hausmeister_garage_{fresh.id}",
+                                watcher_id="garage_doors",
+                                device_id=fresh.id,
+                            )
+                            return
+
+            # 2) Nest Garage camera motion re-check (fallback)
             st_res = await self.ha_client._request(
                 session, "GET", "/states/event.garage_garage_camera_bewegung", timeout=4.0
             )

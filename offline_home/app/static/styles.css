@@ -2241,6 +2241,11 @@ body.family-locked #family-mode-btn {
   color: #7dd3fc;
 }
 
+.recording-trigger-pill.garage-motion {
+  background: rgba(52, 211, 153, 0.22);
+  color: #6ee7b7;
+}
+
 .recording-size {
   font-size: 0.7rem;
   color: var(--text-muted);
@@ -3221,6 +3226,11 @@ html[data-theme="light"] .recording-trigger-pill.person {
 html[data-theme="light"] .recording-trigger-pill.preroll {
   background: #e0f2fe;
   color: #0369a1;
+}
+
+html[data-theme="light"] .recording-trigger-pill.garage-motion {
+  background: #d1fae5;
+  color: #065f46;
 }
 
 html[data-theme="light"] .empty-state {

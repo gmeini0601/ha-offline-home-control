@@ -4476,6 +4476,7 @@
     if (trigger === "person" || trigger === "preroll_person") return "🚶";
     if (trigger === "blu_motion") return "📡";
     if (trigger === "garage_door") return "🚪";
+    if (trigger === "garage_door_motion") return "🚪🏃";
     if (trigger === "manual") return "⏺";
     return "⚡";
   }
@@ -4534,9 +4535,11 @@
           ? "preroll"
           : item.trigger === "doorbell"
             ? "doorbell"
-            : item.trigger === "person"
-              ? "person"
-              : "";
+            : item.trigger === "garage_door_motion"
+              ? "garage-motion"
+              : item.trigger === "person"
+                ? "person"
+                : "";
         return `<button type="button" class="recording-item ${active ? "active" : ""}" data-rec-file="${escapeHtml(
           item.filename
         )}">

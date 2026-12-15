@@ -9942,4 +9942,365 @@ def test_voice_ai_knows_new_sensors_and_app_help() -> None:
     assert "Alles unauffällig" in parse_voice_command_offline("Was meldet der Hausmeister?", devices).reply
 
 
+@pytest.mark.asyncio
+async def test_recorder_dynamic_extension_and_garage_door_motion_upgrade(tmp_path: Path) -> None:
+    """v1.33.0: Active garage_door clip extends on BLU Garage motion (+20s, cap 60s) and upgrades label."""
+    from typing import Any
+
+    from app.controllers import ClientWSManager
+    from app.recorder import (
+        RECORDING_EXTENSION_SECONDS,
+        RECORDING_MAX_DURATION_SECONDS,
+        TRIGGER_LABELS,
+        CameraRecorder,
+    )
+
+    assert TRIGGER_LABELS["garage_door_motion"] == "Tor + Bewegung"
+
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    await store.merge_scan_results(
+        [
+            Device(
+                id="camera.garage_garage_camera",
+                ip="127.0.0.1",
+                type="ha_camera",
+                name="Garage Camera",
+                room="Garage",
+                ha_entity_id="camera.garage_garage_camera",
+                visible=True,
+                online=True,
+            )
+        ]
+    )
+
+    rec = CameraRecorder(
+        recordings_dir=tmp_path / "recordings",
+        token="test-token",
+        api_base="http://supervisor/core/api",
+        store=store,
+        ws_bridge=ClientWSManager(),
+        enabled=True,
+        duration_seconds=25,
+        cooldown_seconds=30,
+    )
+
+    started_evt = asyncio.Event()
+    release_evt = asyncio.Event()
+    captured_sessions: list[Any] = []
+
+    async def fake_record_webrtc_clip(*, camera_id: str, output_path: Path, duration_seconds: int, session: Any = None) -> bool:
+        captured_sessions.append(session)
+        output_path.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"X" * 6000)
+        started_evt.set()
+        await release_evt.wait()
+        return True
+
+    rec._record_webrtc_clip = fake_record_webrtc_clip  # type: ignore[method-assign]
+
+    # 1) Garage door opens -> starts garage_door clip
+    ok_door = await rec.on_ha_event(
+        "state_changed",
+        {
+            "entity_id": "binary_sensor.garagentor_1_kontakt",
+            "old_state": {"state": "off"},
+            "new_state": {"state": "on"},
+        },
+    )
+    assert ok_door is True
+    await asyncio.wait_for(started_evt.wait(), timeout=2.0)
+    session = captured_sessions[0]
+    assert session.trigger == "garage_door"
+    initial_deadline = session.deadline_mono
+
+    # 2) BLU Garage fires at t+18s -> extends deadline by +20s (capped at 60s) and upgrades trigger
+    later = session.started_mono + 18.0
+    extended = rec._extend_active_recording(
+        "camera.garage_garage_camera",
+        trigger="blu_motion",
+        now_mono=later,
+    )
+    assert extended is True
+    assert session.trigger == "garage_door_motion"
+    assert session.extended_count == 1
+    assert session.deadline_mono == min(session.max_deadline_mono, later + RECORDING_EXTENSION_SECONDS)
+    assert session.deadline_mono > initial_deadline
+
+    # 3) Repeated BLU motion near cap cannot exceed 60s max duration
+    very_late = session.started_mono + 55.0
+    rec._extend_active_recording(
+        "camera.garage_garage_camera",
+        trigger="blu_motion",
+        now_mono=very_late,
+    )
+    assert session.deadline_mono == session.started_mono + RECORDING_MAX_DURATION_SECONDS
+
+    # 4) Release clip -> saved filename uses upgraded garage_door_motion trigger
+    release_evt.set()
+    await asyncio.gather(*list(rec._tasks))
+    files = list((tmp_path / "recordings").glob("*.mp4"))
+    assert len(files) == 1
+    assert files[0].name.endswith("__garage_door_motion.mp4")
+
+
+@pytest.mark.asyncio
+async def test_recorder_blu_motion_bypasses_garage_door_cooldown(tmp_path: Path) -> None:
+    """v1.33.0: BLU Garage immediately starts after an empty garage_door clip even within 30s cooldown."""
+    from typing import Any
+
+    from app.controllers import ClientWSManager
+    from app.recorder import CameraRecorder
+
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    await store.merge_scan_results(
+        [
+            Device(
+                id="camera.garage_garage_camera",
+                ip="127.0.0.1",
+                type="ha_camera",
+                name="Garage Camera",
+                room="Garage",
+                ha_entity_id="camera.garage_garage_camera",
+                visible=True,
+                online=True,
+            )
+        ]
+    )
+
+    rec = CameraRecorder(
+        recordings_dir=tmp_path / "recordings",
+        token="test-token",
+        api_base="http://supervisor/core/api",
+        store=store,
+        ws_bridge=ClientWSManager(),
+        enabled=True,
+        duration_seconds=25,
+        cooldown_seconds=30,
+    )
+
+    async def fast_clip(*, camera_id: str, output_path: Path, duration_seconds: int, session: Any = None) -> bool:
+        output_path.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"Y" * 6000)
+        return True
+
+    rec._record_webrtc_clip = fast_clip  # type: ignore[method-assign]
+
+    # 1) Empty garage_door clip completes immediately (no motion during clip)
+    assert await rec.on_ha_event(
+        "state_changed",
+        {
+            "entity_id": "binary_sensor.garagentor_1_kontakt",
+            "old_state": {"state": "off"},
+            "new_state": {"state": "on"},
+        },
+    )
+    await asyncio.gather(*list(rec._tasks))
+
+    # 2) Second garage_door within 30s cooldown IS still blocked
+    assert not await rec.on_ha_event(
+        "state_changed",
+        {
+            "entity_id": "binary_sensor.garagentor_2_kontakt",
+            "old_state": {"state": "off"},
+            "new_state": {"state": "on"},
+        },
+    )
+
+    # 3) BLU Garage within 30s after empty garage_door bypasses cooldown and starts immediately
+    assert await rec.on_ha_event(
+        "state_changed",
+        {
+            "entity_id": "binary_sensor.bthome_sensor_2019_bewegung",
+            "old_state": {"state": "off"},
+            "new_state": {"state": "on"},
+        },
+    )
+    await asyncio.gather(*list(rec._tasks))
+
+    # 4) Second BLU Garage immediately after a blu_motion clip IS blocked by regular cooldown
+    assert not await rec.on_ha_event(
+        "state_changed",
+        {
+            "entity_id": "binary_sensor.bthome_sensor_2019_bewegung",
+            "old_state": {"state": "off"},
+            "new_state": {"state": "on"},
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_recorder_blu_motion_extended_by_garage_door(tmp_path: Path) -> None:
+    """v1.33.0: Opening garage door during an active blu_motion clip extends and upgrades to garage_door_motion."""
+    from typing import Any
+
+    from app.controllers import ClientWSManager
+    from app.recorder import CameraRecorder
+
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    await store.merge_scan_results(
+        [
+            Device(
+                id="camera.garage_garage_camera",
+                ip="127.0.0.1",
+                type="ha_camera",
+                name="Garage Camera",
+                room="Garage",
+                ha_entity_id="camera.garage_garage_camera",
+                visible=True,
+                online=True,
+            )
+        ]
+    )
+
+    rec = CameraRecorder(
+        recordings_dir=tmp_path / "recordings",
+        token="test-token",
+        api_base="http://supervisor/core/api",
+        store=store,
+        ws_bridge=ClientWSManager(),
+        enabled=True,
+        duration_seconds=25,
+        cooldown_seconds=30,
+    )
+
+    started_evt = asyncio.Event()
+    release_evt = asyncio.Event()
+    sessions: list[Any] = []
+
+    async def fake_clip(*, camera_id: str, output_path: Path, duration_seconds: int, session: Any = None) -> bool:
+        sessions.append(session)
+        output_path.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"Z" * 6000)
+        started_evt.set()
+        await release_evt.wait()
+        return True
+
+    rec._record_webrtc_clip = fake_clip  # type: ignore[method-assign]
+
+    assert await rec.on_ha_event(
+        "state_changed",
+        {
+            "entity_id": "binary_sensor.bthome_sensor_2019_bewegung",
+            "old_state": {"state": "off"},
+            "new_state": {"state": "on"},
+        },
+    )
+    await asyncio.wait_for(started_evt.wait(), timeout=2.0)
+    assert sessions[0].trigger == "blu_motion"
+
+    # Garage door opens during active blu_motion clip -> upgrades to garage_door_motion
+    assert await rec.on_ha_event(
+        "state_changed",
+        {
+            "entity_id": "binary_sensor.garagentor_1_kontakt",
+            "old_state": {"state": "off"},
+            "new_state": {"state": "on"},
+        },
+    )
+    assert sessions[0].trigger == "garage_door_motion"
+
+    release_evt.set()
+    await asyncio.gather(*list(rec._tasks))
+    files = list((tmp_path / "recordings").glob("*.mp4"))
+    assert len(files) == 1
+    assert files[0].name.endswith("__garage_door_motion.mp4")
+
+
+@pytest.mark.asyncio
+async def test_caretaker_ignores_empty_garage_door_clip_and_aborts_close_on_blu_motion(tmp_path: Path) -> None:
+    """v1.33.0: Caretaker ignores empty garage_door clips as motion and aborts auto-close on BLU Garage activity."""
+    from datetime import datetime, timezone
+    from typing import Any
+
+    from app.caretaker import CaretakerEngine
+
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    door_dev = Device(
+        id="garage_door_1",
+        ip="192.168.178.51",
+        type="shelly_gen2",
+        name="Garagentor 1",
+        room="Garage",
+        visible=True,
+        online=True,
+        extra={"door_sensor_present": True, "door_open": True},
+    )
+    await store.merge_scan_results([door_dev])
+
+    controlled: list[tuple[str, Any]] = []
+
+    async def fake_control(dev: Device, req: Any) -> Device:
+        controlled.append((dev.id, req))
+        return dev
+
+    class DummyHAClient:
+        enabled = True
+
+        async def _request(self, session: Any, method: str, path: str, timeout: float = 4.0) -> tuple[int, dict[str, Any]]:
+            if path.endswith("binary_sensor.bthome_sensor_2019_bewegung"):
+                return 200, {
+                    "state": "on",
+                    "last_changed": "2026-12-15T18:10:05+00:00",
+                }
+            if path.endswith("event.garage_garage_camera_bewegung"):
+                return 200, {"state": "2026-12-15T17:40:00+00:00"}
+            return 404, {}
+
+    engine = CaretakerEngine(
+        store_path=tmp_path / "caretaker.json",
+        device_store=store,
+        ha_client=DummyHAClient(),
+        control_device_fn=fake_control,
+    )
+
+    # 1) _get_last_garage_recording_ts ignores pure garage_door clips, counts blu_motion & garage_door_motion
+    class DummyRecorder:
+        def list_recordings(self) -> list[dict[str, Any]]:
+            return [
+                {
+                    "camera_id": "camera.garage_garage_camera",
+                    "trigger": "garage_door",
+                    "created_at": "2026-12-15T18:05:00+00:00",
+                },
+                {
+                    "camera_id": "camera.garage_garage_camera",
+                    "trigger": "garage_door_motion",
+                    "created_at": "2026-12-15T17:50:00+00:00",
+                },
+            ]
+
+    engine.recorder = DummyRecorder()
+    last_ts = await engine._get_last_garage_recording_ts()
+    assert last_ts == datetime(2026, 12, 15, 17, 50, 0, tzinfo=timezone.utc).timestamp()
+
+    # 2) _safe_close_garage_door aborts when BLU Garage switches to "on" during TTS pre-warning
+    pushes: list[dict[str, Any]] = []
+
+    async def fake_push(session: Any, **kwargs: Any) -> None:
+        pushes.append(kwargs)
+
+    engine.send_push = fake_push  # type: ignore[method-assign]
+
+    ha_states = {
+        "event.garage_garage_camera_bewegung": {"state": "2026-12-15T17:40:00+00:00"},
+        "binary_sensor.bthome_sensor_2019_bewegung": {
+            "state": "off",
+            "last_changed": "2026-12-15T17:40:00+00:00",
+        },
+    }
+    await engine._safe_close_garage_door(
+        session=None,  # type: ignore[arg-type]
+        door_dev=door_dev,
+        ha_states=ha_states,
+        ga_cfg={
+            "tts_enabled": False,
+            "motion_entity_id": "binary_sensor.bthome_sensor_2019_bewegung",
+        },
+    )
+    assert controlled == []
+    assert any("BLU Garage" in str(p.get("message") or "") for p in pushes)
+
+
+
 
