@@ -202,6 +202,15 @@ class AppRuntime:
             trigger_mode=settings.recording_triggers,
         )
         self.controllers.set_recorder(self.recorder)
+        self.recorder.set_garage_motion_entity_fn(
+            lambda: (
+                (self.controllers.caretaker.persistence.config.get("garage") or {}).get(
+                    "motion_entity_id"
+                )
+                if getattr(self.controllers, "caretaker", None) is not None
+                else None
+            )
+        )
         self.ha_events = HAEventMonitor(
             token=settings.supervisor_token,
             api_base=settings.supervisor_api_base,

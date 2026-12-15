@@ -25,11 +25,19 @@ TRIGGER_LABELS: dict[str, str] = {
     "doorbell": "Klingeln",
     "person": "Person",
     "motion": "Bewegung",
+    "blu_motion": "BLU Bewegung",
+    "garage_door": "Garagentor",
     "manual": "Manuell",
     "preroll_doorbell": "Klingeln · Vorlauf",
     "preroll_person": "Person · Vorlauf",
     "preroll_motion": "Bewegung · Vorlauf",
 }
+
+DEFAULT_GARAGE_MOTION_ENTITY_ID = "binary_sensor.bthome_sensor_2019_bewegung"
+GARAGE_DOOR_CONTACT_ENTITIES: tuple[str, ...] = (
+    "binary_sensor.garagentor_1_kontakt",
+    "binary_sensor.garagentor_2_kontakt",
+)
 
 _WEBRTC_CONFIG_TTL_SECONDS = 600.0
 _ICE_MAX_GATHER_SECONDS = 0.9
@@ -128,6 +136,20 @@ def _match_camera_by_ha_device_id(
     return None
 
 
+def _find_garage_camera(devices: list[Device]) -> Device | None:
+    """Locate the Garage camera (prefers camera.garage_garage_camera, then any ha_camera with 'garage')."""
+    cameras = [d for d in devices if d.type == "ha_camera"]
+    for cam in cameras:
+        cid = (cam.ha_entity_id or cam.id or "").lower()
+        if cid == "camera.garage_garage_camera":
+            return cam
+    for cam in cameras:
+        haystack = f"{cam.ha_entity_id or ''} {cam.id} {cam.name} {cam.room}".lower()
+        if "garage" in haystack:
+            return cam
+    return None
+
+
 def classify_camera_event(
     event_type: str,
     event_data: dict[str, Any],
@@ -135,6 +157,7 @@ def classify_camera_event(
     *,
     trigger_mode: str = "all",
     device_to_camera: dict[str, str] | None = None,
+    garage_motion_entity_id: str | None = DEFAULT_GARAGE_MOTION_ENTITY_ID,
 ) -> tuple[str | None, str]:
     """Return (camera_entity_id, trigger_kind) if an HA event should trigger recording."""
     if not isinstance(event_data, dict):
@@ -145,9 +168,6 @@ def classify_camera_event(
 
     if event_type == "state_changed":
         entity_id = str(event_data.get("entity_id") or "")
-        if not entity_id.startswith("event."):
-            return None, ""
-
         old_state = event_data.get("old_state")
         new_state = event_data.get("new_state")
         if not isinstance(old_state, dict) or not isinstance(new_state, dict):
@@ -158,10 +178,29 @@ def classify_camera_event(
         if not new_val or new_val in ("unknown", "unavailable", "none") or new_val == old_val:
             return None, ""
 
+        # Instant local Garage triggers (< 1s latency): BLU Motion (Reserve) & Garage Door 1/2 contacts
+        blu_eid = (garage_motion_entity_id or "").strip().lower()
+        eid_lower = entity_id.lower()
+        if blu_eid and eid_lower == blu_eid:
+            if new_val == "on" and old_val != "on":
+                cam = _find_garage_camera(devices)
+                if cam is not None:
+                    return cam.ha_entity_id or cam.id, "blu_motion"
+            return None, ""
+
+        if eid_lower in GARAGE_DOOR_CONTACT_ENTITIES:
+            if new_val == "on" and old_val == "off":
+                cam = _find_garage_camera(devices)
+                if cam is not None:
+                    return cam.ha_entity_id or cam.id, "garage_door"
+            return None, ""
+
+        if not entity_id.startswith("event."):
+            return None, ""
+
         attrs = new_state.get("attributes") or {}
         device_class = str(attrs.get("device_class") or "").lower()
         ev_subtype = str(attrs.get("event_type") or "").lower()
-        eid_lower = entity_id.lower()
         friendly = str(attrs.get("friendly_name") or "")
 
         if (
@@ -315,6 +354,21 @@ class CameraRecorderManager:
         self._webrtc_config_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._seen_nest_events: dict[str, float] = {}
         self._preroll_404_streak: dict[str, int] = {}
+        self._garage_motion_entity_fn: Any = None
+        self._last_local_trigger: dict[str, float] = {}
+
+    def set_garage_motion_entity_fn(self, fn: Any) -> None:
+        self._garage_motion_entity_fn = fn
+
+    def _get_garage_motion_entity_id(self) -> str:
+        if callable(self._garage_motion_entity_fn):
+            try:
+                val = str(self._garage_motion_entity_fn() or "").strip()
+                if val:
+                    return val
+            except Exception:  # noqa: BLE001
+                pass
+        return DEFAULT_GARAGE_MOTION_ENTITY_ID
 
     @property
     def active_cameras(self) -> list[str]:
@@ -511,14 +565,39 @@ class CameraRecorderManager:
         devices = await self.store.list_devices()
         self._sync_device_map_from_store(devices)
 
+        garage_motion_eid = self._get_garage_motion_entity_id()
         camera_id, trigger_kind = classify_camera_event(
             event_type,
             event_data,
             devices,
             trigger_mode=self.trigger_mode,
             device_to_camera=self._device_to_camera,
+            garage_motion_entity_id=garage_motion_eid,
         )
         if not camera_id or not trigger_kind:
+            return False
+
+        now_mono = time.monotonic()
+        is_local_garage_trigger = trigger_kind in ("blu_motion", "garage_door")
+        if is_local_garage_trigger:
+            webrtc_scheduled = self._schedule_recording(
+                camera_id,
+                trigger=trigger_kind,
+                duration_seconds=self.duration_seconds,
+                respect_cooldown=True,
+            )
+            if webrtc_scheduled:
+                self._last_local_trigger[camera_id] = now_mono
+            return webrtc_scheduled
+
+        # Suppress duplicate Nest clips if a local BLU Motion / Garage Door clip just started within cooldown
+        last_local = self._last_local_trigger.get(camera_id, 0.0)
+        if camera_id in self._active_cameras or (now_mono - last_local) < self.cooldown_seconds:
+            logger.debug(
+                "Nest-Event (%s) für %s unterdrückt — lokaler Sofort-Clip läuft bereits oder im Cooldown.",
+                trigger_kind,
+                camera_id,
+            )
             return False
 
         preroll_scheduled = False

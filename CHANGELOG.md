@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.31.0
+- **Garage BLU Motion & Tor-Kontakte: Sofort-Aufnahme (< 1 Sek.) & präziser Hausmeister-Kombi-Timer (`recorder.py`, `main.py`, `caretaker.py`, `app.js`):**
+  - **Sofortige Kamera-Aufnahme ohne Cloud-Verzögerung:** Sobald der **Shelly BLU Motion (Reserve)** (`binary_sensor.bthome_sensor_2019_bewegung`) von `off` auf `on` wechselt (unabhängig vom Torstatus) oder **Garagentor 1/2** öffnet (`binary_sensor.garagentor_1_kontakt` / `binary_sensor.garagentor_2_kontakt`), startet der lokale 25-Sekunden-WebRTC-Clip der Garagen-Kamera sofort in unter 1 Sekunde statt erst nach 10–30 Sekunden Nest-Cloud-Latenz.
+  - **1 sauberer Clip pro Ereignis (Doppel-Clip-Unterdrückung):** Welcher lokale Trigger zuerst auslöst (Tor oder BLU Motion), startet den Clip; direkt nachfolgende BLU-/Tor- oder nachzüglerische Nest-Events (inkl. Nest-Pre-Roll) werden während aktiver Aufnahme bzw. innerhalb des 30-Sekunden-Cooldowns unterdrückt.
+  - **Hausmeister `garage_doors` Kombi-Timer („jüngste Bewegung gewinnt“):**
+    - Solange BLU Motion aktiv (`on`) ist, bleibt die Ruhezeit auf `0 Min.` — das automatische Schließen wird zuverlässig blockiert.
+    - Ist BLU Motion wieder `off`, zählt das Minimum aus BLU-Ruhezeit, Nest-Kamera-Bewegung und letzter lokaler Garagen-Aufnahme.
+    - Fail-Safe: Bei `unavailable`/`unknown` des BLU Motion übernimmt nahtlos die Kamera allein.
+  - **UI-Erweiterungen:** Neues Einstellungsfeld *„Bewegungssensor (Garage)“* in den Hausmeister-Einstellungen (`garage.motion_entity_id`) sowie neue Trigger-Badges (`📡 BLU Bewegung`, `🚪 Garagentor`) in der Aufnahmen-Liste.
+
 ## 1.30.1
 - **Home Assistant Kachel – Hilfe (`?`) & Fix für Abschnitt D „Schnellaktionen & Wartung“ (`app.js`, `styles.css`):**
   - **Hilfe-Button (`?`) neben dem Schließen-`X`:** Vollständige integrierte Hilfe für die Home-Assistant-Kachel (erklärt alle Bereiche A–E, den Direktlink `https://gmeini-ha.duckdns.org/` sowie den Admin-PIN-Schutz).

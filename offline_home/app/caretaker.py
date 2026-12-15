@@ -1133,6 +1133,7 @@ def default_caretaker_config() -> dict[str, Any]:
             "action_mode": "push",
             "inactivity_minutes": 20,
             "evening_check_time": "21:00",
+            "motion_entity_id": "binary_sensor.bthome_sensor_2019_bewegung",
             "door_invert": {},
             "tts_enabled": True,
             "tts_players": [],
@@ -1314,6 +1315,7 @@ def sanitize_caretaker_config(
         if "heating_restore_on_return" in pr_in:
             pr["heating_restore_on_return"] = bool(pr_in["heating_restore_on_return"])
 
+    cfg["garage"].setdefault("motion_entity_id", "binary_sensor.bthome_sensor_2019_bewegung")
     prev_ga_inact = int(cfg["garage"].get("inactivity_minutes") or 20)
     prev_ga_eve = str(cfg["garage"].get("evening_check_time") or "21:00")
     ga_inact_override: int | None = None
@@ -1339,6 +1341,9 @@ def sanitize_caretaker_config(
             cfg["watchers"]["garage_doors"]["params"]["evening_check_time"] = formatted_eve
             if formatted_eve != prev_ga_eve:
                 ga_eve_override = formatted_eve
+        if "motion_entity_id" in ga_in:
+            raw_meid = str(ga_in.get("motion_entity_id") or "").strip()
+            ga["motion_entity_id"] = raw_meid or "binary_sensor.bthome_sensor_2019_bewegung"
         if isinstance(ga_in.get("door_invert"), dict):
             ga["door_invert"] = {
                 str(k): bool(v) for k, v in ga_in["door_invert"].items() if str(k).strip()
@@ -2711,10 +2716,32 @@ def evaluate_caretaker_snapshot(
         ev_min_of_day = eh * 60 + em
         is_evening_window = cur_min_of_day >= ev_min_of_day or cur_min_of_day < 360
 
+        # Combined activity timer ("most recent motion wins"):
+        # 1) Local Shelly BLU Motion (Reserve) (< 1s latency, active "on" = 0 min quiet)
+        blu_entity_id = str(
+            ga_cfg.get("motion_entity_id") or "binary_sensor.bthome_sensor_2019_bewegung"
+        ).strip()
+        blu_st = state_map.get(blu_entity_id) if blu_entity_id else None
+        blu_state_val = str((blu_st or {}).get("state") or "").strip().lower()
+        blu_active = blu_state_val == "on"
+        blu_available = blu_state_val in ("on", "off")
+        blu_quiet_min: float | None = None
+        if blu_active:
+            blu_quiet_min = 0.0
+        elif blu_state_val == "off" and isinstance(blu_st, dict):
+            blu_ts = _parse_iso_ts(blu_st.get("last_changed") or blu_st.get("last_updated"))
+            if blu_ts is not None:
+                blu_quiet_min = max(0.0, (now_ts - blu_ts) / 60.0)
+
+        # 2) Nest Garage camera event + latest local garage recording
         cam_motion_ts = _parse_iso_ts((state_map.get("event.garage_garage_camera_bewegung") or {}).get("state"))
         if last_garage_recording_ts and (cam_motion_ts is None or last_garage_recording_ts > cam_motion_ts):
             cam_motion_ts = last_garage_recording_ts
         cam_quiet_min = max(0.0, (now_ts - cam_motion_ts) / 60.0) if cam_motion_ts is not None else None
+
+        # 3) Merge: active BLU Motion immediately resets quiet time to 0; otherwise take minimum (newest motion)
+        quiet_candidates = [q for q in (blu_quiet_min, cam_quiet_min) if q is not None]
+        effective_quiet_min: float | None = min(quiet_candidates) if quiet_candidates else None
 
         invert_map = ga_cfg.get("door_invert") or {}
         ga_mode = str(ga_cfg.get("action_mode") or "push")
@@ -2755,20 +2782,36 @@ def evaluate_caretaker_snapshot(
                     continue
 
                 evening_min = min(float(inact_min), 5.0)
-                quiet_ok = (cam_quiet_min >= inact_min) if cam_quiet_min is not None else (open_min >= inact_min)
+                quiet_ok = (
+                    (not blu_active)
+                    and (
+                        (effective_quiet_min >= inact_min)
+                        if effective_quiet_min is not None
+                        else (open_min >= inact_min)
+                    )
+                )
                 evening_quiet_ok = (
-                    (cam_quiet_min >= evening_min) if cam_quiet_min is not None else (open_min >= evening_min)
+                    (not blu_active)
+                    and (
+                        (effective_quiet_min >= evening_min)
+                        if effective_quiet_min is not None
+                        else (open_min >= evening_min)
+                    )
                 )
                 should_trigger = (open_min >= inact_min and quiet_ok) or (
                     is_evening_window and open_min >= evening_min and evening_quiet_ok
                 )
                 if should_trigger:
                     any_open_alert = True
-                    cam_hint = (
-                        f" · Kamera seit {int(cam_quiet_min)} Min. ohne Bewegung"
-                        if cam_quiet_min is not None
-                        else ""
-                    )
+                    if effective_quiet_min is not None:
+                        if blu_available and cam_quiet_min is not None:
+                            cam_hint = f" · BLU & Kamera seit {int(effective_quiet_min)} Min. ohne Bewegung"
+                        elif blu_available:
+                            cam_hint = f" · BLU Motion seit {int(effective_quiet_min)} Min. ohne Bewegung"
+                        else:
+                            cam_hint = f" · Kamera seit {int(effective_quiet_min)} Min. ohne Bewegung (BLU offline)"
+                    else:
+                        cam_hint = ""
                     evening_hint = " · Abend-Check" if is_evening_window else ""
                     if ga_mode == "push_and_close":
                         last_try_ts = _parse_iso_ts((rt.get("garage_close_attempted") or {}).get(gd.id))
@@ -2796,8 +2839,11 @@ def evaluate_caretaker_snapshot(
                         )
                 else:
                     req_q = evening_min if is_evening_window else float(inact_min)
-                    if cam_quiet_min is not None and cam_quiet_min < req_q:
-                        open_info_names.append(f"{gd.name} ({int(open_min)} Min. · Kamera-Bewegung vor {int(cam_quiet_min)} Min.)")
+                    if blu_active:
+                        open_info_names.append(f"{gd.name} ({int(open_min)} Min. · BLU Motion aktiv)")
+                    elif effective_quiet_min is not None and effective_quiet_min < req_q:
+                        src_lbl = "BLU" if (blu_quiet_min is not None and (cam_quiet_min is None or blu_quiet_min <= cam_quiet_min)) else "Kamera"
+                        open_info_names.append(f"{gd.name} ({int(open_min)} Min. · {src_lbl}-Bewegung vor {int(effective_quiet_min)} Min.)")
                     else:
                         open_info_names.append(f"{gd.name} ({int(open_min)} Min.)")
 

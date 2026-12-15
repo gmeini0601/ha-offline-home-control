@@ -4447,6 +4447,8 @@
   function triggerIconFor(trigger) {
     if (trigger === "doorbell" || trigger === "preroll_doorbell") return "🔔";
     if (trigger === "person" || trigger === "preroll_person") return "🚶";
+    if (trigger === "blu_motion") return "📡";
+    if (trigger === "garage_door") return "🚪";
     if (trigger === "manual") return "⏺";
     return "⚡";
   }
@@ -13691,13 +13693,17 @@
             </select>
           </label>
           <label class="caretaker-field">
-            <span>Kamera-Inaktivität (Min.)</span>
+            <span>Ruhezeit ohne Bewegung (Min.)</span>
             <input type="number" min="1" max="240" step="1" value="${escapeHtml(String(ga.inactivity_minutes ?? 20))}" data-ct-ga-num="inactivity_minutes">
           </label>
           ${renderCaretakerTimePicker(ga.evening_check_time || "21:00", "garage:evening_check_time", "Abend-Check Uhrzeit")}
           <label class="caretaker-field">
             <span>Nachprüfzeit (Sek.)</span>
             <input type="number" min="25" max="180" step="5" value="${escapeHtml(String(ga.verify_delay_s ?? 60))}" data-ct-ga-num="verify_delay_s">
+          </label>
+          <label class="caretaker-field">
+            <span>Bewegungssensor (Garage)</span>
+            <input type="text" placeholder="binary_sensor.bthome_sensor_2019_bewegung" value="${escapeHtml(String(ga.motion_entity_id ?? "binary_sensor.bthome_sensor_2019_bewegung"))}" data-ct-ga-str="motion_entity_id">
           </label>
         </div>
 
