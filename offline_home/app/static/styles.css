@@ -8940,11 +8940,29 @@ html[data-theme="light"] .caretaker-check-row.is-ind-protected {
 /* =========================================================================
    Google Home Freigaben & Sicherheits-PIN (v1.22.0, nur Bearbeitungsmodus)
    ========================================================================= */
+.ga-sheet {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  max-height: 92vh;
+  max-height: 92dvh;
+  padding-bottom: 0;
+}
+
+.ga-sheet .modal-handle,
+.ga-sheet .modal-header {
+  flex: 0 0 auto;
+}
+
 .ga-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-bottom: 0;
+  padding: 2px 2px 14px;
 }
 
 .ga-card {
@@ -9288,15 +9306,32 @@ html[data-theme="light"] .caretaker-check-row.is-ind-protected {
 .ga-row-sub-caution { color: var(--warning); }
 
 .ga-footer {
-  position: sticky;
-  bottom: 0;
-  z-index: 2;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin: 4px -4px 0;
-  padding: 12px 4px calc(12px + env(safe-area-inset-bottom, 0px));
-  background: linear-gradient(180deg, transparent, var(--bg-elevated) 22%);
+  margin: 0 -20px;
+  padding: 12px 20px calc(14px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--border-subtle);
+  background: #1b1f28;
+}
+
+.ga-footer.hidden {
+  display: none;
+}
+
+@media (min-width: 640px) {
+  .ga-sheet {
+    padding-bottom: 0;
+  }
+  .ga-footer {
+    margin: 0 -24px;
+    padding: 12px 24px 18px;
+  }
+}
+
+html[data-theme="light"] .ga-footer {
+  background: var(--bg-elevated);
 }
 
 .ga-footer-status {
@@ -9485,3 +9520,4 @@ html[data-theme="light"] .ct-bl-bar.is-now { background: #0284c7; }
 .ct-ai-row.is-known { border-left: 3px solid rgba(80, 200, 120, 0.7); }
 .ct-ai-row.is-error { border-left: 3px solid rgba(180, 180, 180, 0.5); }
 .ct-ai-meta { opacity: 0.6; font-size: 0.72rem; }
+.ct-log-more { margin-top: 8px; }

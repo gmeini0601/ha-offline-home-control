@@ -47,6 +47,7 @@ from .ai_judge import (
     finding_fingerprint,
     finding_is_ai_eligible,
     parse_ai_verdict,
+    prune_ai_judgments,
 )
 from .shelly_blu import is_blu_gateway_device, is_blu_trv_device
 from .storage import Device, DeviceControlRequest, DeviceStore, utc_now_iso
@@ -1451,7 +1452,88 @@ def sanitize_caretaker_config(
 
 
 PUSH_LOG_MAX = 60
+EVENT_LOG_MAX = 150
+LOG_RETENTION_DAYS = 14
+TEST_LOG_RETENTION_HOURS = 24
 _PANEL_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_]{1,63}$")
+
+
+def is_test_push_entry(entry: dict[str, Any]) -> bool:
+    return (
+        isinstance(entry, dict)
+        and (
+            str(entry.get("watcher_id") or "") == "test_push"
+            or str(entry.get("finding_id") or "") == "test_push"
+        )
+    )
+
+
+def is_test_event_entry(entry: dict[str, Any]) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    title = str(entry.get("title") or "")
+    msg = str(entry.get("message") or "")
+    return (
+        bool(entry.get("is_test"))
+        or title == "Test-Push gesendet"
+        or msg.startswith("Testmeldung:")
+    )
+
+
+def prune_push_log(
+    items: list[Any] | None,
+    *,
+    now_ts: float | None = None,
+    retention_days: int = LOG_RETENTION_DAYS,
+    test_retention_hours: int = TEST_LOG_RETENTION_HOURS,
+) -> list[dict[str, Any]]:
+    """Drop expired push_log entries (14 d normal, 24 h test pushes) and cap to PUSH_LOG_MAX."""
+    if not isinstance(items, list):
+        return []
+    now = datetime.now(timezone.utc).timestamp() if now_ts is None else float(now_ts)
+    normal_cut = now - retention_days * 86400
+    test_cut = now - test_retention_hours * 3600
+    kept: list[dict[str, Any]] = []
+    for p in items:
+        if not isinstance(p, dict) or not p.get("id"):
+            continue
+        ts = _parse_iso_ts(p.get("ts"))
+        if ts is not None:
+            cutoff = test_cut if is_test_push_entry(p) else normal_cut
+            if ts < cutoff:
+                continue
+        kept.append(p)
+        if len(kept) >= PUSH_LOG_MAX:
+            break
+    return kept
+
+
+def prune_event_log(
+    items: list[Any] | None,
+    *,
+    now_ts: float | None = None,
+    retention_days: int = LOG_RETENTION_DAYS,
+    test_retention_hours: int = TEST_LOG_RETENTION_HOURS,
+) -> list[dict[str, Any]]:
+    """Drop expired event_log entries (14 d normal, 24 h test events) and cap to EVENT_LOG_MAX."""
+    if not isinstance(items, list):
+        return []
+    now = datetime.now(timezone.utc).timestamp() if now_ts is None else float(now_ts)
+    normal_cut = now - retention_days * 86400
+    test_cut = now - test_retention_hours * 3600
+    kept: list[dict[str, Any]] = []
+    for e in items:
+        if not isinstance(e, dict):
+            continue
+        ts = _parse_iso_ts(e.get("ts"))
+        if ts is not None:
+            cutoff = test_cut if is_test_event_entry(e) else normal_cut
+            if ts < cutoff:
+                continue
+        kept.append(e)
+        if len(kept) >= EVENT_LOG_MAX:
+            break
+    return kept
 
 
 def panel_slug_from_hostname(hostname: str | None) -> str | None:
@@ -1553,15 +1635,15 @@ class CaretakerStore:
                     rt["outdoor_day_avg"] = {}
                 if not isinstance(rt["push_log"], list):
                     rt["push_log"] = []
-                rt["push_log"] = [p for p in rt["push_log"] if isinstance(p, dict) and p.get("id")][:PUSH_LOG_MAX]
+                rt["push_log"] = prune_push_log(rt["push_log"])
                 if not isinstance(rt["ai_judgments"], list):
                     rt["ai_judgments"] = []
-                rt["ai_judgments"] = [j for j in rt["ai_judgments"] if isinstance(j, dict)][:AI_JUDGE_LOG_MAX]
+                rt["ai_judgments"] = prune_ai_judgments(rt["ai_judgments"])
                 if not isinstance(rt["ai_judge_usage"], dict):
                     rt["ai_judge_usage"] = {}
                 self.runtime = rt
             if isinstance(raw.get("event_log"), list):
-                self.event_log = [e for e in raw["event_log"] if isinstance(e, dict)][:150]
+                self.event_log = prune_event_log(raw["event_log"])
             if isinstance(raw.get("daily_reports"), list):
                 self.daily_reports = [r for r in raw["daily_reports"] if isinstance(r, dict)][:14]
         except Exception as exc:  # noqa: BLE001
@@ -1570,11 +1652,15 @@ class CaretakerStore:
     def save_sync(self) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(self.runtime, dict):
+                self.runtime["push_log"] = prune_push_log(self.runtime.get("push_log"))
+                self.runtime["ai_judgments"] = prune_ai_judgments(self.runtime.get("ai_judgments"))
+            self.event_log = prune_event_log(self.event_log)
             tmp = self.path.with_suffix(".json.tmp")
             payload = {
                 "config": self.config,
                 "runtime": self.runtime,
-                "event_log": self.event_log[:150],
+                "event_log": self.event_log[:EVENT_LOG_MAX],
                 "daily_reports": self.daily_reports[:14],
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -4051,7 +4137,7 @@ class CaretakerEngine:
             "message": message,
         }
         self.persistence.event_log.insert(0, entry)
-        del self.persistence.event_log[150:]
+        self.persistence.event_log = prune_event_log(self.persistence.event_log)
 
     async def resolve_panel_slug(self, session: aiohttp.ClientSession | None = None) -> str | None:
         """HA panel slug of this add-on (e.g. ``302d3751_offline_home``) for push deep links."""
@@ -4112,7 +4198,7 @@ class CaretakerEngine:
         if not isinstance(log, list):
             log = self.persistence.runtime["push_log"] = []
         log.insert(0, entry)
-        del log[PUSH_LOG_MAX:]
+        self.persistence.runtime["push_log"] = prune_push_log(log)
         return entry
 
     async def send_push(
@@ -4717,7 +4803,7 @@ class CaretakerEngine:
             if not isinstance(log, list):
                 log = rt["ai_judgments"] = []
             log.insert(0, rec)
-            del log[AI_JUDGE_LOG_MAX:]
+            rt["ai_judgments"] = prune_ai_judgments(log)
             if push_id:
                 for p in rt.get("push_log") or []:
                     if isinstance(p, dict) and p.get("id") == push_id:

@@ -32,6 +32,8 @@ AI_JUDGE_MODELS: tuple[str, ...] = (
 )
 AI_JUDGE_DEFAULT_MODEL = "gemini-3.5-flash-lite"
 AI_JUDGE_LOG_MAX = 60
+AI_JUDGE_RETENTION_DAYS = 14
+AI_JUDGE_TEST_RETENTION_HOURS = 24
 AI_JUDGE_CACHE_S = 6 * 3600
 AI_JUDGE_DEFAULT_DAILY_LIMIT = 40
 AI_JUDGE_TIMEOUT_S = 10.0
@@ -66,6 +68,17 @@ def finding_is_ai_eligible(finding: dict[str, Any]) -> bool:
     return True
 
 
+def is_ai_test_judgment(entry: dict[str, Any]) -> bool:
+    """Return True for synthetic manual test runs (🧪 Jetzt testen)."""
+    if not isinstance(entry, dict):
+        return False
+    return (
+        str(entry.get("watcher_id") or "") == "ai_judge_test"
+        or str(entry.get("finding_id") or "") == "ai_judge_test"
+        or str(entry.get("title") or "").startswith("Testmeldung:")
+    )
+
+
 def finding_fingerprint(finding: dict[str, Any]) -> str:
     seed = "|".join(
         str(finding.get(k) or "") for k in ("watcher_id", "id", "severity", "title")
@@ -83,6 +96,34 @@ def _parse_ts(value: Any) -> float | None:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.timestamp()
+
+
+def prune_ai_judgments(
+    items: list[Any] | None,
+    *,
+    now_ts: float | None = None,
+    retention_days: int = AI_JUDGE_RETENTION_DAYS,
+    test_retention_hours: int = AI_JUDGE_TEST_RETENTION_HOURS,
+) -> list[dict[str, Any]]:
+    """Drop expired AI judgments (14 d normal, 24 h for test runs) and cap to AI_JUDGE_LOG_MAX."""
+    if not isinstance(items, list):
+        return []
+    now = datetime.now(timezone.utc).timestamp() if now_ts is None else float(now_ts)
+    normal_cut = now - retention_days * 86400
+    test_cut = now - test_retention_hours * 3600
+    kept: list[dict[str, Any]] = []
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        ts = _parse_ts(entry.get("ts"))
+        if ts is not None:
+            cutoff = test_cut if is_ai_test_judgment(entry) else normal_cut
+            if ts < cutoff:
+                continue
+        kept.append(entry)
+        if len(kept) >= AI_JUDGE_LOG_MAX:
+            break
+    return kept
 
 
 def build_ai_judge_facts(
@@ -238,11 +279,16 @@ def bump_calls(runtime: dict[str, Any], today: str) -> int:
     return n
 
 
-def summarize_ai_judgments(runtime: dict[str, Any], today: str) -> dict[str, Any]:
-    items = [j for j in runtime.get("ai_judgments") or [] if isinstance(j, dict)]
-    week_cut = (datetime.now(timezone.utc) - timedelta(days=7)).timestamp()
+def summarize_ai_judgments(
+    runtime: dict[str, Any], today: str, *, now_ts: float | None = None
+) -> dict[str, Any]:
+    now = datetime.now(timezone.utc).timestamp() if now_ts is None else float(now_ts)
+    items = prune_ai_judgments(runtime.get("ai_judgments"), now_ts=now)
+    week_cut = now - 7 * 86400
     counts = {v: 0 for v in AI_JUDGE_VERDICTS}
     for j in items:
+        if is_ai_test_judgment(j):
+            continue
         ts = _parse_ts(j.get("ts"))
         if ts is not None and ts >= week_cut and j.get("verdict") in counts:
             counts[j["verdict"]] += 1

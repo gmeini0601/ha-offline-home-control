@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.29.3
+- **Google Home Freigaben – Speicher-Leiste fest unten verankert (`index.html`, `styles.css`, `app.js`):**
+  - `.ga-sheet` nutzt nun ein echtes 3-Zonen-Flex-Layout (Kopfzeile oben fix, `.ga-modal-body` scrollt dazwischen allein, `#ga-footer` liegt außerhalb des Scroll-Bereichs fest am unteren Rand) — komplett ohne `position: sticky`, sodass der Button *„💾 Speichern & mit Google synchronisieren“* nicht mehr mitten im Bild hängen bleibt.
+- **Hausmeister Berichte-Tab – Auto-Bereinigung & Kompakt-Ansicht (`ai_judge.py`, `caretaker.py`, `main.py`, `app.js`, `styles.css`):**
+  - Normale Einträge in *KI-Einschätzung*, *Gesendete Push-Meldungen* und *Ereignis- & Aktionsprotokoll* verfallen automatisch nach **14 Tagen** (zusätzlich zu den festen Grenzen 60 / 60 / 150), **Testmeldungen** (`test_push`, `ai_judge_test`, Test-Push-Ereignisse) schon nach **24 Stunden**.
+  - Synthetische KI-Testläufe (`🧪 Jetzt testen`) werden aus den **7-Tage-KI-Zählern** herausgehalten, damit die Statistik nur echte Warnungen abbildet (im Verlauf bleiben sie 24 Std. sichtbar).
+  - Pro Bereich werden nur die **neuesten 5 Einträge** direkt angezeigt; ältere Einträge liegen eingeklappt in *„Ältere anzeigen (X weitere)“*.
+
 ## 1.29.2
 - **Nacht-Bereinigung für schlafende Fronius-Wechselrichter (`controllers.py`, `caretaker.py`):**
   - Da klassische Symo-Wechselrichter nach Sonnenuntergang komplett abschalten (`last_seen` bleibt vom Vortag, z. B. 16:01 Uhr), setzt `_clear_stale_sleeping_fronius_day_kwh()` am Folgetag einen noch gespeicherten Vortages-`day_kwh`-Wert auf `0,0 kWh` zurück und merkt ihn für den ersten Aufwach-Poll vor, ohne `online` oder `last_seen` anzufassen.

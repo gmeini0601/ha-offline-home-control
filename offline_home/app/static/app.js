@@ -116,6 +116,9 @@
   const elGaCloseBtn = document.getElementById("ga-close-btn");
   const elGaSubtitle = document.getElementById("ga-modal-subtitle");
   const elGaBody = document.getElementById("ga-modal-body");
+  const elGaFooter = document.getElementById("ga-footer");
+  const elGaFooterStatus = document.getElementById("ga-footer-status");
+  const elGaSaveBtn = document.getElementById("ga-save-btn");
   const elCaretakerOpenBtn = document.getElementById("caretaker-open-btn");
   const elCaretakerWarnBadge = document.getElementById("caretaker-warn-badge");
   const elCaretakerBackdrop = document.getElementById("caretaker-modal-backdrop");
@@ -10646,9 +10649,10 @@
   }
 
   function renderGaFooter() {
-    if (!elGaBody) return;
-    const statusEl = elGaBody.querySelector("#ga-footer-status");
-    const saveBtn = elGaBody.querySelector("#ga-save-btn");
+    const statusEl = elGaFooterStatus || (elGaBackdrop && elGaBackdrop.querySelector("#ga-footer-status"));
+    const saveBtn = elGaSaveBtn || (elGaBackdrop && elGaBackdrop.querySelector("#ga-save-btn"));
+    const showFooter = Boolean(!state.familyMode && gaData);
+    if (elGaFooter) elGaFooter.classList.toggle("hidden", !showFooter);
     const pinOk = !gaDraftPin || gaPinValid(gaDraftPin);
     if (statusEl) {
       statusEl.innerHTML = `${gaDirty ? `<span class="ga-dirty">● Ungespeicherte Änderungen</span>` : `<span>Alles gespeichert</span>`} · <strong>${gaDraftExposed.size}</strong> Geräte freigegeben`;
@@ -10684,10 +10688,12 @@
   function renderGoogleAssistantModal() {
     if (!elGaBody) return;
     if (state.familyMode) {
+      if (elGaFooter) elGaFooter.classList.add("hidden");
       elGaBody.innerHTML = `<div class="blu-empty">🔒 Nur im Bearbeitungsmodus verfügbar.</div>`;
       return;
     }
     if (!gaData) {
+      if (elGaFooter) elGaFooter.classList.add("hidden");
       elGaBody.innerHTML = `<div class="blu-empty">${gaLoading ? "⏳ Lade Google-Home-Freigaben aus Home Assistant…" : "Keine Daten geladen."}</div>`;
       return;
     }
@@ -10741,12 +10747,7 @@
         <p class="ga-info">Namen &amp; Räume aus Offline Home werden automatisch als Google-Home-Namen übernommen. Die rohen Tür-/Tor-Relais sind gesperrt – freigeben lassen sich nur die PIN-geschützten Tür- &amp; Tor-Geräte.</p>
       </section>
 
-      <div class="ga-list" id="ga-list"></div>
-
-      <div class="ga-footer">
-        <div class="ga-footer-status" id="ga-footer-status"></div>
-        <button type="button" class="primary-btn ga-save-btn" id="ga-save-btn">💾 Speichern &amp; mit Google synchronisieren</button>
-      </div>`;
+      <div class="ga-list" id="ga-list"></div>`;
     renderGaPinHint();
     renderGaList();
   }
@@ -10862,10 +10863,10 @@
         }
         return;
       }
-      if (event.target.closest("#ga-save-btn")) {
-        saveGoogleAssistantConfig();
-      }
     });
+  }
+  if (elGaSaveBtn) {
+    elGaSaveBtn.addEventListener("click", () => saveGoogleAssistantConfig());
   }
 
   // =========================================================================
@@ -11888,39 +11889,57 @@
     `;
   }
 
+  const CT_LOG_VISIBLE_LIMIT = 5;
+
+  function renderCaretakerCollapsibleLog(rowsArr, emptyHtml, visibleCount = CT_LOG_VISIBLE_LIMIT) {
+    if (!rowsArr.length) return emptyHtml;
+    const head = rowsArr.slice(0, visibleCount).join("");
+    const rest = rowsArr.slice(visibleCount);
+    if (!rest.length) {
+      return `<div class="caretaker-log-list">${head}</div>`;
+    }
+    return `
+      <div class="caretaker-log-list">${head}</div>
+      <details class="detail-collapsible ct-log-more">
+        <summary class="detail-collapsible-summary">Ältere anzeigen (${rest.length} weitere)</summary>
+        <div class="detail-collapsible-body caretaker-log-list">${rest.join("")}</div>
+      </details>
+    `;
+  }
+
   function renderCaretakerAiJudgeSection(data) {
     const aj = data.ai_judge || {};
-    const items = Array.isArray(aj.items) ? aj.items.slice(0, 15) : [];
+    const items = Array.isArray(aj.items) ? aj.items : [];
     const wc = aj.week_counts || {};
     const stats = Object.keys(CT_AI_VERDICT_META)
       .map((k) => `<span class="ct-ai-stat ${CT_AI_VERDICT_META[k].cls}">${CT_AI_VERDICT_META[k].icon} ${escapeHtml(CT_AI_VERDICT_META[k].label)}: <b>${Number(wc[k] || 0)}</b></span>`)
       .join("");
-    const rows = items.length
-      ? items
-          .map((j) => {
-            const meta = CT_AI_VERDICT_META[j.verdict];
-            const head = meta ? `${meta.icon} ${meta.label}` : "⚠️ Kein Urteil";
-            const conf = typeof j.confidence === "number" ? ` · ${Math.round(j.confidence * 100)} %` : "";
-            const extra = [j.cached ? "Cache" : "", j.latency_ms ? `${(j.latency_ms / 1000).toLocaleString("de-DE", { maximumFractionDigits: 1 })} s` : ""].filter(Boolean).join(" · ");
-            return `
-              <div class="caretaker-log-row ct-ai-row ${meta ? meta.cls : "is-error"}">
-                <span class="caretaker-log-time">${escapeHtml(j.local || "")}</span>
-                <div class="caretaker-log-main">
-                  <div class="caretaker-log-title">${escapeHtml(head)}${escapeHtml(conf)} – ${escapeHtml(j.title || "")}</div>
-                  <div class="caretaker-log-msg">${escapeHtml(j.reason || j.error || "")}${extra ? ` <span class="ct-ai-meta">(${escapeHtml(extra)})</span>` : ""}</div>
-                </div>
-              </div>`;
-          })
-          .join("")
-      : `<div class="blu-empty">Noch keine KI-Urteile. Sie entstehen automatisch, sobald eine Warnung per Push rausgeht.</div>`;
+    const rowItems = items.map((j) => {
+      const meta = CT_AI_VERDICT_META[j.verdict];
+      const head = meta ? `${meta.icon} ${meta.label}` : "⚠️ Kein Urteil";
+      const conf = typeof j.confidence === "number" ? ` · ${Math.round(j.confidence * 100)} %` : "";
+      const extra = [j.cached ? "Cache" : "", j.latency_ms ? `${(j.latency_ms / 1000).toLocaleString("de-DE", { maximumFractionDigits: 1 })} s` : ""].filter(Boolean).join(" · ");
+      return `
+        <div class="caretaker-log-row ct-ai-row ${meta ? meta.cls : "is-error"}">
+          <span class="caretaker-log-time">${escapeHtml(j.local || "")}</span>
+          <div class="caretaker-log-main">
+            <div class="caretaker-log-title">${escapeHtml(head)}${escapeHtml(conf)} – ${escapeHtml(j.title || "")}</div>
+            <div class="caretaker-log-msg">${escapeHtml(j.reason || j.error || "")}${extra ? ` <span class="ct-ai-meta">(${escapeHtml(extra)})</span>` : ""}</div>
+          </div>
+        </div>`;
+    });
+    const listBlock = renderCaretakerCollapsibleLog(
+      rowItems,
+      `<div class="blu-empty">Noch keine KI-Urteile. Sie entstehen automatisch, sobald eine Warnung per Push rausgeht.</div>`
+    );
     return `
       <div class="detail-section">
         <div class="detail-section-head">
           <span class="detail-section-title">🤖 KI-Einschätzung (Schattenmodus)</span>
-          <span class="detail-section-val">${aj.active ? "aktiv" : "aus"}</span>
+          <span class="detail-section-val">${aj.active ? "aktiv" : "aus"} · ${items.length}</span>
         </div>
-        <div class="ct-ai-stats">${stats}<span class="ct-ai-stat-note">letzte 7 Tage</span></div>
-        <div class="caretaker-log-list">${rows}</div>
+        <div class="ct-ai-stats">${stats}<span class="ct-ai-stat-note">letzte 7 Tage (ohne Tests)</span></div>
+        ${listBlock}
       </div>
     `;
   }
@@ -12281,25 +12300,25 @@
     const reports = Array.isArray(data.daily_reports) ? data.daily_reports : [];
     const latest = reports[0] || null;
     const older = reports.slice(1);
-    const logs = Array.isArray(data.event_log) ? data.event_log.slice(0, 40) : [];
-    const pushes = Array.isArray(data.push_log) ? data.push_log.slice(0, 20) : [];
-    const pushesHtml = pushes.length
-      ? pushes
-          .map(
-            (pp) => `
-              <button type="button" class="caretaker-log-row caretaker-push-row sev-${escapeHtml(pp.severity || "info")}" data-ct-push-focus="${escapeHtml(pp.id || "")}">
-                <span class="caretaker-log-time">${escapeHtml(pp.local || "")}</span>
-                <div class="caretaker-log-main">
-                  <div class="caretaker-log-title">${escapeHtml(pp.title || "")}</div>
-                  <div class="caretaker-log-msg">${escapeHtml(pp.message || "")}</div>
-                  ${renderCaretakerAiBadge(pp.ai, data)}
-                </div>
-                <span class="caretaker-push-row-go">›</span>
-              </button>
-            `
-          )
-          .join("")
-      : `<div class="blu-empty">Noch keine Push-Meldungen gesendet.</div>`;
+    const logs = Array.isArray(data.event_log) ? data.event_log : [];
+    const pushes = Array.isArray(data.push_log) ? data.push_log : [];
+    const pushRows = pushes.map(
+      (pp) => `
+        <button type="button" class="caretaker-log-row caretaker-push-row sev-${escapeHtml(pp.severity || "info")}" data-ct-push-focus="${escapeHtml(pp.id || "")}">
+          <span class="caretaker-log-time">${escapeHtml(pp.local || "")}</span>
+          <div class="caretaker-log-main">
+            <div class="caretaker-log-title">${escapeHtml(pp.title || "")}</div>
+            <div class="caretaker-log-msg">${escapeHtml(pp.message || "")}</div>
+            ${renderCaretakerAiBadge(pp.ai, data)}
+          </div>
+          <span class="caretaker-push-row-go">›</span>
+        </button>
+      `
+    );
+    const pushesBlock = renderCaretakerCollapsibleLog(
+      pushRows,
+      `<div class="blu-empty">Noch keine Push-Meldungen gesendet.</div>`
+    );
 
     const renderReportCard = (rep, isHero = false) => {
       const kpis = rep.kpis || {};
@@ -12332,21 +12351,21 @@
       `;
     };
 
-    const logsHtml = logs.length
-      ? logs
-          .map(
-            (ev) => `
-              <div class="caretaker-log-row sev-${escapeHtml(ev.severity || "info")}">
-                <span class="caretaker-log-time">${escapeHtml(ev.local || "")}</span>
-                <div class="caretaker-log-main">
-                  <div class="caretaker-log-title">${escapeHtml(ev.title || "")}</div>
-                  <div class="caretaker-log-msg">${escapeHtml(ev.message || "")}</div>
-                </div>
-              </div>
-            `
-          )
-          .join("")
-      : `<div class="blu-empty">Noch keine Hausmeister-Ereignisse protokolliert.</div>`;
+    const logRows = logs.map(
+      (ev) => `
+        <div class="caretaker-log-row sev-${escapeHtml(ev.severity || "info")}">
+          <span class="caretaker-log-time">${escapeHtml(ev.local || "")}</span>
+          <div class="caretaker-log-main">
+            <div class="caretaker-log-title">${escapeHtml(ev.title || "")}</div>
+            <div class="caretaker-log-msg">${escapeHtml(ev.message || "")}</div>
+          </div>
+        </div>
+      `
+    );
+    const logsBlock = renderCaretakerCollapsibleLog(
+      logRows,
+      `<div class="blu-empty">Noch keine Hausmeister-Ereignisse protokolliert.</div>`
+    );
 
     return `
       <div class="detail-section admin-only">
@@ -12392,17 +12411,17 @@
       <div class="detail-section">
         <div class="detail-section-head">
           <span class="detail-section-title">📲 Gesendete Push-Meldungen</span>
-          <span class="detail-section-val">${pushes.length}</span>
+          <span class="detail-section-val">${pushes.length} · 14 Tage</span>
         </div>
-        <div class="caretaker-log-list">${pushesHtml}</div>
+        ${pushesBlock}
       </div>
 
       <div class="detail-section">
         <div class="detail-section-head">
           <span class="detail-section-title">📜 Ereignis- &amp; Aktionsprotokoll</span>
-          <span class="detail-section-val">${logs.length}</span>
+          <span class="detail-section-val">${logs.length} · 14 Tage</span>
         </div>
-        <div class="caretaker-log-list">${logsHtml}</div>
+        ${logsBlock}
       </div>
     `;
   }

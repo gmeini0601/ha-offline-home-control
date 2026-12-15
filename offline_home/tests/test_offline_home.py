@@ -9688,3 +9688,100 @@ async def test_caretaker_v1292_sleeping_symo_day_kwh_cleared(tmp_path: Path) -> 
         == 0.0
     )
 
+
+def test_caretaker_v1293_retention_stats_and_ga_footer_layout(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from app.ai_judge import prune_ai_judgments, summarize_ai_judgments
+    from app.caretaker import CaretakerStore, prune_event_log, prune_push_log
+
+    now = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+    now_ts = now.timestamp()
+    iso_ago = lambda **kw: (now - timedelta(**kw)).isoformat()
+
+    # 1) AI judgments: 14 d normal, 24 h test runs, and test runs excluded from 7-day week_counts
+    ai_items = [
+        {"id": "t_new", "watcher_id": "ai_judge_test", "verdict": "push", "ts": iso_ago(hours=2)},
+        {"id": "t_old", "watcher_id": "ai_judge_test", "verdict": "push", "ts": iso_ago(hours=25)},
+        {"id": "r_3d", "watcher_id": "vitocal_cop", "verdict": "digest_only", "ts": iso_ago(days=3)},
+        {"id": "r_10d", "watcher_id": "vitocal_cop", "verdict": "known_pattern", "ts": iso_ago(days=10)},
+        {"id": "r_15d", "watcher_id": "vitocal_cop", "verdict": "push", "ts": iso_ago(days=15)},
+    ]
+    pruned_ai = prune_ai_judgments(ai_items, now_ts=now_ts)
+    assert [x["id"] for x in pruned_ai] == ["t_new", "r_3d", "r_10d"]
+
+    summary = summarize_ai_judgments({"ai_judgments": ai_items}, "2026-12-15", now_ts=now_ts)
+    assert [x["id"] for x in summary["items"]] == ["t_new", "r_3d", "r_10d"]
+    # Only r_3d counts in 7-day stats (t_new is synthetic test, r_10d is > 7 d)
+    assert summary["week_counts"] == {"push": 0, "digest_only": 1, "known_pattern": 0}
+
+    # 2) Push log: 14 d normal, 24 h test_push
+    pushes = [
+        {"id": "pt_new", "watcher_id": "test_push", "ts": iso_ago(hours=4)},
+        {"id": "pt_old", "watcher_id": "test_push", "ts": iso_ago(hours=30)},
+        {"id": "pr_5d", "watcher_id": "vitocal_health", "ts": iso_ago(days=5)},
+        {"id": "pr_16d", "watcher_id": "vitocal_health", "ts": iso_ago(days=16)},
+    ]
+    assert [p["id"] for p in prune_push_log(pushes, now_ts=now_ts)] == ["pt_new", "pr_5d"]
+
+    # 3) Event log: 14 d normal, 24 h test events
+    events = [
+        {"kind": "notify", "title": "Test-Push gesendet", "message": "1 Ziel", "ts": iso_ago(hours=3)},
+        {"kind": "notify", "title": "Test-Push gesendet", "message": "1 Ziel", "ts": iso_ago(hours=26)},
+        {"kind": "ai", "title": "KI (Schatten): Push sinnvoll", "message": "Testmeldung: WW 38 °C", "ts": iso_ago(hours=28)},
+        {"kind": "report", "title": "Tagesbericht erstellt", "message": "Stand ok", "ts": iso_ago(days=6)},
+        {"kind": "report", "title": "Tagesbericht erstellt", "message": "Alt", "ts": iso_ago(days=15)},
+    ]
+    pruned_ev = prune_event_log(events, now_ts=now_ts)
+    assert len(pruned_ev) == 2
+    assert pruned_ev[0]["title"] == "Test-Push gesendet"
+    assert pruned_ev[1]["message"] == "Stand ok"
+
+    # 4) CaretakerStore prunes expired entries automatically on load
+    store_path = tmp_path / "caretaker.json"
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=20)).isoformat()
+    fresh_ts = datetime.now(timezone.utc).isoformat()
+    store_path.write_text(
+        json.dumps(
+            {
+                "config": {},
+                "runtime": {
+                    "push_log": [
+                        {"id": "fresh", "watcher_id": "vitocal_cop", "ts": fresh_ts},
+                        {"id": "expired", "watcher_id": "vitocal_cop", "ts": old_ts},
+                    ],
+                    "ai_judgments": [
+                        {"id": "ai_ok", "watcher_id": "vitocal_cop", "verdict": "push", "ts": fresh_ts},
+                        {"id": "ai_old", "watcher_id": "vitocal_cop", "verdict": "push", "ts": old_ts},
+                    ],
+                },
+                "event_log": [
+                    {"kind": "info", "title": "Neu", "message": "ok", "ts": fresh_ts},
+                    {"kind": "info", "title": "Alt", "message": "weg", "ts": old_ts},
+                ],
+                "daily_reports": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = CaretakerStore(store_path)
+    assert [p["id"] for p in loaded.runtime["push_log"]] == ["fresh"]
+    assert [j["id"] for j in loaded.runtime["ai_judgments"]] == ["ai_ok"]
+    assert [e["title"] for e in loaded.event_log] == ["Neu"]
+
+    # 5) Static checks: fixed GA modal footer (no sticky) + compact Berichte log archive
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+
+    assert 'id="ga-modal-body"></div>' in index_html
+    assert index_html.index('id="ga-modal-body"') < index_html.index('id="ga-footer"')
+    ga_footer_css = styles_css[styles_css.index(".ga-footer {") : styles_css.index(".ga-footer-status {")]
+    assert "position: sticky" not in ga_footer_css
+    assert ".ga-sheet {" in styles_css and "overflow: hidden;" in styles_css[styles_css.index(".ga-sheet {") : styles_css.index(".ga-modal-body {")]
+    assert "renderCaretakerCollapsibleLog" in app_js
+    assert "Ältere anzeigen (" in app_js
+    assert "letzte 7 Tage (ohne Tests)" in app_js
+
+
