@@ -11288,6 +11288,7 @@
   }
 
   let caretakerOpenSwipeId = null;
+  let caretakerPushFocus = null; // { id, rec, missing } – set when a phone push was tapped
   let caretakerArchiveOpen = false;
   let caretakerSuppressBusy = false;
   const caretakerOpenPickers = new Set();
@@ -11418,6 +11419,7 @@
     elCaretakerBackdrop.classList.add("hidden");
     setCaretakerHelpOpen(false);
     document.body.style.overflow = "";
+    caretakerPushFocus = null;
   }
 
   async function openCaretakerModal() {
@@ -11596,6 +11598,190 @@
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Push deep links: tapping a Hausmeister push on the phone opens
+  // /<panel>/ct/<push_id> in HA → the app panel forwards the route tail to this
+  // iframe via the "home-assistant/properties" postMessage protocol.
+  // ---------------------------------------------------------------------------
+  const CT_DEEPLINK_RE = /^\/?ct\/([A-Za-z0-9_-]{4,40})\/?$/;
+  const CT_ACTION_WATCHERS = {
+    presence_lights: "Aktion des Hausmeisters (Lichter ausgeschaltet)",
+    presence_heating: "Aktion des Hausmeisters (Heizung)",
+    daily_report: "Tagesbericht",
+    test_push: "Test-Benachrichtigung",
+  };
+  let ctLastDeepLinkId = "";
+  let ctHaPanelPrefix = "";
+
+  function getCaretakerPushRecord(pushId) {
+    const log = caretakerData && Array.isArray(caretakerData.push_log) ? caretakerData.push_log : [];
+    return log.find((p) => p && p.id === pushId) || null;
+  }
+
+  function findCaretakerFocusFinding(findings) {
+    if (!caretakerPushFocus) return null;
+    const rec = getCaretakerPushRecord(caretakerPushFocus.id);
+    if (!rec) return null;
+    const list = Array.isArray(findings) ? findings : [];
+    if (rec.finding_id) {
+      const byId = list.find((f) => String(f.id || f.watcher_id || "") === rec.finding_id);
+      if (byId) return byId;
+    }
+    if (rec.device_id) {
+      const byDev = list.find(
+        (f) => f.device_id === rec.device_id && (!rec.watcher_id || f.watcher_id === rec.watcher_id)
+      );
+      if (byDev) return byDev;
+    }
+    if (rec.watcher_id) {
+      return list.find((f) => f.watcher_id === rec.watcher_id) || null;
+    }
+    return null;
+  }
+
+  function renderCaretakerPushFocusBanner(data, focusMatch, suppressedFindings) {
+    if (!caretakerPushFocus) return "";
+    const rec = getCaretakerPushRecord(caretakerPushFocus.id);
+    if (!rec) {
+      return `
+        <div class="caretaker-pushfocus is-missing">
+          <div class="caretaker-pushfocus-head">
+            <span>📲 Angetippte Meldung</span>
+            <button type="button" class="caretaker-mini-btn" data-ct-focus-close title="Hinweis schließen">✕</button>
+          </div>
+          <div class="caretaker-pushfocus-msg">Diese Benachrichtigung ist nicht mehr im Push-Verlauf (zu alt oder von einer älteren Version). Aktueller Stand siehe unten.</div>
+        </div>`;
+    }
+    const sup = (Array.isArray(suppressedFindings) ? suppressedFindings : []).find(
+      (s) => rec.finding_id && String(s.finding_id || s.watcher_id || "") === rec.finding_id
+    );
+    let statusCls = "is-info";
+    let statusTxt = "";
+    if (focusMatch && focusMatch.severity && focusMatch.severity !== "ok") {
+      statusCls = focusMatch.severity === "critical" ? "is-crit" : "is-warn";
+      statusTxt = `🔴 Noch aktiv: ${focusMatch.message || ""}`;
+    } else if (sup) {
+      statusCls = "is-neutral";
+      statusTxt = `🔕 Stummgeschaltet/archiviert: ${sup.message || ""}`;
+    } else if (focusMatch) {
+      statusCls = "is-ok";
+      statusTxt = `✅ Inzwischen erledigt – aktueller Stand: ${focusMatch.message || "unauffällig"}`;
+    } else if (CT_ACTION_WATCHERS[rec.watcher_id]) {
+      statusTxt = `ℹ️ ${CT_ACTION_WATCHERS[rec.watcher_id]}`;
+    } else if (rec.watcher_id === "garage_doors") {
+      statusTxt = "ℹ️ Garagentor-Aktion – aktueller Torstand oben unter „Garagentore“.";
+    } else {
+      statusCls = "is-ok";
+      statusTxt = "✅ Aktuell keine offene Meldung mehr zu diesem Thema.";
+    }
+    const recTs = Date.parse(rec.ts || "");
+    const logs = Array.isArray(data.event_log) ? data.event_log : [];
+    const related = Number.isFinite(recTs)
+      ? logs
+          .filter((e) => {
+            const t = Date.parse(e.ts || "");
+            return Number.isFinite(t) && Math.abs(t - recTs) <= 30 * 60 * 1000;
+          })
+          .slice(0, 5)
+      : [];
+    const relatedHtml = related.length
+      ? `<div class="caretaker-pushfocus-log">
+          <div class="caretaker-pushfocus-log-title">Was war los (±30 Min.):</div>
+          ${related
+            .map(
+              (e) =>
+                `<div class="caretaker-pushfocus-log-row"><span class="caretaker-pushfocus-log-ts">${escapeHtml(e.local || "")}</span> <strong>${escapeHtml(e.title || "")}</strong> ${escapeHtml(e.message || "")}</div>`
+            )
+            .join("")}
+        </div>`
+      : "";
+    const devBtn = rec.device_id
+      ? `<button type="button" class="caretaker-jump-btn" data-ct-open-device="${escapeHtml(rec.device_id)}">Gerät öffnen ›</button>`
+      : "";
+    return `
+      <div class="caretaker-pushfocus">
+        <div class="caretaker-pushfocus-head">
+          <span>📲 Angetippte Meldung · ${escapeHtml(rec.local || "")}</span>
+          <button type="button" class="caretaker-mini-btn" data-ct-focus-close title="Hinweis schließen">✕</button>
+        </div>
+        <div class="caretaker-pushfocus-title">${escapeHtml(rec.title || "")}</div>
+        <div class="caretaker-pushfocus-msg">${escapeHtml(rec.message || "")}</div>
+        <div class="caretaker-pushfocus-status ${statusCls}">${escapeHtml(statusTxt)}</div>
+        ${relatedHtml}
+        <div class="caretaker-pushfocus-actions">
+          ${devBtn}
+          <button type="button" class="caretaker-jump-btn" data-ct-tab="reports">Zum Log ›</button>
+        </div>
+      </div>`;
+  }
+
+  async function openCaretakerPushFocus(pushId) {
+    if (!pushId) return;
+    caretakerTab = "checks";
+    caretakerPushFocus = { id: pushId };
+    if (typeof closeDetailModal === "function" && activeDetailDeviceId) {
+      try { closeDetailModal(); } catch (_e) { /* ignore */ }
+    }
+    await openCaretakerModal();
+    if (!caretakerPushFocus) return;
+    renderCaretakerModal();
+    window.requestAnimationFrame(() => {
+      if (!elCaretakerBody) return;
+      const target =
+        elCaretakerBody.querySelector(".is-deeplink-focus") ||
+        elCaretakerBody.querySelector(".caretaker-pushfocus");
+      if (target) target.scrollIntoView({ block: "center", behavior: "smooth" });
+    });
+  }
+
+  function handleCaretakerDeepLinkPath(path, source) {
+    const m = CT_DEEPLINK_RE.exec(String(path || ""));
+    if (!m) {
+      if (source === "ha") ctLastDeepLinkId = "";
+      return;
+    }
+    const pushId = m[1];
+    if (pushId === ctLastDeepLinkId) return;
+    ctLastDeepLinkId = pushId;
+    openCaretakerPushFocus(pushId).catch(() => {});
+    if (source === "ha" && ctHaPanelPrefix && window.parent && window.parent !== window) {
+      // Reset HA URL to the plain panel so reloading/back does not re-open the push
+      try {
+        window.parent.postMessage(
+          { type: "home-assistant/navigate", path: ctHaPanelPrefix, options: { replace: true } },
+          "*"
+        );
+      } catch (_e) { /* ignore */ }
+    }
+    if (source === "hash") {
+      try {
+        history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+      } catch (_e) { /* ignore */ }
+    }
+  }
+
+  function initCaretakerDeepLinks() {
+    window.addEventListener("message", (ev) => {
+      if (!window.parent || ev.source !== window.parent) return;
+      const d = ev.data;
+      if (!d || d.type !== "home-assistant/properties") return;
+      const route = d.route || {};
+      if (route.prefix) ctHaPanelPrefix = String(route.prefix);
+      handleCaretakerDeepLinkPath(route.path, "ha");
+    });
+    if (window.parent && window.parent !== window) {
+      try {
+        window.parent.postMessage({ type: "home-assistant/subscribe-properties" }, "*");
+      } catch (_e) { /* ignore */ }
+    }
+    const fromHash = () => {
+      const m = /(?:^#|&)ct=([A-Za-z0-9_-]{4,40})/.exec(window.location.hash || "");
+      if (m) handleCaretakerDeepLinkPath(`/ct/${m[1]}`, "hash");
+    };
+    fromHash();
+    window.addEventListener("hashchange", fromHash);
+  }
+
   function renderCaretakerTabChecks(data) {
     const cfg = data.config || {};
     const summary = data.summary || {};
@@ -11693,6 +11879,8 @@
 
     const alertFindings = findings.filter((f) => f.severity !== "ok");
     const okFindings = findings.filter((f) => f.severity === "ok");
+    const focusMatch = findCaretakerFocusFinding(findings);
+    const focusBannerHtml = renderCaretakerPushFocusBanner(data, focusMatch, suppressedFindings);
 
     const formatSuppressedBadge = (s) => {
       if (s.mode === "mute_24h") {
@@ -11713,6 +11901,7 @@
     const renderFindingCard = (f) => {
       const sev = f.severity || "ok";
       const fid = String(f.id || f.watcher_id || "");
+      const focusCls = focusMatch && focusMatch === f ? " is-deeplink-focus" : "";
       const ico = sev === "critical" ? "🚨" : sev === "warning" ? "⚠️" : sev === "info" ? "ℹ️" : "✅";
       const domTxt = domLabels[f.domain] || f.domain || "";
       const jumpBtn = f.device_id
@@ -11721,7 +11910,7 @@
 
       if (sev === "ok") {
         return `
-          <div class="caretaker-finding-card sev-ok">
+          <div class="caretaker-finding-card sev-ok${focusCls}" data-ct-card-id="${escapeHtml(fid)}">
             <div class="caretaker-finding-top">
               <div class="caretaker-finding-title">${ico} ${escapeHtml(f.title || f.watcher_id)}</div>
               <div class="caretaker-finding-right">
@@ -11776,7 +11965,8 @@
         >
           ${actionsHtml}
           <div
-            class="caretaker-finding-card sev-${escapeHtml(sev)}"
+            class="caretaker-finding-card sev-${escapeHtml(sev)}${focusCls}"
+            data-ct-card-id="${escapeHtml(fid)}"
             ${isOpen ? `style="transform: translateX(-${trayW}px)"` : ""}
           >
             <div class="caretaker-finding-top">
@@ -11832,6 +12022,7 @@
       : "";
 
     return `
+      ${focusBannerHtml}
       <div class="caretaker-hero sev-${escapeHtml(overall)}">
         <div class="caretaker-hero-main">
           <div class="caretaker-hero-title">${heroIcon} ${escapeHtml(summary.headline || "Bereit")}</div>
@@ -11887,7 +12078,7 @@
       ${
         okFindings.length
           ? `<div class="detail-section">
-              <details class="detail-collapsible" ${alertFindings.length === 0 ? "open" : ""}>
+              <details class="detail-collapsible" ${alertFindings.length === 0 || (focusMatch && focusMatch.severity === "ok") ? "open" : ""}>
                 <summary class="detail-collapsible-summary">✅ Unauffällige Wächter (${okFindings.length})</summary>
                 <div class="detail-collapsible-body caretaker-findings-list">
                   ${okFindings.map(renderFindingCard).join("")}
@@ -11904,6 +12095,23 @@
     const latest = reports[0] || null;
     const older = reports.slice(1);
     const logs = Array.isArray(data.event_log) ? data.event_log.slice(0, 40) : [];
+    const pushes = Array.isArray(data.push_log) ? data.push_log.slice(0, 20) : [];
+    const pushesHtml = pushes.length
+      ? pushes
+          .map(
+            (pp) => `
+              <button type="button" class="caretaker-log-row caretaker-push-row sev-${escapeHtml(pp.severity || "info")}" data-ct-push-focus="${escapeHtml(pp.id || "")}">
+                <span class="caretaker-log-time">${escapeHtml(pp.local || "")}</span>
+                <div class="caretaker-log-main">
+                  <div class="caretaker-log-title">${escapeHtml(pp.title || "")}</div>
+                  <div class="caretaker-log-msg">${escapeHtml(pp.message || "")}</div>
+                </div>
+                <span class="caretaker-push-row-go">›</span>
+              </button>
+            `
+          )
+          .join("")
+      : `<div class="blu-empty">Noch keine Push-Meldungen gesendet.</div>`;
 
     const renderReportCard = (rep, isHero = false) => {
       const kpis = rep.kpis || {};
@@ -11985,6 +12193,14 @@
             </div>`
           : ""
       }
+
+      <div class="detail-section">
+        <div class="detail-section-head">
+          <span class="detail-section-title">📲 Gesendete Push-Meldungen</span>
+          <span class="detail-section-val">${pushes.length}</span>
+        </div>
+        <div class="caretaker-log-list">${pushesHtml}</div>
+      </div>
 
       <div class="detail-section">
         <div class="detail-section-head">
@@ -12719,6 +12935,29 @@
         return;
       }
 
+      const pushFocusBtn = event.target.closest("[data-ct-push-focus]");
+      if (pushFocusBtn) {
+        const pid = pushFocusBtn.dataset.ctPushFocus || "";
+        if (pid) {
+          caretakerTab = "checks";
+          caretakerPushFocus = { id: pid };
+          renderCaretakerModal();
+          window.requestAnimationFrame(() => {
+            const target =
+              elCaretakerBody.querySelector(".is-deeplink-focus") ||
+              elCaretakerBody.querySelector(".caretaker-pushfocus");
+            if (target) target.scrollIntoView({ block: "center", behavior: "smooth" });
+          });
+        }
+        return;
+      }
+
+      if (event.target.closest("[data-ct-focus-close]")) {
+        caretakerPushFocus = null;
+        renderCaretakerModal();
+        return;
+      }
+
       const openDevBtn = event.target.closest("[data-ct-open-device]");
       if (openDevBtn) {
         const targetDev = state.devices.find((d) => d.id === openDevBtn.dataset.ctOpenDevice);
@@ -13330,6 +13569,7 @@
   initFamilyMode();
   loadDevices();
   connectWebSocket();
+  initCaretakerDeepLinks();
 
   window.setInterval(() => {
     const activeBal = state.devices.some(

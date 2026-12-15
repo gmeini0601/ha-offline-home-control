@@ -1390,6 +1390,38 @@ def sanitize_caretaker_config(
     return cfg
 
 
+PUSH_LOG_MAX = 60
+_PANEL_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_]{1,63}$")
+
+
+def panel_slug_from_hostname(hostname: str | None) -> str | None:
+    """Derive the HA add-on panel slug ("<repo>_<slug>") from the container hostname.
+
+    Supervisor names add-on containers ``<repo>-<slug-with-dashes>`` (e.g. ``302d3751-offline-home``).
+    """
+    raw = str(hostname or "").strip().lower()
+    if "-" not in raw:
+        return None
+    repo, rest = raw.split("-", 1)
+    if not repo or not rest:
+        return None
+    slug = f"{repo}_{rest.replace('-', '_')}"
+    return slug if _PANEL_SLUG_RE.match(slug) else None
+
+
+def build_push_deep_link(panel_slug: str | None, push_id: str) -> str | None:
+    """Relative HA frontend path the Companion App opens when the push is tapped.
+
+    The dedicated add-on panel forwards the route tail (``/ct/<push_id>``) to the ingress
+    iframe via the ``home-assistant/properties`` postMessage protocol.
+    """
+    slug = str(panel_slug or "").strip().strip("/")
+    pid = re.sub(r"[^a-zA-Z0-9_-]", "", str(push_id or ""))
+    if not slug or not pid or not _PANEL_SLUG_RE.match(slug):
+        return None
+    return f"/{slug}/ct/{pid}"
+
+
 def default_caretaker_runtime() -> dict[str, Any]:
     return {
         "all_away_since": None,
@@ -1405,6 +1437,7 @@ def default_caretaker_runtime() -> dict[str, Any]:
         "presence_signals": {},
         "prev_signal_states": {},
         "suppressed_findings": {},
+        "push_log": [],
         "last_check_at": None,
     }
 
@@ -1450,6 +1483,9 @@ class CaretakerStore:
                     rt["prev_signal_states"] = {}
                 if not isinstance(rt["suppressed_findings"], dict):
                     rt["suppressed_findings"] = {}
+                if not isinstance(rt["push_log"], list):
+                    rt["push_log"] = []
+                rt["push_log"] = [p for p in rt["push_log"] if isinstance(p, dict) and p.get("id")][:PUSH_LOG_MAX]
                 self.runtime = rt
             if isinstance(raw.get("event_log"), list):
                 self.event_log = [e for e in raw["event_log"] if isinstance(e, dict)][:150]
@@ -3504,6 +3540,8 @@ class CaretakerEngine:
         self._last_shelly_firmware: dict[str, Any] | None = None
         self._last_energy: dict[str, Any] | None = None
         self._last_indicator_catalog: dict[str, dict[str, Any]] = {}
+        self._panel_slug: str | None = None
+        self._panel_slug_lookup_done = False
 
     def is_door_inverted(self, device_id: str) -> bool:
         return bool(((self.persistence.config.get("garage") or {}).get("door_invert") or {}).get(device_id, False))
@@ -3763,6 +3801,68 @@ class CaretakerEngine:
         self.persistence.event_log.insert(0, entry)
         del self.persistence.event_log[150:]
 
+    async def resolve_panel_slug(self, session: aiohttp.ClientSession | None = None) -> str | None:
+        """HA panel slug of this add-on (e.g. ``302d3751_offline_home``) for push deep links."""
+        if self._panel_slug:
+            return self._panel_slug
+        override = str(os.environ.get("OFFLINE_HOME_PANEL_SLUG") or "").strip()
+        if override and _PANEL_SLUG_RE.match(override):
+            self._panel_slug = override
+            return override
+        token = getattr(self.ha_client, "token", None)
+        if token and session is not None and not self._panel_slug_lookup_done:
+            self._panel_slug_lookup_done = True
+            api_base = str(getattr(self.ha_client, "api_base", "") or "")
+            sup_base = api_base[: -len("/core/api")] if api_base.endswith("/core/api") else "http://supervisor"
+            try:
+                async with session.get(
+                    f"{sup_base}/addons/self/info",
+                    headers={"Authorization": f"Bearer {token}"},
+                    timeout=aiohttp.ClientTimeout(total=4.0),
+                ) as resp:
+                    if resp.status == 200:
+                        body = await resp.json(content_type=None)
+                        slug = str(((body or {}).get("data") or {}).get("slug") or "").strip()
+                        if _PANEL_SLUG_RE.match(slug):
+                            self._panel_slug = slug
+                            return slug
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Add-on-Slug über Supervisor nicht ermittelbar: %s", exc)
+        fallback = panel_slug_from_hostname(os.environ.get("HOSTNAME"))
+        if fallback:
+            self._panel_slug = fallback
+        return fallback
+
+    def record_push(
+        self,
+        *,
+        title: str,
+        message: str,
+        severity: str = "info",
+        watcher_id: str | None = None,
+        finding_id: str | None = None,
+        device_id: str | None = None,
+    ) -> dict[str, Any]:
+        now_l = _local_now()
+        seed = f"{time.time_ns()}|{title}|{finding_id or watcher_id or ''}"
+        entry = {
+            "id": hashlib.sha1(seed.encode("utf-8")).hexdigest()[:10],
+            "ts": utc_now_iso(),
+            "local": now_l.strftime("%d.%m. %H:%M"),
+            "title": title,
+            "message": message,
+            "severity": severity,
+            "watcher_id": watcher_id or "",
+            "finding_id": finding_id or "",
+            "device_id": device_id or "",
+        }
+        log = self.persistence.runtime.setdefault("push_log", [])
+        if not isinstance(log, list):
+            log = self.persistence.runtime["push_log"] = []
+        log.insert(0, entry)
+        del log[PUSH_LOG_MAX:]
+        return entry
+
     async def send_push(
         self,
         session: aiohttp.ClientSession,
@@ -3771,6 +3871,10 @@ class CaretakerEngine:
         message: str,
         emergency: bool = False,
         tag: str = "offline_home_caretaker",
+        severity: str | None = None,
+        watcher_id: str | None = None,
+        finding_id: str | None = None,
+        device_id: str | None = None,
     ) -> int:
         if not getattr(self.ha_client, "enabled", False):
             return 0
@@ -3778,6 +3882,14 @@ class CaretakerEngine:
         if not services:
             return 0
         sent_cnt = 0
+        push_rec = self.record_push(
+            title=title,
+            message=message,
+            severity=severity or ("critical" if emergency else "info"),
+            watcher_id=watcher_id,
+            finding_id=finding_id,
+            device_id=device_id,
+        )
         payload: dict[str, Any] = {
             "title": title,
             "message": message,
@@ -3787,6 +3899,12 @@ class CaretakerEngine:
                 "channel": "Hausmeister Notfall" if emergency else "Hausmeister",
             },
         }
+        deep_link = build_push_deep_link(await self.resolve_panel_slug(session), push_rec["id"])
+        if deep_link:
+            # Android: clickAction · iOS: url → opens Offline Home directly at the cause of the push
+            payload["data"]["clickAction"] = deep_link
+            payload["data"]["url"] = deep_link
+            push_rec["link"] = deep_link
         if emergency:
             payload["data"]["importance"] = "high"
             payload["data"]["ttl"] = 0
@@ -3805,6 +3923,7 @@ class CaretakerEngine:
                     sent_cnt += 1
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Hausmeister Push an notify.%s fehlgeschlagen: %s", svc_name, exc)
+        push_rec["sent"] = sent_cnt
         return sent_cnt
 
     async def speak_tts_warning(
@@ -3945,6 +4064,7 @@ class CaretakerEngine:
                         title="💡 Hausmeister: Lichter ausgeschaltet",
                         message=msg,
                         tag="hausmeister_lights",
+                        watcher_id="presence_lights",
                     )
 
         # 2. Heating setback on extended absence
@@ -3995,6 +4115,7 @@ class CaretakerEngine:
                         title="🌡️ Hausmeister: Heizung abgesenkt",
                         message=msg,
                         tag="hausmeister_heating",
+                        watcher_id="presence_heating",
                     )
 
         # 3. Restore heating immediately when anyone arrives home
@@ -4034,6 +4155,7 @@ class CaretakerEngine:
                     title="🏡 Hausmeister: Heizung zurückgesetzt",
                     message=msg,
                     tag="hausmeister_heating",
+                    watcher_id="presence_heating",
                 )
 
         # 4. Safe Garage auto-close (only when open + TTS warning + camera motion recheck + 60s verification)
@@ -4096,6 +4218,8 @@ class CaretakerEngine:
                             message=msg,
                             emergency=True,
                             tag=f"hausmeister_garage_{fresh.id}",
+                            watcher_id="garage_doors",
+                            device_id=fresh.id,
                         )
                         return
 
@@ -4114,6 +4238,8 @@ class CaretakerEngine:
             message=msg,
             emergency=True,
             tag=f"hausmeister_garage_{fresh.id}",
+            watcher_id="garage_doors",
+            device_id=fresh.id,
         )
 
         verify_s = int(ga_cfg.get("verify_delay_s", 60))
@@ -4142,6 +4268,8 @@ class CaretakerEngine:
                         message=msg,
                         emergency=True,
                         tag=f"hausmeister_garage_{device_id}",
+                        watcher_id="garage_doors",
+                        device_id=device_id,
                     )
                 else:
                     msg = f"✅ {name} nach Schließimpuls als ‚Geschlossen‘ bestätigt."
@@ -4179,6 +4307,10 @@ class CaretakerEngine:
                 message=str(f.get("message") or ""),
                 emergency=bool(f.get("emergency")),
                 tag=f"hausmeister_{f.get('watcher_id')}",
+                severity=str(sev),
+                watcher_id=str(f.get("watcher_id") or ""),
+                finding_id=key,
+                device_id=str(f.get("device_id") or ""),
             )
             if sent > 0:
                 last_notified[key] = utc_now_iso()
@@ -4276,6 +4408,7 @@ class CaretakerEngine:
                     title=f"🧑‍🔧 Hausmeister-Bericht ({now_local.strftime('%d.%m.')})",
                     message=report["text"][:420],
                     tag="hausmeister_daily_report",
+                    watcher_id="daily_report",
                 )
             return report
         finally:

@@ -596,6 +596,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 params=((cfg.get("watchers") or {}).get("vitocal_health") or {}).get("params"),
             ),
             "event_log": engine.persistence.event_log,
+            "push_log": list(engine.persistence.runtime.get("push_log") or [])[:60],
             "daily_reports": engine.persistence.daily_reports,
             "gemini_configured": bool(engine.gemini_api_key),
             "gemini_model": engine.gemini_model,
@@ -669,6 +670,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 message="Test-Benachrichtigung erfolgreich zugestellt ✅",
                 emergency=False,
                 tag="hausmeister_test",
+                watcher_id="test_push",
             )
         engine.append_event(
             "notify",

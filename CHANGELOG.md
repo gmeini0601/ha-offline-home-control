@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.27.0
+- **Push-Deep-Links: Antippen einer Hausmeister-Meldung öffnet den Verursacher (`caretaker.py`, `main.py`, `app.js`, `styles.css`):**
+  - Jede Push-Benachrichtigung erhält eine eindeutige ID und wird im neuen **Push-Verlauf** (`runtime.push_log`, max. 60 Einträge) mit Wächter, Finding-ID, Gerät, Schweregrad und Uhrzeit gespeichert.
+  - Die HA-Companion-App bekommt `clickAction` (Android) bzw. `url` (iOS) = `/<add-on-panel>/ct/<push-id>` – der Tipp auf die Meldung öffnet direkt das Offline-Home-Panel statt der HA-Startseite. Der Panel-Slug wird automatisch über den Supervisor (`/addons/self/info`) bzw. den Container-Hostnamen ermittelt.
+  - Das Frontend abonniert das offizielle HA-Panel-Protokoll (`home-assistant/subscribe-properties`), liest die Route und öffnet den **Hausmeister** mit einem Banner **„📲 Angetippte Meldung“**: Originaltext + Uhrzeit, aktueller Status (*noch aktiv* / *inzwischen erledigt* / *stummgeschaltet*), Ereignisse ±30 Min. („Was war los“) sowie Buttons *Gerät öffnen* und *Zum Log*. Die betroffene Meldungskarte wird markiert und in den Blick gescrollt.
+  - Danach wird die HA-URL auf das normale Panel zurückgesetzt (kein erneutes Öffnen bei Reload). Fallback ohne HA-Rahmen: `#ct=<push-id>`.
+  - Neuer Abschnitt **„📲 Gesendete Push-Meldungen“** unter *Berichte & Log* – auch weggewischte Meldungen lassen sich dort jederzeit nachträglich öffnen.
+
 ## 1.13.2
 
 - **PV-Reserve-Automatik Statussymbol (`app.js`, `styles.css`, `byd-speicher-steuerung-card.js`):**

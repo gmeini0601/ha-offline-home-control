@@ -9091,3 +9091,85 @@ async def test_caretaker_v126_vitocal_ww_api_sanitization_and_ui(tmp_path: Path)
 
 
 
+def test_caretaker_v127_deep_link_helpers() -> None:
+    from app.caretaker import build_push_deep_link, panel_slug_from_hostname
+
+    assert panel_slug_from_hostname("302d3751-offline-home") == "302d3751_offline_home"
+    assert panel_slug_from_hostname("local-offline-home") == "local_offline_home"
+    assert panel_slug_from_hostname("devbox") is None
+    assert panel_slug_from_hostname("") is None
+    assert build_push_deep_link("302d3751_offline_home", "abc123def0") == "/302d3751_offline_home/ct/abc123def0"
+    assert build_push_deep_link(None, "abc123") is None
+    assert build_push_deep_link("302d3751_offline_home", "") is None
+    # Unsafe characters are stripped from the push id
+    assert build_push_deep_link("302d3751_offline_home", "ab/../c?d") == "/302d3751_offline_home/ct/abcd"
+
+
+@pytest.mark.asyncio
+async def test_caretaker_v127_push_payload_has_click_action_and_push_log(tmp_path: Path, monkeypatch) -> None:
+    from app.caretaker import CaretakerEngine, CaretakerStore
+
+    monkeypatch.setenv("OFFLINE_HOME_PANEL_SLUG", "302d3751_offline_home")
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    calls: list[tuple[str, str, dict]] = []
+
+    class _FakeHa:
+        enabled = True
+        token = None
+
+        async def call_service(self, session, domain, service, data, *, timeout=5.0):
+            calls.append((domain, service, data))
+            return True
+
+    async def _ctrl(dev, req):
+        return dev
+
+    engine = CaretakerEngine(
+        store_path=tmp_path / "caretaker.json",
+        device_store=store,
+        ha_client=_FakeHa(),
+        control_device_fn=_ctrl,
+    )
+    engine.persistence.config["notify_services"] = ["notify.mobile_app_z_fold_8_ralf"]
+    async with aiohttp.ClientSession() as sess:
+        sent = await engine.send_push(
+            sess,
+            title="⚠️ Hausmeister: Gefriertruhe",
+            message="Leistung 0 W seit 30 Min.",
+            tag="hausmeister_freezer_guard",
+            severity="warning",
+            watcher_id="freezer_guard",
+            finding_id="freezer_guard:plug-freezer",
+            device_id="plug-freezer",
+        )
+    assert sent == 1
+    domain, service, payload = calls[0]
+    assert (domain, service) == ("notify", "mobile_app_z_fold_8_ralf")
+    rec = engine.persistence.runtime["push_log"][0]
+    link = f"/302d3751_offline_home/ct/{rec['id']}"
+    assert payload["data"]["clickAction"] == link
+    assert payload["data"]["url"] == link
+    assert payload["data"]["tag"] == "hausmeister_freezer_guard"
+    assert rec["finding_id"] == "freezer_guard:plug-freezer"
+    assert rec["device_id"] == "plug-freezer"
+    assert rec["severity"] == "warning"
+    assert rec["sent"] == 1 and rec["link"] == link
+
+    # Persisted & reloaded (bounded history)
+    for i in range(70):
+        engine.record_push(title=f"t{i}", message="m")
+    engine.persistence.save_sync()
+    reloaded = CaretakerStore(tmp_path / "caretaker.json")
+    assert 0 < len(reloaded.runtime["push_log"]) <= 60
+
+    app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    for token in (
+        "home-assistant/subscribe-properties",
+        "home-assistant/properties",
+        "initCaretakerDeepLinks",
+        "is-deeplink-focus",
+        "data-ct-push-focus",
+        "Angetippte Meldung",
+    ):
+        assert token in app_js
