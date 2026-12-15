@@ -4930,7 +4930,7 @@ class CaretakerEngine:
                 prompt = (
                     "Du bist der präzise, freundliche Smartphone-Hausmeister für Offline Home Control.\n"
                     "Fasse ausschließlich die folgenden gemessenen Tages-Fakten in 3–4 kurzen, gut lesbaren Sätzen auf Deutsch zusammen.\n"
-                    "Erfinde KEINE Zahlen oder Geräte dazu. Nenne direkt, ob alles in Ordnung ist oder worauf geachtet werden sollte.\n"
+                    "Erfinde KEINE Zahlen oder Geräte dazu. Nenne direkt, ob alles in Ordnung ist oder worauf geachtet werden sollte (inkl. offener Hinweise zu Garagentoren, Rauchmeldern, Updates oder Home Assistant, falls vorhanden).\n"
                     "Wichtig: pv_day_kwh ist der reine PV-Solarertrag heute (0.0 nachts/vor Sonnenaufgang ist normal – behaupte bei 0.0 NICHT, dass die PV-Anlage etwas beigesteuert hat). byd_discharge_day_kwh/byd_charge_day_kwh sind Speicher-Entladung/-Ladung heute und getrennt vom PV-Ertrag zu behandeln.\n\n"
                     f"Fakten: {json.dumps(facts, ensure_ascii=False)}"
                 )

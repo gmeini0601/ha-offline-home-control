@@ -108,12 +108,16 @@
   const elShellyFwBadge = document.getElementById("shelly-fw-badge");
   const elShellyFwBackdrop = document.getElementById("shelly-fw-modal-backdrop");
   const elShellyFwCloseBtn = document.getElementById("shelly-fw-close-btn");
+  const elShellyFwHelpBtn = document.getElementById("shelly-fw-help-btn");
+  const elShellyFwHelpPanel = document.getElementById("shelly-fw-help-panel");
   const elShellyFwSubtitle = document.getElementById("shelly-fw-modal-subtitle");
   const elShellyFwBody = document.getElementById("shelly-fw-modal-body");
   const elGaOpenBtn = document.getElementById("ga-open-btn");
   const elGaCountBadge = document.getElementById("ga-count-badge");
   const elGaBackdrop = document.getElementById("ga-modal-backdrop");
   const elGaCloseBtn = document.getElementById("ga-close-btn");
+  const elGaHelpBtn = document.getElementById("ga-help-btn");
+  const elGaHelpPanel = document.getElementById("ga-help-panel");
   const elGaSubtitle = document.getElementById("ga-modal-subtitle");
   const elGaBody = document.getElementById("ga-modal-body");
   const elGaFooter = document.getElementById("ga-footer");
@@ -127,6 +131,19 @@
   const elCaretakerHelpBtn = document.getElementById("caretaker-help-btn");
   const elCaretakerHelpPanel = document.getElementById("caretaker-help-panel");
   const elCaretakerBody = document.getElementById("caretaker-modal-body");
+  const elVoiceHelpBtn = document.getElementById("voice-help-btn");
+  const elVoiceHelpPanel = document.getElementById("voice-help-panel");
+  const elEditHelpBtn = document.getElementById("edit-help-btn");
+  const elEditHelpPanel = document.getElementById("edit-help-panel");
+  const elRecordingsHelpBtn = document.getElementById("recordings-help-btn");
+  const elRecordingsHelpPanel = document.getElementById("recordings-help-panel");
+  const elAppHelpOpenBtn = document.getElementById("app-help-open-btn");
+  const elAppHelpBackdrop = document.getElementById("app-help-modal-backdrop");
+  const elAppHelpCloseBtn = document.getElementById("app-help-close-btn");
+  const elAppHelpSubtitle = document.getElementById("app-help-modal-subtitle");
+  const elAppHelpSearch = document.getElementById("app-help-search");
+  const elAppHelpTabs = document.getElementById("app-help-tabs");
+  const elAppHelpBody = document.getElementById("app-help-modal-body");
   const elConnectionStatus = document.getElementById("connection-status");
   const elConnectionDot = document.getElementById("connection-dot");
   const elConnectionLabel = document.getElementById("connection-label");
@@ -2879,7 +2896,13 @@
 
   function renderVoiceChips() {
     const rooms = computeRooms();
-    const suggestions = ["Alle Lichter aus", "Was ist an?", "PV-Status"];
+    const suggestions = [
+      "Alle Lichter aus",
+      "Sind die Garagentore zu?",
+      "PV-Status",
+      "Was ist an?",
+      "Wie funktioniert der Hausmeister?",
+    ];
     if (rooms.some((r) => r.toLowerCase().includes("keller"))) {
       suggestions.unshift("Schalte die Lichter im Keller aus");
     } else if (rooms.length > 0) {
@@ -2985,6 +3008,7 @@
       setVoiceHint("");
     }
 
+    setModalHelpOpen("voice", false);
     elVoiceBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
 
@@ -2998,6 +3022,7 @@
   function closeVoiceModal() {
     stopVoiceListening(true);
     stopSpeakingReply();
+    setModalHelpOpen("voice", false);
     elVoiceBackdrop.classList.add("hidden");
     document.body.style.overflow = "";
   }
@@ -3569,6 +3594,7 @@
     }
 
     elEditMetaCard.innerHTML = metaHtml;
+    setModalHelpOpen("edit", false);
     elModalBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
   }
@@ -3577,6 +3603,7 @@
     state.editingDeviceId = null;
     state.deleteArmed = false;
     setModalError("");
+    setModalHelpOpen("edit", false);
     elModalBackdrop.classList.add("hidden");
     document.body.style.overflow = "";
   }
@@ -4575,6 +4602,7 @@
 
   function openRecordingsModal() {
     if (!elRecordingsBackdrop) return;
+    setModalHelpOpen("recordings", false);
     elRecordingsBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
     loadRecordings();
@@ -4582,6 +4610,7 @@
 
   function closeRecordingsModal() {
     setRecordingsFullscreen(false);
+    setModalHelpOpen("recordings", false);
     if (!elRecordingsBackdrop) return;
     if (elRecordingsPlayer) {
       try {
@@ -5147,7 +5176,58 @@
   let lightWheelLastSentAt = 0;
   let lightWheelPendingPayload = null;
 
-  function renderHelpPanelHtml(help, scope) {
+  const HELP_CACHE_KEY = "offline_home_help_cache_v1";
+  let helpRegistry = { version: "", modals: {}, devices: {} };
+  let helpRegistryPromise = null;
+  let appHelpTab = "all";
+  let appHelpQuery = "";
+
+  try {
+    const cachedHelpRaw = localStorage.getItem(HELP_CACHE_KEY);
+    if (cachedHelpRaw) {
+      const parsedHelp = JSON.parse(cachedHelpRaw);
+      if (parsedHelp && typeof parsedHelp === "object" && parsedHelp.modals && parsedHelp.devices) {
+        helpRegistry = parsedHelp;
+      }
+    }
+  } catch (_err) {
+    // Ignore storage errors
+  }
+
+  async function loadHelpRegistry({ force = false } = {}) {
+    if (!force && helpRegistryPromise) return helpRegistryPromise;
+    helpRegistryPromise = (async () => {
+      try {
+        const resp = await fetch("./api/help", { cache: "no-store" });
+        if (!resp.ok) return helpRegistry;
+        const data = await resp.json();
+        if (data && typeof data === "object" && data.modals && data.devices) {
+          helpRegistry = data;
+          try {
+            localStorage.setItem(HELP_CACHE_KEY, JSON.stringify(data));
+          } catch (_err) {
+            // Ignore quota errors
+          }
+          if (elAppHelpBackdrop && !elAppHelpBackdrop.classList.contains("hidden")) {
+            renderAppHelpModal();
+          }
+          if (activeDetailDeviceId && elDetailHelpPanel && !elDetailHelpPanel.classList.contains("hidden")) {
+            const dev = state.devices.find((d) => d.id === activeDetailDeviceId);
+            if (dev) elDetailHelpPanel.innerHTML = renderHelpPanelHtml(getDeviceHelpContent(dev), "detail");
+          }
+          if (caretakerHelpOpen && elCaretakerHelpPanel) {
+            elCaretakerHelpPanel.innerHTML = renderHelpPanelHtml(getModalHelpContent("caretaker"), "caretaker");
+          }
+        }
+      } catch (_err) {
+        // Offline fallback uses localStorage cache
+      }
+      return helpRegistry;
+    })();
+    return helpRegistryPromise;
+  }
+
+  function renderHelpPanelHtml(help, scope, { hideClose = false } = {}) {
     if (!help) return "";
     const blocksHtml = Array.isArray(help.blocks)
       ? `<div class="help-blocks-list">
@@ -5168,72 +5248,51 @@
     const warnHtml = help.warning
       ? `<div class="help-warn-box">${help.warning}</div>`
       : "";
+    const ver = help.version || helpRegistry.version || "";
+    const footerHtml = ver
+      ? `<div class="help-panel-footer">
+          <span>Offline Home Hilfe-Standard</span>
+          <span class="help-panel-version">Stand: v${escapeHtml(ver)}</span>
+        </div>`
+      : "";
+    const closeBtnHtml = hideClose
+      ? ""
+      : `<button type="button" class="help-panel-close-btn" data-help-close="${escapeHtml(scope)}">Ausblenden</button>`;
     return `
       <div class="help-panel-head">
         <span class="help-panel-title">📖 ${escapeHtml(help.title || "Hilfe & Anleitung")}</span>
-        <button type="button" class="help-panel-close-btn" data-help-close="${escapeHtml(scope)}">Ausblenden</button>
+        ${closeBtnHtml}
       </div>
       ${help.intro ? `<p class="help-panel-intro">${help.intro}</p>` : ""}
       ${blocksHtml}
       ${warnHtml}
+      ${footerHtml}
     `;
   }
 
-  function getDeviceHelpContent(device) {
-    if (!device) return null;
-    const extra = device.extra || {};
-
-    // 0) Home Assistant Server (ha_system)
-    if (device.type === "ha_system") {
+  function getModalHelpContent(modalKey, { titleOverride = "" } = {}) {
+    const entry = (helpRegistry.modals && helpRegistry.modals[modalKey]) || null;
+    if (!entry) {
+      loadHelpRegistry();
       return {
-        title: "Home Assistant Server (Heizungskeller)",
-        intro:
-          "Zentrale Übersicht und Wartung deiner Home-Assistant-Instanz direkt in Offline Home — inklusive System-Telemetrie, Updates, Backups, Add-on-Steuerung und Schnellaktionen.",
-        blocks: [
-          {
-            heading: "📊 A · System- & Gesundheitsstatus",
-            items: [
-              "<strong>Live-Werte:</strong> Zeigt CPU-, RAM- und Speicherauslastung, CPU-Temperatur, Server-Laufzeit sowie die Größe der Datenbank (<code>home-assistant_v2.db</code>).",
-              "<strong>Entitäten-Check:</strong> Listet nicht erreichbare Entitäten (<code>unavailable</code>) übersichtlich auf, um ausgefallene Sensoren schnell zu finden.",
-              "<strong>Weboberfläche ↗:</strong> Öffnet deine Home-Assistant-Oberfläche direkt über <code>https://gmeini-ha.duckdns.org/</code> (auch per kleinem Button direkt auf der Kachel).",
-            ],
-          },
-          {
-            heading: "⬆️ B · Updates & Voll-Backups",
-            items: [
-              "<strong>Update-Übersicht:</strong> Fasst offene Updates für HA Core, HA OS, Supervisor, Add-ons und Integrationen zusammen.",
-              "<strong>Voll-Backup erstellen:</strong> Startet direkt ein vollständiges Supervisor-Backup (nur einfache Bestätigung, ohne PIN).",
-            ],
-          },
-          {
-            heading: "🧩 C · Add-ons im Überblick",
-            items: [
-              "<strong>Status & Steuerung:</strong> Zeigt alle installierten Add-ons (aktiv/gestoppt). Gestoppte Add-ons lassen sich direkt starten; <strong>Neustart (🔒 ↻)</strong> und <strong>Stopp (🔒 ■)</strong> sind per Admin-PIN geschützt.",
-              "<strong>Selbstschutz:</strong> <em>Offline Home Control</em> selbst kann hier nicht versehentlich gestoppt werden.",
-            ],
-          },
-          {
-            heading: "⚡ D · Schnellaktionen & Wartung",
-            items: [
-              "<strong>Konfiguration prüfen:</strong> Prüft deine YAML-Konfiguration vor einem Neustart und zeigt eventuelle Fehler direkt an.",
-              "<strong>Schnell-Reload:</strong> Lädt alle YAML-Bereiche oder gezielt Automationen, Skripte, Szenen bzw. Templates ohne kompletten Neustart neu.",
-              "<strong>Neustarts (🔒 Admin-PIN):</strong> <em>HA Core neu starten</em> startet nur Home Assistant neu; <em>Host / Server neu starten</em> startet den gesamten Rechner neu.",
-            ],
-          },
-          {
-            heading: "🩺 E · Diagnose & Logs",
-            items: [
-              "<strong>Fehler &amp; Warnungen:</strong> Zeigt die letzten 25 <code>ERROR</code>- und <code>WARNING</code>-Einträge aus dem Home-Assistant-Log.",
-              "<strong>Letzte Automationen:</strong> Zeigt die 10 zuletzt ausgelösten Automationen mit Zeitstempel.",
-            ],
-          },
-        ],
-        warning:
-          "<strong>🔒 Admin-PIN Schutz:</strong> Kritische Aktionen (Core-Neustart, Host-Neustart sowie Add-on Stopp/Neustart) verlangen vor Ausführung eine Bestätigung und deine konfigurierte <code>admin_pin</code>.",
+        title: titleOverride || "Hilfe & Anleitung",
+        intro: "Hilfetexte werden geladen …",
+        blocks: [],
+        warning: null,
+        version: helpRegistry.version || "",
       };
     }
+    return {
+      ...entry,
+      title: titleOverride || entry.title,
+      version: helpRegistry.version || "",
+    };
+  }
 
-    // 1) Fronius GEN24 & BYD HVS (or Symo without battery)
+  function resolveDeviceHelpKey(device) {
+    if (!device) return "ha_entity_generic";
+    const extra = device.extra || {};
+    if (device.type === "ha_system") return "ha_system";
     if (device.type === "fronius") {
       const hasBattery = Boolean(
         extra.byd ||
@@ -5241,387 +5300,127 @@
           extra.soc_auto ||
           extra.battery_soc !== undefined
       );
-      if (!hasBattery) {
-        return {
-          title: "Fronius Wechselrichter (Live-Diagnose)",
-          intro:
-            "Zeigt die aktuelle PV-Erzeugung, Einspeisung bzw. Netzbezug sowie die einzelnen DC-Strings direkt lokal vom Wechselrichter.",
-          blocks: [
-            {
-              heading: "☀️ Energiefluss & MPPT-Strings",
-              items: [
-                "<strong>4-Knoten-Fluss:</strong> PV-Erzeugung, aktueller Hausverbrauch und Netz (positiv = Bezug, negativ = Einspeisung).",
-                "<strong>MPPT String 1 &amp; 2:</strong> Zeigt Spannung (V), Stromstärke (A) und Leistung (W) getrennt je Dachfläche — hilfreich bei Teilverschattung.",
-                "<strong>Statuscode:</strong> Zeigt Betrieb, Nacht/Standby oder eventuelle Wechselrichter-Fehlercodes.",
-              ],
-            },
-          ],
-          warning: null,
-        };
-      }
-      return {
-        title: "Fronius GEN24 & BYD HVS Speicher",
-        intro:
-          "Kombinierte Live-Steuerung deines Hybrid-Wechselrichters und beider BYD-Batterietürme — funktioniert bei lokalem WLAN auch komplett offline.",
-        blocks: [
-          {
-            heading: "☀️ 1. Live-Fluss, MPPT-Strings & BYD-Türme",
-            items: [
-              "<strong>MPPT String 1 &amp; 2:</strong> Zeigt Leistung, Spannung (V) und Strom (A) beider PV-Strings sowie Batteriezell-Temperatur und DC-Spannung.",
-              "<strong>BYD Turm 1 &amp; 2 (Modul-Deltas M1–M4):</strong> Zellspannungs-Differenz pro Modul farbcodiert — <strong>Grün ≤ 5 mV</strong> (top), <strong>Orange 6–11 mV</strong>, <strong>Rot ≥ 12 mV</strong>.",
-              "<strong>3-Stufen-Kalibrierung &amp; Nachlauf:</strong> Lädt gezielt auf 100 % und hält danach im <strong>30-Min.-Balancing-Nachlauf</strong> kurz die Entladesperre für den Zellausgleich aktiv, bevor der Speicher automatisch wieder entlädt.",
-            ],
-          },
-          {
-            heading: "⚡ 2. Speicher-Schnellaktionen",
-            items: [
-              "<strong>Entladesperre (Akku halten):</strong> Setzt die Akku-Entladung sofort auf 0 W und friert den Ladestand ein (z. B. vor angekündigtem Unwetter).",
-              "<strong>Notstrom-Mindestreserve (5 / 20 / 50 %):</strong> Schnelle Reserve-Grenze über Home Assistant ohne Flash-Schreibvorgang am GEN24.",
-              "<strong>Zusammenspiel:</strong> Im Betrieb gilt immer der <strong>höhere</strong> Wert aus Notstrom-Mindestreserve und GEN24 Min SoC.",
-            ],
-          },
-          {
-            heading: "🔋 3. GEN24 Ladebereich & PV-Reserve-Automatik",
-            items: [
-              "<strong>Manuell vs. Automatisch:</strong> <em>Manuell</em> hält feste Min/Max-SoC-Grenzen im GEN24; <em>Automatisch</em> übergibt wieder der Fronius-Standardsteuerung.",
-              "<strong>PV-Reserve-Automatik (06:00 &amp; 17:00 Uhr):</strong> Vergleicht PV-Prognose (morgens <em>Heute</em>, abends <em>Morgen</em>) mit deiner 3-Tage-Basislast (Vitocal + Haus, ohne Wattpilot).",
-              "<strong>Winter vs. Sonne:</strong> Bei wenig Sonne bleibt die <strong>Max. Winter-Notstromreserve</strong> erhalten; bei guter Prognose öffnet sich Min SoC schrittweise bis 5 % (inkl. optionalem Handy-Push).",
-            ],
-          },
-        ],
-        warning:
-          "<strong>⚠ Flash-Schutz &amp; Kalibrierung:</strong> Änderungen im Ladebereich werden erst nach Tipp auf <strong>„💾 Am GEN24 speichern“</strong> geschrieben, um den Speicher zu schonen. Während aktiver BYD-Kalibrierung sind Entladesperre und Automatik automatisch gesperrt.",
-      };
+      return hasBattery ? "fronius_hybrid" : "fronius_symo";
     }
-
-    // 2) Viessmann Vitocal Wärmepumpe
-    if (device.type === "ha_climate" && hasCapability(device, "water_heater")) {
-      return {
-        title: "Viessmann Vitocal Wärmepumpe",
-        intro:
-          "Steuert Raumheizung, Warmwasserbereitung und Heizkurve direkt über die Viessmann-/HA-Anbindung und zeigt dein Langzeit-Archiv.",
-        blocks: [
-          {
-            heading: "🌡️ Heizung, Programme & Heizkurve",
-            items: [
-              "<strong>Raum-Soll &amp; Programme:</strong> Wechsel zwischen <em>Komfort</em>, <em>Normal</em> und <em>Reduziert</em>; Betriebsart <em>Heizen</em> oder <em>Standby</em>.",
-              "<strong>Steigung (0,2–3,5):</strong> Bestimmt, wie stark die Vorlauftemperatur bei fallender Außentemperatur ansteigt.",
-              "<strong>Niveau (−13 bis +40 K):</strong> Hebt oder senkt die gesamte Heizkurve gleichmäßig über alle Außentemperaturen an.",
-            ],
-          },
-          {
-            heading: "🚿 Warmwasser & Auswertung",
-            items: [
-              "<strong>Warmwasser-Modi:</strong> <em>Effizient</em> (Eco), <em>Komfort</em> oder <em>Aus</em> — plus <strong>Einmalige Aufladung (Boost)</strong> für sofortiges Nachheizen.",
-              "<strong>Monats- &amp; Wintervergleich:</strong> Vergleicht Stromverbrauch, erzeugte Wärme und Arbeitszahl (COP/JAZ) dynamisch zwischen aktuellem und letztem Winter.",
-            ],
-          },
-        ],
-        warning:
-          "<strong>⚠ Geduld bei der Heizkurve:</strong> Fußboden-/Gebäudeheizungen reagieren sehr träge. Steigung oder Niveau immer nur in kleinen Schritten (0,1 bzw. 1 K) ändern und <strong>24–48 Stunden</strong> beobachten.",
-      };
-    }
-
-    // 3) Shelly BLU TRV Heizkörper-Thermostat
     if (device.type === "ha_climate") {
-      return {
-        title: "Shelly BLU TRV Heizkörper-Thermostat",
-        intro:
-          "Regelt deinen Heizkörper direkt lokal per RPC-Befehl über das Shelly BLU Gateway — auch ohne Internetverbindung.",
-        blocks: [
-          {
-            heading: "🔥 Temperatur, Boost & Fenster-Automatik",
-            items: [
-              "<strong>Soll-Temperatur (+ / −):</strong> Sendet den Zielwert mit kurzer Sammelverzögerung direkt ans Ventil (mit Live-Bestätigung).",
-              "<strong>Boost (100 % Ventil):</strong> Öffnet das Ventil zeitlich begrenzt voll, um den Raum schnell aufzuheizen.",
-              "<strong>Fenster-auf-Automatik:</strong> Fährt den Thermostat automatisch herunter, solange ein verknüpfter Tür-/Fenstersensor geöffnet meldet.",
-            ],
-          },
-          {
-            heading: "⚙️ Geräteeinstellungen (Lokal RPC)",
-            items: [
-              "<strong>Leisemodus &amp; Energiesparmodus:</strong> Reduziert Motorgeräusche bzw. verlängert die Batterielaufzeit.",
-              "<strong>Verkalkungsschutz &amp; Kindersicherung:</strong> Bewegt das Ventil regelmäßig gegen Festsetzen; Kindersicherung sperrt die Tasten am Gerät; <strong>Display 180°</strong> dreht die Anzeige.",
-            ],
-          },
-        ],
-        warning:
-          "<strong>⚠ Ventil-Kalibrierung (~10 Sek.):</strong> Der Motor fährt das Ventil einmal komplett auf und zu. Nur nach Neumontage, Batteriewechsel oder wenn der Heizkörper nicht richtig schließt starten.",
-      };
+      return hasCapability(device, "water_heater") ? "vitocal" : "blu_trv";
     }
-
-    // 4) FRITZ!Box 6591 Router
     if (hasCapability(device, "router_guest_wifi") || hasCapability(device, "router_diag")) {
-      return {
-        title: "FRITZ!Box 6591 Router & Heimnetz",
-        intro:
-          "Diagnose, WLAN-Schalter, Besucher-QR-Code, dein komplettes Mesh-Heimnetz und Sicherheitsfunktionen in einer Ansicht.",
-        blocks: [
-          {
-            heading: "📶 WLAN, Gastzugang & Mesh",
-            items: [
-              "<strong>2,4 GHz &amp; 5 GHz:</strong> Beide WLAN-Bänder getrennt ein-/ausschaltbar (z. B. 5 GHz sparen oder zum Koppeln von Smart-Home-Geräten kurz nur 2,4 GHz nutzen).",
-              "<strong>Gast-WLAN &amp; QR-Code:</strong> Eigenes Besuchernetz mit direktem QR-Code zum Abscannen.",
-              "<strong>Mesh-Heimnetz (ausklappbar):</strong> Zeigt alle verbundenen Teilnehmer und Repeater direkt mit deinen vergebenen Gerätenamen aus Offline Home.",
-            ],
-          },
-          {
-            heading: "🛡️ Anrufsperre & HTTPS-Portfreigabe",
-            items: [
-              "<strong>Anonyme Anrufer:</strong> Weist eingehende Anrufe mit unterdrückter Rufnummer direkt ab.",
-              "<strong>HTTPS-Portfreigabe (Port 443):</strong> Steuert die externe Erreichbarkeit von Home Assistant über <code>gmeini-ha.duckdns.org</code>.",
-            ],
-          },
-        ],
-        warning:
-          "<strong>⚠ Wichtige Sicherheitshinweise:</strong> Wird die <strong>HTTPS-Portfreigabe</strong> gesperrt, ist Home Assistant von unterwegs nicht mehr über DuckDNS erreichbar (Zugriff nur noch im Heimnetz oder per WireGuard-VPN). Ein <strong>FRITZ!Box-Neustart</strong> trennt Internet, WLAN und Telefon für ca. 2–3 Minuten.",
-      };
+      return "fritzbox";
     }
-
-    // 5) Fronius Wattpilot Wallbox
-    if (device.type === "ha_wallbox") {
-      return {
-        title: "Fronius Wattpilot Wallbox",
-        intro:
-          "Steuert Lademodus, Phasenwahl und Ladestrom für dein E-Auto inkl. PV-Überschussladen.",
-        blocks: [
-          {
-            heading: "⚡ Lademodi & Stromstärke",
-            items: [
-              "<strong>Standard:</strong> Lädt direkt mit der eingestellten Stromstärke bis zum Ziel.",
-              "<strong>Eco (PV-Überschuss):</strong> Nutzt bevorzugt kostenlosen Solarstrom vom Dach bzw. günstige Phasen.",
-              "<strong>Next Trip:</strong> Plant die gewünschte Energiemenge (kWh) pünktlich zur eingestellten Abfahrtszeit.",
-            ],
-          },
-          {
-            heading: "🔌 Phasen, PV-Überschuss & Boost",
-            items: [
-              "<strong>Phasen (Auto / 1P / 3P):</strong> 1-phasig startet bereits ab ca. 1,4 kW PV-Überschuss; 3-phasig lädt mit bis zu 11 kW; <em>Auto</em> schaltet automatisch um.",
-              "<strong>Ladestrom (6–16 A) &amp; Sofortladen:</strong> Passt die maximale Ladeleistung an oder startet den Ladevorgang sofort.",
-            ],
-          },
-        ],
-        warning:
-          "<strong>ℹ Zusammenspiel mit der PV-Reserve:</strong> Hohe Wallbox-Ladevorgänge werden von der PV-Reserve-Automatik automatisch aus der Haus-Basislast herausgerechnet, damit die BYD-Notstromreserve nicht verfälscht wird.",
-      };
-    }
-
-    // 6) Bluetti Powerstation
-    if (device.type === "ha_powerstation") {
-      return {
-        title: "Bluetti Powerstation",
-        intro:
-          "Überwacht Akkustand, Ein-/Ausgangsleistung und steuert AC- und DC-Ausgänge unabhängig voneinander.",
-        blocks: [
-          {
-            heading: "🔌 Ausgänge & Schaltschutz",
-            items: [
-              "<strong>AC-Ausgang (230 V):</strong> Schaltet den eingebauten Wechselrichter für normale Steckdosen-Verbraucher.",
-              "<strong>DC-Ausgang (12 V / USB):</strong> Versorgt Kleinverbraucher und USB-Geräte verlustarm ohne Wechselrichter.",
-              "<strong>Getrennter Schaltschutz:</strong> Im Bearbeiten-Dialog kannst du AC und DC unabhängig schützen (z. B. DC nur messen, AC schaltbar).",
-            ],
-          },
-          {
-            heading: "⚙️ Arbeitsmodi",
-            items: [
-              "<strong>Standard / Silent / Turbo:</strong> Regelt die Ladegeschwindigkeit und Lüfterlautstärke je nach Situation (<em>Silent</em> = besonders leise nachts).",
-            ],
-          },
-        ],
-        warning:
-          "<strong>⚠ Tipp zum Eigenverbrauch:</strong> Schalte den <strong>AC-Ausgang</strong> bei Nichtgebrauch ab — der 230-V-Wechselrichter verbraucht auch im Leerlauf kontinuierlich Strom.",
-      };
-    }
-
-    // 7) RGB & RGBW2 Farblichter (Shelly Color Bulb, Govee LAN, Shelly RGBW2)
+    if (device.type === "ha_wallbox") return "wattpilot";
+    if (device.type === "ha_powerstation") return "powerstation";
     if (
       isSwitchable(device) &&
       (hasCapability(device, "rgb") ||
         hasCapability(device, "white_channel") ||
         device.type === "govee_lan")
     ) {
-      const isRgbw = hasCapability(device, "white_channel");
-      if (isRgbw) {
-        return {
-          title: "RGBW2 Farb- & Weißkanal-Steuerung",
-          intro:
-            "Steuert deinen RGBW2-Controller (z. B. Barbeleuchtung) mit getrenntem Farb- und Weiß-LED-Kanal lokal im WLAN.",
-          blocks: [
-            {
-              heading: "🎨 Farbrad, Weißkanal & Schnell-Buttons",
-              items: [
-                "<strong>Power-Kreis &amp; Farbrad:</strong> Oben links direkt schalten; im Farbrad jeden Farbton stufenlos ziehen.",
-                "<strong>Farb-Helligkeit (0–100 %):</strong> Regelt die RGB-Farben — funktioniert bis komplett <strong>0 %</strong> herunter.",
-                "<strong>Weiß-Kanal &amp; 1-Klick-Buttons:</strong> Separater Regler für warmes Weiß plus <strong>„☀️ Nur Weiß“</strong> (RGB 0 %, Weiß 100 %) und <strong>„🎨 Nur Farbe“</strong> (Weiß 0 %).",
-              ],
-            },
-            {
-              heading: "✨ Effekte & Timer",
-              items: [
-                "<strong>Effekte &amp; Ausschalt-Timer:</strong> Farbwechsel-Effekte im eingeklappten Bereich wählen oder automatisches Ausschalten per Timer setzen.",
-              ],
-            },
-          ],
-          warning: null,
-        };
-      }
-      return {
-        title: "RGB- & Weißlicht-Steuerung",
-        intro:
-          "Steuert Farblicht und Weißtemperatur (z. B. im Partykeller oder im Raum Marcus) direkt lokal über Farbrad & Weißrad.",
-        blocks: [
-          {
-            heading: "🎨 Tabs FARBE | WEISS & Ringe",
-            items: [
-              "<strong>Modus-Tabs:</strong> Wechsel zwischen buntem <strong>FARBE</strong>-Rad und <strong>WEISS</strong>-Temperaturrad (Warm ↔ Neutral ↔ Kalt). Wenn die Lampe an ist, schaltet sie sofort um.",
-              "<strong>Power-Ring &amp; Helligkeit:</strong> Runder Power-Button mit Leuchtring; getrennte Helligkeitsregelung je Modus.",
-              "<strong>Schnellfarben:</strong> Die 4 klassischen Shelly-Tasten (<em>Rot · Grün · Blau · Gelb</em>) bzw. <em>Warm · Weiß · Kalt</em> auf einen Tipp.",
-            ],
-          },
-          {
-            heading: "🔗 Raum-Sync, Effekte & Timer",
-            items: [
-              "<strong>1-Klick-Raum-Sync:</strong> Überträgt bei mehreren RGB-Lampen im selben Raum Modus, Farbe und Helligkeit sofort auf alle Lampen im Raum.",
-              "<strong>Effekte &amp; Timer:</strong> Ausklappbare Lichteffekte sowie automatischer Ausschalt-Timer direkt darunter.",
-            ],
-          },
-        ],
-        warning: null,
-      };
+      return hasCapability(device, "white_channel") ? "rgbw2" : "rgb_light";
     }
-
-    // 8) Shelly BLU Gateway Gen3
-    if (hasCapability(device, "blu_gateway")) {
-      return {
-        title: "Shelly BLU Gateway (Lokale Brücke)",
-        intro:
-          "Verbindet deine Bluetooth-Heizkörperthermostate und BTHome-Sensoren per WLAN mit Home Assistant und Offline Home.",
-        blocks: [
-          {
-            heading: "📡 Gekoppelte TRVs & BTHome-Sensoren",
-            items: [
-              "<strong>100 % Offlinefähig:</strong> Befehle an deine <strong>Shelly BLU TRVs</strong> laufen direkt lokal über das Gateway per RPC-Schnittstelle.",
-              "<strong>Sensor-Übersicht:</strong> Zeigt Temperatur, Luftfeuchte, Tür-/Fensterkontakt, Helligkeit (Lux) und Bewegung inkl. direkter Batterie-Warnungen (< 20 %).",
-            ],
-          },
-        ],
-        warning:
-          "<strong>⚠ Bei Gateway-Neustart:</strong> Die Bluetooth-Verbindung zu gekoppelten TRVs und Sensoren ist während des Neustarts für ca. 10–15 Sekunden unterbrochen.",
-      };
+    if (hasCapability(device, "blu_gateway")) return "blu_gateway";
+    if (device.type === "ha_smoke") return "ha_smoke";
+    if (device.type === "shelly_button") return "shelly_button";
+    if (device.type === "ha_pc") return "ha_pc";
+    if (
+      extra.door_sensor_present ||
+      /garagentor/i.test(String(device.name || ""))
+    ) {
+      return "garage_door_shelly";
     }
-
-    // 9a) Shelly Plus Smoke Sammel-Kachel
-    if (device.type === "ha_smoke") {
-      return {
-        title: "Rauchmelder-Übersicht (6× Shelly Plus Smoke)",
-        intro:
-          "Bündelt alle Rauchmelder im Haus in einer gemeinsamen Sicherheits-Kachel — Status, Raum, Empfang und Batterie auf einen Blick.",
-        blocks: [
-          {
-            heading: "🛡️ Ampelstatus & Datenquellen",
-            items: [
-              "<strong>Status-Ampel:</strong> Zeigt sofort <em>✓ OK</em>, <em>⚠ Offline</em>, <em>🪫 Batterie</em> oder einen pulsierenden <em>🔥 RAUCHALARM</em>.",
-              "<strong>Hybrid-Abgleich:</strong> Kombiniert Home Assistant, <strong>Shelly Cloud</strong> (Batterie %, RSSI, letzter Check-in) und FRITZ!Box.",
-              "<strong>„🔄 Aktualisieren“:</strong> Lädt die neuesten Cloud-Meldungen manuell nach.",
-            ],
-          },
-        ],
-        warning:
-          "<strong>⚠ Schlafmodus beachten:</strong> Shelly Plus Smoke schalten ihr WLAN im Normalbetrieb stromsparend ab und melden sich ca. 1× täglich (oder sofort bei Alarm/Tastendruck). Zeigt ein Melder dauerhaft <em>Offline</em>, prüfe bitte die Batterie oder drücke kurz die Testtaste am Gerät.",
-      };
+    if (extra.printer_status) return "ha_printer";
+    if (device.type === "shelly_gen1" || device.type === "shelly_gen2") {
+      return "shelly_switch";
     }
-
-    // 9b) Shelly Button1 (Weiß / Schwarz)
-    if (device.type === "shelly_button") {
-      return {
-        title: "Shelly Button1 (Funk-Taster)",
-        intro:
-          "Überwacht Akkustand, USB-Ladezustand und den zuletzt gemeldeten Tastendruck deines mobilen Shelly Buttons.",
-        blocks: [
-          {
-            heading: "🔋 Akku, Tastendruck & Aktualisierung",
-            items: [
-              "<strong>Akku &amp; USB-Laden:</strong> Zeigt den Ladestand aus Home Assistant (Live) bzw. Shelly Cloud; unter 20 % erscheint automatisch eine rote Ladewarnung.",
-              "<strong>Tastendruck-Signale:</strong> Unterscheidet <em>1× Kurz</em>, <em>2× Kurz</em>, <em>3× Kurz</em> und <em>Lang</em> inkl. Zähler.",
-            ],
-          },
-        ],
-        warning:
-          "<strong>⚠ Warum der Button „schläft“:</strong> Im Akkubetrieb trennt der Shelly Button1 das WLAN direkt nach jedem Tastendruck wieder. Die <strong>lokale Weboberfläche</strong> lässt sich daher nur öffnen, wenn du den Button kurz drückst oder er am Micro-USB-Kabel hängt.",
-      };
-    }
-
-    // 10) Keller PC (Wake-on-LAN)
-    if (device.type === "ha_pc") {
-      return {
-        title: "Keller PC (Wake-on-LAN)",
-        intro:
-          "Weckt deinen Rechner direkt über ein lokales Netzwerkpaket (Magic Packet) auf und erkennt An, Standby und Aus automatisch.",
-        blocks: [
-          {
-            heading: "⚡ Aufwecken, Standby & Herunterfahren",
-            items: [
-              "<strong>Aufwecken (WoL):</strong> Sendet ein Wake-on-LAN-Paket lokal an die Netzwerkkarte — funktioniert auch ohne Internet.",
-              "<strong>Status-Erkennung:</strong> Unterscheidet automatisch zwischen <em>An</em>, <em>🌙 Standby</em> und <em>Aus</em>.",
-              "<strong>Standby / Herunterfahren:</strong> Fährt den PC gezielt über die verknüpften Home-Assistant-Kommandos in den Ruhezustand oder komplett herunter.",
-            ],
-          },
-        ],
-        warning:
-          "<strong>⚠ Versehentliches Ausschalten verhindern:</strong> Aktiviere im Bearbeiten-Dialog (Stift-Symbol) den <strong>Schaltschutz</strong> („Bestätigung fragen“ oder „Nur Messen“), damit der PC nicht aus Versehen per Fingertipp heruntergefahren wird.",
-      };
-    }
-
-    return null;
+    return "ha_entity_generic";
   }
 
-  function getCameraHelpContent(device, { isNestCam = false, hasDoorOpener = false } = {}) {
-    const blocks = [
-      {
-        heading: "🎥 Live-Bild, Vollbild & Zoom",
-        items: [
-          "<strong>Vollbild (⛶):</strong> Vergrößert das Kamerabild auf den gesamten Bildschirm (Querformat optimal).",
-          "<strong>Einpassen / Ausfüllen (⤢ / ⊡):</strong> Im Vollbild oben rechts umschaltbar zwischen vollständigem Bild und bildschirmfüllendem Zuschnitt.",
-          "<strong>↻ Neu verbinden:</strong> Baut den WebRTC-Live-Stream bei Verbindungsabbruch oder Netzwechsel sofort neu auf.",
-        ],
-      },
-      {
-        heading: "⏺ Aufnehmen vs. Vorlauf-Archiv",
-        items: [
-          "<strong>⏺ Aufnehmen:</strong> Speichert ab sofort manuell einen Video-Clip als MP4 in der Galerie <em>🎬 Aufnahmen</em>.",
-          "<strong>Automatisches Vorlauf-Archiv:</strong> Bei Bewegung oder Türklingeln sichert Home Assistant automatisch einen Clip inklusive Vorlauf in der Aufnahmen-Galerie.",
-        ],
-      },
-      {
-        heading: "🔊 Ton & Klingel-Pop-up",
-        items: [
-          "<strong>Ton ein/aus:</strong> Beim Öffnen von Hand startet der Live-Ton; bei automatischem Klingel-Pop-up bleibt der Ton stumm (respektiert „Nicht stören“).",
-          ...(isNestCam
-            ? [
-                "<strong>🎙️ Sprechen:</strong> Live-Ton hören direkt hier — echtes Gegensprechen erlaubt Google Nest aus API-Gründen nur über den direkten Sprung in die Google Home App.",
-              ]
-            : []),
-          ...(hasDoorOpener
-            ? [
-                "<strong>🔓 Haustüre öffnen:</strong> Betätigt direkt den verknüpften Türöffner aus dieser Kamera-Ansicht.",
-              ]
-            : []),
-        ],
-      },
-    ];
-    return {
-      title: `Kamera-Hilfe: ${(device && device.name) || "Live-Ansicht"}`,
-      intro:
-        "Alle Funktionen für Live-Stream, Aufnahmen, Vollbild und Türklingel auf einen Blick.",
-      blocks,
-      warning: null,
-    };
+  function getDeviceHelpContent(device) {
+    if (!device) return null;
+    const key = resolveDeviceHelpKey(device);
+    const entry =
+      (helpRegistry.devices && (helpRegistry.devices[key] || helpRegistry.devices.ha_entity_generic)) ||
+      null;
+    if (!entry) {
+      loadHelpRegistry();
+      return {
+        title: device.name || "Gerätesteuerung",
+        intro: "Hilfetext wird geladen …",
+        blocks: [],
+        warning: null,
+        version: helpRegistry.version || "",
+      };
+    }
+    return { ...entry, version: helpRegistry.version || "" };
+  }
+
+  function getCameraHelpContent(device) {
+    const name = (device && device.name) || "Live-Ansicht";
+    return getModalHelpContent("camera", { titleOverride: `Kamera-Hilfe: ${name}` });
+  }
+
+  const MODAL_HELP_BINDINGS = {
+    voice: {
+      modalKey: "voice",
+      btn: () => elVoiceHelpBtn,
+      panel: () => elVoiceHelpPanel,
+      sheet: () => elVoiceBackdrop && elVoiceBackdrop.querySelector(".voice-sheet"),
+    },
+    edit: {
+      modalKey: "edit_device",
+      btn: () => elEditHelpBtn,
+      panel: () => elEditHelpPanel,
+      sheet: () => document.getElementById("edit-modal"),
+    },
+    recordings: {
+      modalKey: "recordings",
+      btn: () => elRecordingsHelpBtn,
+      panel: () => elRecordingsHelpPanel,
+      sheet: () => elRecordingsBackdrop && elRecordingsBackdrop.querySelector(".recordings-sheet"),
+    },
+    shelly_fw: {
+      modalKey: "shelly_fw",
+      btn: () => elShellyFwHelpBtn,
+      panel: () => elShellyFwHelpPanel,
+      sheet: () => elShellyFwBackdrop && elShellyFwBackdrop.querySelector(".detail-sheet"),
+    },
+    ga: {
+      modalKey: "google_assistant",
+      btn: () => elGaHelpBtn,
+      panel: () => elGaHelpPanel,
+      sheet: () => elGaBackdrop && elGaBackdrop.querySelector(".ga-sheet"),
+    },
+  };
+
+  function setModalHelpOpen(scope, open) {
+    const cfg = MODAL_HELP_BINDINGS[scope];
+    if (!cfg) return;
+    const btn = cfg.btn();
+    const panel = cfg.panel();
+    if (!btn || !panel) return;
+    const isOpen = Boolean(open);
+    if (isOpen) {
+      panel.innerHTML = renderHelpPanelHtml(getModalHelpContent(cfg.modalKey), scope);
+    }
+    panel.classList.toggle("hidden", !isOpen);
+    btn.classList.toggle("active", isOpen);
+    btn.setAttribute("aria-expanded", String(isOpen));
+    if (isOpen) {
+      const sheet = cfg.sheet();
+      if (sheet) sheet.scrollTop = 0;
+    }
   }
 
   function setDetailHelpOpen(open) {
     if (!elDetailHelpPanel || !elDetailHelpBtn) return;
     const canShow = !elDetailHelpBtn.classList.contains("hidden");
     const isOpen = Boolean(open) && canShow;
+    if (isOpen && activeDetailDeviceId) {
+      const dev = state.devices.find((d) => d.id === activeDetailDeviceId);
+      if (dev) {
+        elDetailHelpPanel.innerHTML = renderHelpPanelHtml(getDeviceHelpContent(dev), "detail");
+      }
+    }
     elDetailHelpPanel.classList.toggle("hidden", !isOpen);
     elDetailHelpBtn.classList.toggle("active", isOpen);
     elDetailHelpBtn.setAttribute("aria-expanded", String(isOpen));
@@ -5634,6 +5433,10 @@
   function setCameraHelpOpen(open) {
     if (!elCameraHelpPanel || !elCameraHelpBtn) return;
     const isOpen = Boolean(open);
+    if (isOpen && state.activeCameraDeviceId) {
+      const dev = state.devices.find((d) => d.id === state.activeCameraDeviceId);
+      elCameraHelpPanel.innerHTML = renderHelpPanelHtml(getCameraHelpContent(dev), "camera");
+    }
     elCameraHelpPanel.classList.toggle("hidden", !isOpen);
     elCameraHelpBtn.classList.toggle("active", isOpen);
     elCameraHelpBtn.setAttribute("aria-expanded", String(isOpen));
@@ -5641,6 +5444,134 @@
       const sheet = elCameraBackdrop.querySelector(".camera-sheet");
       if (sheet) sheet.scrollTop = 0;
     }
+  }
+
+  function renderAppHelpModal() {
+    if (!elAppHelpBody || !elAppHelpTabs) return;
+    const ver = helpRegistry.version || "";
+    if (elAppHelpSubtitle) {
+      elAppHelpSubtitle.textContent = ver
+        ? `Einheitliche Anleitung zu allen Bereichen & Geräten · Stand v${ver}`
+        : "Einheitliche Anleitung zu allen Bereichen & Geräten";
+    }
+    const tabs = [
+      { id: "all", label: "Alle Themen" },
+      { id: "guide", label: "App & Funktionen" },
+      { id: "devices", label: "Geräte-Hilfen" },
+    ];
+    elAppHelpTabs.innerHTML = tabs
+      .map(
+        (t) => `<button type="button" class="app-help-tab ${appHelpTab === t.id ? "active" : ""}" data-app-help-tab="${t.id}" role="tab" aria-selected="${appHelpTab === t.id}">${t.label}</button>`
+      )
+      .join("");
+
+    const entries = [];
+    const modals = helpRegistry.modals || {};
+    const devicesMap = helpRegistry.devices || {};
+    if (appHelpTab === "all" || appHelpTab === "guide") {
+      Object.entries(modals).forEach(([key, val]) => {
+        entries.push({ key: `modal_${key}`, entry: val });
+      });
+    }
+    if (appHelpTab === "all" || appHelpTab === "devices") {
+      Object.entries(devicesMap).forEach(([key, val]) => {
+        entries.push({ key: `device_${key}`, entry: val });
+      });
+    }
+
+    const q = (appHelpQuery || "").trim().toLowerCase();
+    const filtered = q
+      ? entries.filter(({ entry }) => {
+          const hay = [
+            entry.title || "",
+            entry.intro || "",
+            ...(entry.keywords || []),
+            ...(entry.blocks || []).flatMap((b) => [b.heading || "", ...(b.items || [])]),
+            entry.warning || "",
+          ]
+            .join(" ")
+            .toLowerCase();
+          return hay.includes(q);
+        })
+      : entries;
+
+    if (!filtered.length) {
+      elAppHelpBody.innerHTML = `<div class="app-help-empty">Keine passenden Hilfethemen zu „${escapeHtml(appHelpQuery)}“ gefunden.</div>`;
+      return;
+    }
+
+    elAppHelpBody.innerHTML = filtered
+      .map(
+        ({ key, entry }) =>
+          `<section class="detail-help-panel app-help-entry">${renderHelpPanelHtml(entry, key, { hideClose: true })}</section>`
+      )
+      .join("");
+  }
+
+  function openAppHelpModal() {
+    if (!elAppHelpBackdrop) return;
+    closeNavDrawer();
+    appHelpQuery = "";
+    appHelpTab = "all";
+    if (elAppHelpSearch) elAppHelpSearch.value = "";
+    elAppHelpBackdrop.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    renderAppHelpModal();
+    loadHelpRegistry();
+  }
+
+  function closeAppHelpModal() {
+    if (!elAppHelpBackdrop) return;
+    elAppHelpBackdrop.classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+
+  function initHelpSystem() {
+    Object.entries(MODAL_HELP_BINDINGS).forEach(([scope, cfg]) => {
+      const btn = cfg.btn();
+      const panel = cfg.panel();
+      if (btn) {
+        btn.addEventListener("click", () => {
+          const nextOpen = panel ? panel.classList.contains("hidden") : false;
+          setModalHelpOpen(scope, nextOpen);
+        });
+      }
+      if (panel) {
+        panel.addEventListener("click", (event) => {
+          if (event.target.closest("[data-help-close]")) {
+            setModalHelpOpen(scope, false);
+          }
+        });
+      }
+    });
+
+    if (elAppHelpOpenBtn) {
+      elAppHelpOpenBtn.addEventListener("click", openAppHelpModal);
+    }
+    if (elAppHelpCloseBtn) {
+      elAppHelpCloseBtn.addEventListener("click", closeAppHelpModal);
+    }
+    if (elAppHelpBackdrop) {
+      elAppHelpBackdrop.addEventListener("click", (event) => {
+        if (event.target === elAppHelpBackdrop) closeAppHelpModal();
+      });
+    }
+    if (elAppHelpSearch) {
+      elAppHelpSearch.addEventListener("input", () => {
+        appHelpQuery = elAppHelpSearch.value || "";
+        renderAppHelpModal();
+      });
+    }
+    if (elAppHelpTabs) {
+      elAppHelpTabs.addEventListener("click", (event) => {
+        const tabBtn = event.target.closest("[data-app-help-tab]");
+        if (!tabBtn) return;
+        appHelpTab = tabBtn.getAttribute("data-app-help-tab") || "all";
+        renderAppHelpModal();
+      });
+    }
+
+    loadHelpRegistry();
   }
 
   let haSystemData = null;
@@ -11131,6 +11062,8 @@
       setRecordingsFullscreen(false);
     } else if (isCameraFullscreen()) {
       setCameraFullscreen(false);
+    } else if (elAppHelpBackdrop && !elAppHelpBackdrop.classList.contains("hidden")) {
+      closeAppHelpModal();
     } else if (!elConfirmBackdrop.classList.contains("hidden")) {
       closeConfirmModal();
     } else if (elDetailBackdrop && !elDetailBackdrop.classList.contains("hidden")) {
@@ -11284,6 +11217,7 @@
 
   function closeGoogleAssistantModal() {
     if (!elGaBackdrop) return;
+    setModalHelpOpen("ga", false);
     elGaBackdrop.classList.add("hidden");
     document.body.style.overflow = "";
   }
@@ -11295,6 +11229,7 @@
     }
     if (!elGaBackdrop) return;
     closeNavDrawer();
+    setModalHelpOpen("ga", false);
     elGaBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
     renderGoogleAssistantModal();
@@ -11665,6 +11600,7 @@
 
   function closeShellyFwModal() {
     if (!elShellyFwBackdrop) return;
+    setModalHelpOpen("shelly_fw", false);
     elShellyFwBackdrop.classList.add("hidden");
     document.body.style.overflow = "";
   }
@@ -11672,6 +11608,7 @@
   async function openShellyFwModal() {
     if (!elShellyFwBackdrop) return;
     closeNavDrawer();
+    setModalHelpOpen("shelly_fw", false);
     elShellyFwBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
     renderShellyFwModal();
@@ -12142,40 +12079,13 @@
     elCaretakerHelpBtn.setAttribute("aria-expanded", String(caretakerHelpOpen));
     if (caretakerHelpOpen) {
       elCaretakerHelpPanel.innerHTML = renderHelpPanelHtml(
-        {
-          title: "Hilfe: Smartphone-Hausmeister",
-          intro:
-            "Der Hausmeister überwacht rund um die Uhr 7 Fachbereiche deterministisch, schont im Abwesenheits-Modus Licht & Heizung und sendet auf Wunsch abends einen Tagesbericht.",
-          blocks: [
-            {
-              heading: "📊 Tab 1 · Live-Checks & Anwesenheit",
-              items: [
-                "<strong>Familien-Anwesenheit:</strong> Kombiniert FRITZ!Box- und devolo-WLAN pro Handy (Ivonne S23, Marcus S24, Ralf Fold 8, opt. Simon A56) mit pro Person frei wählbaren <em>Lebenszeichen</em> (TVs, Media-Player, PCs/Tablets, Watch Ultra, GPS &amp; Lichter als 60-Min.-Impuls). Als Indikator gewählte Geräte erzeugen keine Licht-, Update- oder Betriebsmeldungen mehr.",
-                "<strong>Live-Befunde:</strong> Kritische Meldungen, Warnungen und Hinweise lassen sich mit einem Tipp prüfen oder direkt zur betroffenen Kachel öffnen.",
-                "<strong>Wischen &amp; Archivieren (Bearbeitungsmodus):</strong> Aktive Hinweise nach links wischen (ganz durchwischen = <em>24 Std. stumm</em>) oder 🔕 antippen, um sie für 24 Stunden stummzuschalten, bis zur Behebung zu ignorieren oder zu archivieren. Rauchalarme lassen sich aus Sicherheitsgründen nie stummschalten.",
-              ],
-            },
-            {
-              heading: "🛡️ Garagentor-Sicherheitskette (Nest Mini & Kamera)",
-              items: [
-                "<strong>Magnetsensoren:</strong> Beide Tore melden lokal über die Shelly-Add-ons <em>Geschlossen</em> oder <em>OFFEN</em>.",
-                "<strong>Vorwarnung & Kamera-Stopp:</strong> Ist <em>Push & Schließen</em> aktiv, warnt optional zuerst der Nest Mini / Flur Hub per Sprachansage; vor dem Impuls wird erneut die Garagen-Kamera auf Bewegung geprüft.",
-                "<strong>Reversierschutz:</strong> Nach dem Einzelimpuls wartet der Hausmeister die Nachprüfzeit (Standard 60 s) ab — steht das Tor wegen Hindernis weiter offen, erfolgt sofort ein Notfall-Push statt eines blinden 2. Impulses.",
-              ],
-            },
-            {
-              heading: "⚙️ Tab 3 · Strenger Bearbeitungsmodus & Ruhezeit",
-              items: [
-                "<strong>Bearbeitungs-Schutz:</strong> Alle Schwellenwerte, Push-Ziele, Lautsprecher und Aktions-Buttons sind strikt nur im entsperrten Bearbeitungsmodus sichtbar und bedienbar.",
-                "<strong>Ruhezeit (22:00–07:00):</strong> Normale Hinweise warten; nur echte Notfälle (Rauchalarm, Gefriertruhe, Garagentor, Shelly-Überlast/Hitze) durchbrechen die Ruhezeit.",
-              ],
-            },
-          ],
-          warning:
-            "Tipp: Falls ein Garagentor im geschlossenen Zustand fälschlich „OFFEN“ anzeigt, einfach im Tab ⚙️ Wächter & Parameter den Haken „Kontakt invertieren“ setzen.",
-        },
+        getModalHelpContent("caretaker"),
         "caretaker"
       );
+      if (elCaretakerBackdrop) {
+        const sheet = elCaretakerBackdrop.querySelector(".caretaker-sheet");
+        if (sheet) sheet.scrollTop = 0;
+      }
     }
   }
 
@@ -14556,6 +14466,7 @@
   initNativeAndroidUi();
   initDisplayPreferences();
   initFamilyMode();
+  initHelpSystem();
   loadDevices();
   connectWebSocket();
   initCaretakerDeepLinks();

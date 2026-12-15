@@ -56,6 +56,7 @@ from .google_assistant import (
 from .ha_client import HomeAssistantClient
 from .ha_system import HASystemManager
 from .ha_ws import HAEventMonitor, build_doorbell_payload, proxy_camera_webrtc
+from .help_registry import build_help_payload
 from .recorder import CameraRecorderManager
 from .scanner import collect_resync_enrichments, scan_network
 from .shelly_cloud import fetch_shelly_cloud_rooms
@@ -442,6 +443,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         submitted = (pin or "").strip()
         if not submitted or not hmac.compare_digest(submitted, expected):
             raise HTTPException(status_code=401, detail="Falsche Admin-PIN.")
+
+    @application.get("/api/help")
+    async def get_help_registry() -> dict[str, Any]:
+        return build_help_payload()
 
     @application.get("/api/ha-system")
     async def get_ha_system(refresh: bool = False) -> dict[str, Any]:

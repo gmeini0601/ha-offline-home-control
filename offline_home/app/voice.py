@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 import aiohttp
 
+from .help_registry import build_ai_help_index, search_help_offline
 from .storage import Device
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,21 @@ _TEMP_QUERY_RE = re.compile(
 )
 _STATUS_QUERY_RE = re.compile(
     r"\b(was ist|welche|wieviel|wie viel|status|aktiv|eingeschaltet|laufen|verbrauch|leistung)\b",
+    re.IGNORECASE,
+)
+_HELP_QUERY_RE = re.compile(
+    r"\b(wie\s+funktioniert|wie\s+funktionieren|erkl(?:ä|ae)r\w*|hilfe\b|handbuch|anleitung|wozu\s+(?:ist|dient)|was\s+macht\s+(?:der|die|das)|was\s+bedeutet)\b",
+    re.IGNORECASE,
+)
+_GARAGE_QUERY_RE = re.compile(r"\b(garagentor\w*|tore|tor\s*[12])\b", re.IGNORECASE)
+_SMOKE_QUERY_RE = re.compile(r"\b(rauchmelder\w*|feuermelder\w*)\b", re.IGNORECASE)
+_HA_SYSTEM_QUERY_RE = re.compile(
+    r"\b(home\s*assistant|ha\s*server|cpu\s*temp\w*|datenbankgr(?:ö|oe)(?:ß|ss)e|systemstatus)\b",
+    re.IGNORECASE,
+)
+_CARETAKER_QUERY_RE = re.compile(r"\b(hausmeister|anwesenheit|warnungen|befunde)\b", re.IGNORECASE)
+_SWITCH_IMPERATIVE_RE = re.compile(
+    r"\b((?:ö|oe)ffne\w*|aufmachen|schlie(?:ß|ss)e\w*|zumachen|schalte\w*|mach\w*\s+.*\s+(?:an|aus|auf|zu)|einschalten|ausschalten|starte\w*|stopp\w*)\b",
     re.IGNORECASE,
 )
 _GLOBAL_RE = re.compile(
@@ -409,6 +425,115 @@ def _answer_energy_query(energy: dict[str, Any] | None, devices: list[Device]) -
     )
 
 
+def _answer_help_query(text: str) -> VoicePlan | None:
+    hit = search_help_offline(text)
+    if not hit:
+        return None
+    return VoicePlan(intent="query", source="offline", reply=hit["reply"])
+
+
+def _answer_garage_query(text: str, devices: list[Device]) -> VoicePlan | None:
+    doors = [
+        d
+        for d in devices
+        if d.visible
+        and (
+            (d.extra or {}).get("door_sensor_present")
+            or "garagentor" in _normalize(d.name)
+        )
+    ]
+    if not doors:
+        return None
+    norm = _normalize(text)
+    specific = [
+        d
+        for d in doors
+        if ("1" in norm and "1" in d.name) or ("2" in norm and "2" in d.name)
+    ]
+    targets = specific or doors
+    parts: list[str] = []
+    for d in targets:
+        ex = d.extra or {}
+        if ex.get("door_sensor_present"):
+            st = "OFFEN" if ex.get("door_open") else "geschlossen"
+        else:
+            st = "Kontakt unbekannt"
+        parts.append(f"{d.name}: {st}")
+    return VoicePlan(intent="query", source="offline", reply=" · ".join(parts))
+
+
+def _answer_smoke_query(devices: list[Device]) -> VoicePlan | None:
+    smoke = next((d for d in devices if d.type == "ha_smoke"), None)
+    if smoke is None:
+        return None
+    ex = smoke.extra or {}
+    total = int(ex.get("total_count") or len(ex.get("detectors") or []))
+    ok_cnt = int(ex.get("ok_count") if ex.get("ok_count") is not None else total)
+    alarms = int(ex.get("alarm_count") or 0)
+    offline = int(ex.get("offline_count") or 0)
+    if alarms > 0:
+        return VoicePlan(
+            intent="query",
+            source="offline",
+            reply=f"Achtung: {alarms} Rauchmelder melden aktuell RAUCHALARM!",
+        )
+    extra_note = f" ({offline} offline)" if offline > 0 else ""
+    return VoicePlan(
+        intent="query",
+        source="offline",
+        reply=f"Rauchmelder: {ok_cnt} von {total} OK{extra_note}, kein Alarm.",
+    )
+
+
+def _answer_ha_system_query(devices: list[Device]) -> VoicePlan | None:
+    ha_dev = next((d for d in devices if d.type == "ha_system"), None)
+    if ha_dev is None:
+        return None
+    ex = ha_dev.extra or {}
+    parts: list[str] = []
+    if ex.get("version"):
+        parts.append(f"Home Assistant {ex['version']}")
+    else:
+        parts.append("Home Assistant")
+    if isinstance(ex.get("cpu_percent"), (int, float)):
+        parts.append(f"CPU {round(float(ex['cpu_percent']))} %")
+    if isinstance(ex.get("memory_percent"), (int, float)):
+        parts.append(f"RAM {round(float(ex['memory_percent']))} %")
+    if isinstance(ex.get("cpu_temp_c"), (int, float)):
+        parts.append(f"Temp {float(ex['cpu_temp_c']):.1f} °C".replace(".", ","))
+    if isinstance(ex.get("updates_count"), int):
+        parts.append(f"{ex['updates_count']} Updates")
+    if isinstance(ex.get("unavailable_count"), int) and ex["unavailable_count"] > 0:
+        parts.append(f"{ex['unavailable_count']} nicht verfügbar")
+    return VoicePlan(intent="query", source="offline", reply=" · ".join(parts))
+
+
+def _answer_caretaker_query(devices: list[Device]) -> VoicePlan | None:
+    ct = next((d for d in devices if d.type == "ha_caretaker"), None)
+    if ct is None:
+        return None
+    ex = ct.extra or {}
+    if ex.get("enabled") is False:
+        return VoicePlan(
+            intent="query",
+            source="offline",
+            reply="Der Smartphone-Hausmeister ist aktuell pausiert.",
+        )
+    summary = str(ex.get("summary") or "").strip()
+    sev = str(ex.get("overall_severity") or "ok")
+    if summary:
+        return VoicePlan(
+            intent="query",
+            source="offline",
+            reply=f"Hausmeister ({sev}): {summary}",
+        )
+    return VoicePlan(
+        intent="query",
+        source="offline",
+        reply="Hausmeister ist aktiv, aktuell keine offenen Warnungen.",
+    )
+
+
 def _answer_status_query(text: str, devices: list[Device]) -> VoicePlan:
     visible_switchables = [d for d in devices if d.visible and _is_switchable(d)]
     active = [d for d in visible_switchables if d.online and d.is_on is True]
@@ -446,6 +571,12 @@ def parse_voice_command_offline(
     raw = (text or "").strip()
     if not raw:
         return VoicePlan(intent="unknown", source="offline", reply="Bitte gib einen Befehl ein.")
+
+    # 0) App help / explanation queries (directly from central help_registry.py)
+    if _HELP_QUERY_RE.search(raw) and not _SWITCH_IMPERATIVE_RE.search(raw):
+        help_plan = _answer_help_query(raw)
+        if help_plan is not None:
+            return help_plan
 
     # 0A) FRITZ!Box Guest Wi-Fi ("Gast-WLAN einschalten / ausschalten")
     if _GUEST_WIFI_RE.search(raw):
@@ -709,6 +840,30 @@ def parse_voice_command_offline(
                         for d in c_targets
                     ],
                 )
+
+    # 1A) Garage door status queries ("Sind die Garagentore zu?", "Ist Garagentor 2 offen?")
+    if _GARAGE_QUERY_RE.search(raw) and not _SWITCH_IMPERATIVE_RE.search(raw) and _detect_action(raw) is None:
+        garage_plan = _answer_garage_query(raw, devices)
+        if garage_plan is not None:
+            return garage_plan
+
+    # 1B) Smoke detector status queries ("Wie geht es den Rauchmeldern?")
+    if _SMOKE_QUERY_RE.search(raw) and _detect_action(raw) is None:
+        smoke_plan = _answer_smoke_query(devices)
+        if smoke_plan is not None:
+            return smoke_plan
+
+    # 1C) Home Assistant server status queries ("Wie ist der Status von Home Assistant?")
+    if _HA_SYSTEM_QUERY_RE.search(raw) and not _SWITCH_IMPERATIVE_RE.search(raw) and _detect_action(raw) is None:
+        ha_plan = _answer_ha_system_query(devices)
+        if ha_plan is not None:
+            return ha_plan
+
+    # 1D) Caretaker status queries ("Was meldet der Hausmeister?")
+    if _CARETAKER_QUERY_RE.search(raw) and not _SWITCH_IMPERATIVE_RE.search(raw) and _detect_action(raw) is None:
+        ct_plan = _answer_caretaker_query(devices)
+        if ct_plan is not None:
+            return ct_plan
 
     # 1) Temperature / humidity queries ("Wie kalt ist es draußen?", "Wie warm in der Garage?")
     if _TEMP_QUERY_RE.search(raw) and _detect_action(raw) is None:
@@ -980,6 +1135,34 @@ _GEMINI_EXTRA_KEYS: tuple[str, ...] = (
     "has_shutdown",
     "guest_wifi_on",
     "battery_soc",
+    "door_open",
+    "door_sensor_present",
+    "overall_severity",
+    "version",
+    "cpu_percent",
+    "memory_percent",
+    "disk_percent",
+    "cpu_temp_c",
+    "uptime_label",
+    "db_size_mb",
+    "updates_count",
+    "unavailable_count",
+    "entities_total",
+    "addons_running",
+    "ok_count",
+    "total_count",
+    "alarm_count",
+    "offline_count",
+    "low_battery_count",
+    "summary",
+    "enabled",
+    "active_findings_count",
+    "valve_pct",
+    "battery_pct",
+    "child_lock",
+    "printer_status",
+    "discharge_blocked",
+    "reserve_pct",
 )
 
 
@@ -1125,7 +1308,7 @@ async def parse_voice_command_gemini(
     devices: list[Device],
     *,
     api_key: str,
-    model: str = "gemini-2.5-flash",
+    model: str = "gemini-3.5-flash-lite",
     energy: dict[str, Any] | None = None,
     timeout: float = 8.0,
 ) -> VoicePlan | None:
@@ -1182,9 +1365,12 @@ async def parse_voice_command_gemini(
         "Regeln:\n"
         "- Achte genau auf Nummern (Garagentor 1 vs. Garagentor2, Wattpilot 1 vs. 2, Licht 1 vs. 2)!\n"
         "- Schalte NIEMALS Geräte mit safety_mode='readonly' (erkläre das freundlich in 'reply').\n"
-        "- Bei Fragen zu Temperaturen (outdoor_temp, sensor_temp_c, current_temp, ww_current_temp), Luftfeuchte, PV/Akku oder Gerätestatus nutze intent='query' und antworte knapp auf Deutsch mit den konkreten Werten.\n"
+        "- Kritische Server-Aktionen (Home Assistant Neustart, Host-Reboot, Add-on-Stopp) werden NICHT per Sprache ausgeführt — verweise bei solchen Wünschen per intent='query' freundlich auf die Home-Assistant-Kachel (mit Admin-PIN).\n"
+        "- Bei Fragen zu Temperaturen (outdoor_temp, sensor_temp_c, current_temp, ww_current_temp), Luftfeuchte, PV/Akku, Garagentor-Status (door_open), Rauchmeldern (ha_smoke), Home-Assistant-Server (ha_system), Hausmeister (ha_caretaker) oder 3D-Drucker nutze intent='query' und antworte knapp auf Deutsch mit den konkreten Live-Werten.\n"
+        "- Bei Fragen zur App-Bedienung, Funktionen oder Abläufen (z. B. Garagentor-Automatik, BLU Garage, Hausmeister, Schaltschutz, BYD-Kalibrierung, Google Home Freigaben) nutze intent='query' und erkläre es kurz und präzise auf Deutsch anhand des App-Handbuchs unten.\n"
         "- Bei 'öffne' / 'aufmachen' für Tor/Tür nutze on=true.\n"
-        "- Wenn wirklich kein Gerät passt, nutze intent='unknown'.\n\n"
+        "- Wenn wirklich nichts passt, nutze intent='unknown'.\n\n"
+        f"{build_ai_help_index()}\n\n"
         f"Energie-Daten: {json.dumps(energy or {}, ensure_ascii=False)}\n"
         f"Geräte: {json.dumps(device_catalog, ensure_ascii=False)}\n"
         f"Nutzerbefehl: {text}"
@@ -1321,7 +1507,7 @@ async def transcribe_audio_with_gemini(
     devices: list[Device],
     *,
     api_key: str,
-    model: str = "gemini-2.5-flash",
+    model: str = "gemini-3.5-flash-lite",
     timeout: float = 12.0,
 ) -> str | None:
     """Transcribe a short German voice command audio clip using Gemini multimodal API."""

@@ -26,7 +26,7 @@ class AppSettings:
     shelly_cloud_server: str = ""
     shelly_cloud_key: str = ""
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     admin_pin: str = "0601"
     recording_enabled: bool = True
     recording_duration_seconds: int = 25
@@ -142,7 +142,7 @@ def load_settings() -> AppSettings:
     gemini_model = str(
         os.environ.get("GEMINI_MODEL")
         or options.get("gemini_model")
-        or "gemini-2.5-flash"
+        or "gemini-3.5-flash-lite"
     ).strip()
 
     admin_pin = str(

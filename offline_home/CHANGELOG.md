@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.32.0
+- **Einheitliches Hilfe-Standardkonzept & Single Source of Truth (`help_registry.py`, `main.py`, `index.html`, `app.js`, `styles.css`):**
+  - Neue zentrale **`help_registry.py`** + **`GET /api/help`** (mit `localStorage`-Offline-Cache) als gemeinsame Datenquelle für alle UI-Hilfen und die Offline Home KI.
+  - **Einheitlicher `?`-Button in ALLEN Modals** (*Sprach-KI*, *Kamera-Aufnahmen*, *Shelly-Firmware-Center*, *Google Home Freigaben*, *Gerät bearbeiten*, *Kamera*, *Hausmeister*, *alle Gerätedetails*) inkl. dezentem **`Stand: v1.32.0`**-Stempel sowie neues **📖 Hilfe & Handbuch** mit Live-Suche im Menü.
+- **Offline Home KI aktualisiert (`voice.py`, `config.py`, `ai_judge.py`, `caretaker.py`):**
+  - Standardmodell einheitlich auf `gemini-3.5-flash-lite`; KI kennt jetzt Garagentore (`door_open`), Home Assistant (`ha_system`), Rauchmelder (`ha_smoke`), Hausmeister (`ha_caretaker`), BYD-Reserve & BLU TRVs und beantwortet App-Hilfe-Fragen direkt aus `help_registry.py` (online & offline).
+- **Update-Absicherung (`test_offline_home.py`, `AGENTS.md`, `DOCS.md`):**
+  - Automatische Wächter-Tests für Version-Sync, Vollständigkeit & KI-Abdeckung sowie verbindliche Release-Checkliste in `AGENTS.md` und aktualisierte `DOCS.md`.
+
+## 1.31.0
+- **Garage BLU Motion & Tor-Kontakte (`recorder.py`, `main.py`, `caretaker.py`, `app.js`):** Sofort-Aufnahme der Garagen-Kamera (< 1 Sek.) bei Bewegung am *BLU Garage* oder Öffnen von Garagentor 1/2, 1-Clip-Doppel-Unterdrückung und Hausmeister-Kombi-Timer („jüngste Bewegung gewinnt“).
+
+## 1.30.1
+- **Home Assistant Kachel – Hilfe (`?`) & Abschnitt D Fix:** Integrierte Inline-Bestätigung & Admin-PIN statt nativer Browser-Dialoge, aktive Aktions-Buttons und `?`-Hilfe.
+
+## 1.30.0
+- **Neue Favoriten-Kachel „Home Assistant“ (Raum Heizungskeller):** Live-Telemetrie (CPU/RAM/Disk/Temp/DB), Updates & Voll-Backups, Add-on-Steuerung, Schnellaktionen (YAML-Check, Reload, Neustart/Reboot mit Admin-PIN) und Diagnose-Logs.
+
 ## 1.26.0
 - **Vitocal 16 Warmwasser-Überwachung mit HA-Hysterese & Aufheiz-Erkennung (`caretaker.py`, `main.py`, `app.js`):**
   - `vitocal_health` liest nun automatisch die echte HA-Solltemperatur (`number.e3_vitocal_ww_temperatur`, Standard `48 °C`), die Einschalt-Hysterese (`number.e3_vitocal_ww_hystereseschalter_ein`, z. B. `5,0 K`) sowie vorrangig den frischeren Tanksensor (`sensor.e3_vitocal_ww_speichertemperatur`) aus.

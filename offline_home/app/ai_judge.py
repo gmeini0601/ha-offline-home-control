@@ -197,9 +197,10 @@ def build_ai_judge_facts(
 
 def build_ai_judge_payload(facts: dict[str, Any]) -> dict[str, Any]:
     prompt = (
-        "Du bist ein nüchterner Prüfer für Hausautomations-Meldungen. Eine feste Regel hat bereits "
-        "eine Warnung ausgelöst. Beurteile NUR anhand der Fakten unten, ob ein Push aufs Handy "
-        "gerechtfertigt ist.\n"
+        "Du bist ein nüchterner Prüfer für Hausautomations-Meldungen von Offline Home Control. "
+        "Eine deterministische Regel hat bereits eine unkritische Warnung ausgelöst (Sicherheits-Wächter "
+        "wie Rauchmelder, Gefriertruhe, Garagentore mit BLU Garage und Shelly-Hitze werden nie an dich "
+        "geschickt). Beurteile NUR anhand der Fakten unten, ob ein Push aufs Handy gerechtfertigt ist.\n"
         "Regeln:\n"
         "- Verwende ausschließlich die gegebenen Zahlen und Texte. Erfinde nichts.\n"
         "- 'push': echte Abweichung vom Normalverhalten oder möglicher Schaden/Kosten.\n"

@@ -9785,3 +9785,161 @@ def test_caretaker_v1293_retention_stats_and_ga_footer_layout(tmp_path: Path) ->
     assert "letzte 7 Tage (ohne Tests)" in app_js
 
 
+def test_help_registry_version_and_completeness() -> None:
+    """Guard test: enforces that Help Registry, UI modals, config.yaml and docs stay in sync."""
+    from app import __version__
+    from app.help_registry import (
+        DEVICE_HELP,
+        HELP_VERSION,
+        MODAL_HELP,
+        REQUIRED_DEVICE_HELP_KEYS,
+        REQUIRED_MODAL_HELP_KEYS,
+        build_ai_help_index,
+        build_help_payload,
+    )
+
+    addon_dir = Path(__file__).resolve().parents[1]
+    repo_root = addon_dir.parent
+    cfg_text = (addon_dir / "config.yaml").read_text(encoding="utf-8")
+    m = re.search(r'^version:\s*"([^"]+)"', cfg_text, re.MULTILINE)
+    assert m is not None
+    assert m.group(1) == __version__ == HELP_VERSION
+
+    payload = build_help_payload()
+    assert payload["version"] == __version__
+    for key in REQUIRED_MODAL_HELP_KEYS:
+        assert key in MODAL_HELP, f"Fehlende Modal-Hilfe: {key}"
+        entry = MODAL_HELP[key]
+        assert entry.get("title") and entry.get("intro") and entry.get("blocks")
+        assert entry.get("keywords"), f"Fehlende Keywords für Modal-Hilfe: {key}"
+
+    for key in REQUIRED_DEVICE_HELP_KEYS:
+        assert key in DEVICE_HELP, f"Fehlende Geräte-Hilfe: {key}"
+        entry = DEVICE_HELP[key]
+        assert entry.get("title") and entry.get("intro") and entry.get("blocks")
+        assert entry.get("keywords"), f"Fehlende Keywords für Geräte-Hilfe: {key}"
+
+    ai_index = build_ai_help_index()
+    assert f"Stand v{__version__}" in ai_index
+    assert "BLU Garage" in ai_index
+    assert "Home Assistant Server" in ai_index
+
+    # Verify every modal in index.html has a standardized ? help button and panel
+    index_html = (addon_dir / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    for btn_id in (
+        "voice-help-btn",
+        "edit-help-btn",
+        "camera-help-btn",
+        "recordings-help-btn",
+        "detail-help-btn",
+        "shelly-fw-help-btn",
+        "ga-help-btn",
+        "caretaker-help-btn",
+        "app-help-open-btn",
+    ):
+        assert f'id="{btn_id}"' in index_html, f"Hilfe-Button fehlt in index.html: {btn_id}"
+
+    assert (repo_root / "AGENTS.md").is_file()
+    docs_text = (addon_dir / "DOCS.md").read_text(encoding="utf-8")
+    assert "Smartphone-Hausmeister" in docs_text
+    assert "gemini_model" in docs_text
+
+
+def test_voice_ai_knows_new_sensors_and_app_help() -> None:
+    """Guard test: Offline Home AI answers help questions and new device statuses accurately."""
+    from app.voice import _GEMINI_EXTRA_KEYS, parse_voice_command_offline
+
+    for required_key in (
+        "door_open",
+        "door_sensor_present",
+        "cpu_percent",
+        "memory_percent",
+        "updates_count",
+        "ok_count",
+        "alarm_count",
+        "overall_severity",
+        "summary",
+    ):
+        assert required_key in _GEMINI_EXTRA_KEYS
+
+    devices = [
+        Device(
+            id="garage_1",
+            ip="192.168.178.51",
+            type="shelly_gen2",
+            name="Garagentor 1",
+            room="Garage",
+            visible=True,
+            online=True,
+            extra={"door_sensor_present": True, "door_open": False},
+        ),
+        Device(
+            id="garage_2",
+            ip="192.168.178.52",
+            type="shelly_gen2",
+            name="Garagentor2",
+            room="Garage",
+            visible=True,
+            online=True,
+            extra={"door_sensor_present": True, "door_open": True},
+        ),
+        Device(
+            id="ha_smoke:all",
+            ip="127.0.0.1",
+            type="ha_smoke",
+            name="Rauchmelder",
+            room="Sicherheit",
+            visible=True,
+            online=True,
+            extra={"total_count": 6, "ok_count": 6, "alarm_count": 0, "offline_count": 0},
+        ),
+        Device(
+            id="ha_system:home_assistant",
+            ip="127.0.0.1",
+            type="ha_system",
+            name="Home Assistant",
+            room="Heizungskeller",
+            visible=True,
+            online=True,
+            extra={
+                "version": "2026.12.2",
+                "cpu_percent": 12.0,
+                "memory_percent": 41.0,
+                "cpu_temp_c": 48.5,
+                "updates_count": 0,
+                "unavailable_count": 0,
+            },
+        ),
+        Device(
+            id="ha_caretaker:main",
+            ip="127.0.0.1",
+            type="ha_caretaker",
+            name="Hausmeister",
+            room="System",
+            visible=True,
+            online=True,
+            extra={"enabled": True, "overall_severity": "ok", "summary": "Alles unauffällig"},
+        ),
+    ]
+
+    # 1) App-Hilfe offline
+    help_plan = parse_voice_command_offline("Wie funktioniert die Garagentor-Automatik?", devices)
+    assert help_plan.intent == "query"
+    assert "BLU Garage" in help_plan.reply or "Garagentor" in help_plan.reply
+
+    # 2) Garagentor-Statusabfrage vs. Öffnen-Befehl
+    q_garage = parse_voice_command_offline("Sind die Garagentore geschlossen?", devices)
+    assert q_garage.intent == "query"
+    assert "geschlossen" in q_garage.reply and "OFFEN" in q_garage.reply
+
+    cmd_garage = parse_voice_command_offline("Öffne Garagentor 1", devices)
+    assert cmd_garage.intent == "switch"
+    assert len(cmd_garage.actions) == 1 and cmd_garage.actions[0].device_id == "garage_1"
+
+    # 3) Rauchmelder, Home Assistant & Hausmeister
+    assert "6 von 6 OK" in parse_voice_command_offline("Wie geht es den Rauchmeldern?", devices).reply
+    assert "2026.12.2" in parse_voice_command_offline("Wie ist der Status von Home Assistant?", devices).reply
+    assert "Alles unauffällig" in parse_voice_command_offline("Was meldet der Hausmeister?", devices).reply
+
+
+

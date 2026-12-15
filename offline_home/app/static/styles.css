@@ -7842,6 +7842,99 @@ html[data-theme="light"] .help-warn-box strong {
   color: #451a03;
 }
 
+.help-panel-footer {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.help-panel-version {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.9;
+}
+
+.ga-sheet > .detail-help-panel,
+.recordings-sheet > .detail-help-panel,
+.voice-sheet > .detail-help-panel,
+#edit-modal > .detail-help-panel {
+  flex-shrink: 0;
+  max-height: 44vh;
+  overflow-y: auto;
+}
+
+.app-help-sheet {
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-help-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.app-help-search {
+  width: 100%;
+  font-size: 0.9rem;
+}
+
+.app-help-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.app-help-tab {
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.app-help-tab.active {
+  background: var(--bg-pill-active);
+  color: var(--accent-blue);
+  border-color: rgba(138, 180, 248, 0.45);
+}
+
+.app-help-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.app-help-entry {
+  margin-bottom: 0;
+}
+
+.app-help-empty {
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+}
+
+html[data-theme="light"] .app-help-tab.active {
+  background: #dbeafe;
+  color: #1d4ed8;
+  border-color: rgba(29, 78, 216, 0.35);
+}
+
 /* ============================================================================
    Smartphone-Hausmeister (v1.21.0)
    ============================================================================ */
@@ -7850,6 +7943,9 @@ html[data-theme="light"] .help-warn-box strong {
   flex-shrink: 0;
   padding: 8px 12px;
   border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .drawer-caretaker-btn {
@@ -7857,6 +7953,13 @@ html[data-theme="light"] .help-warn-box strong {
   justify-content: flex-start;
   background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(56, 189, 248, 0.1));
   border-color: rgba(56, 189, 248, 0.28);
+}
+
+.drawer-help-btn {
+  width: 100%;
+  justify-content: flex-start;
+  background: linear-gradient(135deg, rgba(138, 180, 248, 0.12), rgba(99, 102, 241, 0.08));
+  border-color: rgba(138, 180, 248, 0.28);
 }
 
 .drawer-fw-badge.is-crit {

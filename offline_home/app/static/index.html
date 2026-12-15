@@ -263,6 +263,15 @@
             <span>Smartphone-Hausmeister</span>
             <span class="drawer-fw-badge hidden" id="caretaker-warn-badge">0</span>
           </button>
+          <button
+            type="button"
+            id="app-help-open-btn"
+            class="drawer-app-btn drawer-help-btn"
+            title="Einheitliches Handbuch &amp; Hilfe zu allen Funktionen und Geräten"
+          >
+            <span aria-hidden="true">📖</span>
+            <span>Hilfe &amp; Handbuch</span>
+          </button>
         </div>
 
         <div class="drawer-settings" id="drawer-settings">
@@ -518,7 +527,7 @@
           <h2 id="voice-modal-title">Sprach- &amp; Befehlssteuerung</h2>
           <p class="modal-subtitle" id="voice-mode-hint">Offline-Befehle aktiv</p>
         </div>
-        <div class="voice-header-actions">
+        <div class="voice-header-actions modal-header-actions">
           <button
             type="button"
             id="voice-tts-btn"
@@ -532,6 +541,17 @@
               <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
             </svg>
           </button>
+          <button
+            type="button"
+            class="icon-close-btn modal-help-btn"
+            id="voice-help-btn"
+            aria-expanded="false"
+            aria-controls="voice-help-panel"
+            aria-label="Hilfe zur Sprachsteuerung"
+            title="Hilfe &amp; Anleitung"
+          >
+            ?
+          </button>
           <button type="button" class="icon-close-btn" id="voice-close-btn" aria-label="Schließen">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
               <path d="M18 6 6 18M6 6l12 12"/>
@@ -539,6 +559,7 @@
           </button>
         </div>
       </div>
+      <section class="detail-help-panel hidden" id="voice-help-panel" aria-label="Hilfe zur Sprachsteuerung"></section>
 
       <form id="voice-form" class="voice-form" novalidate>
         <div class="voice-input-row">
@@ -622,12 +643,26 @@
           <h2 id="modal-title">Gerät bearbeiten</h2>
           <p class="modal-subtitle" id="modal-device-type"></p>
         </div>
-        <button type="button" class="icon-close-btn" id="modal-close-btn" aria-label="Schließen">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-            <path d="M18 6 6 18M6 6l12 12"/>
-          </svg>
-        </button>
+        <div class="modal-header-actions">
+          <button
+            type="button"
+            class="icon-close-btn modal-help-btn"
+            id="edit-help-btn"
+            aria-expanded="false"
+            aria-controls="edit-help-panel"
+            aria-label="Hilfe zum Bearbeiten"
+            title="Hilfe &amp; Anleitung"
+          >
+            ?
+          </button>
+          <button type="button" class="icon-close-btn" id="modal-close-btn" aria-label="Schließen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
       </div>
+      <section class="detail-help-panel hidden" id="edit-help-panel" aria-label="Hilfe zum Bearbeiten"></section>
 
       <form id="edit-form" class="modal-body" novalidate>
         <input type="hidden" id="edit-device-id">
@@ -895,12 +930,26 @@
           <h2 id="recordings-modal-title">Kamera-Aufnahmen</h2>
           <p class="modal-subtitle" id="recordings-summary">Lade Aufnahmen…</p>
         </div>
-        <button type="button" class="icon-close-btn" id="recordings-close-btn" aria-label="Schließen">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-            <path d="M18 6 6 18M6 6l12 12"/>
-          </svg>
-        </button>
+        <div class="modal-header-actions">
+          <button
+            type="button"
+            class="icon-close-btn modal-help-btn"
+            id="recordings-help-btn"
+            aria-expanded="false"
+            aria-controls="recordings-help-panel"
+            aria-label="Hilfe zu Kamera-Aufnahmen"
+            title="Hilfe &amp; Anleitung"
+          >
+            ?
+          </button>
+          <button type="button" class="icon-close-btn" id="recordings-close-btn" aria-label="Schließen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
       </div>
+      <section class="detail-help-panel hidden" id="recordings-help-panel" aria-label="Hilfe zu Kamera-Aufnahmen"></section>
 
       <div class="recordings-filter-row" id="recordings-filter-row"></div>
 
@@ -968,12 +1017,26 @@
           <h2 id="shelly-fw-modal-title">🔄 Shelly-Firmware-Center</h2>
           <p class="modal-subtitle" id="shelly-fw-modal-subtitle">Alle Shellys lokal prüfen &amp; sicher aktualisieren</p>
         </div>
-        <button type="button" class="icon-close-btn" id="shelly-fw-close-btn" aria-label="Schließen">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-            <path d="M18 6 6 18M6 6l12 12"/>
-          </svg>
-        </button>
+        <div class="modal-header-actions">
+          <button
+            type="button"
+            class="icon-close-btn modal-help-btn"
+            id="shelly-fw-help-btn"
+            aria-expanded="false"
+            aria-controls="shelly-fw-help-panel"
+            aria-label="Hilfe zum Shelly-Firmware-Center"
+            title="Hilfe &amp; Anleitung"
+          >
+            ?
+          </button>
+          <button type="button" class="icon-close-btn" id="shelly-fw-close-btn" aria-label="Schließen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
       </div>
+      <section class="detail-help-panel hidden" id="shelly-fw-help-panel" aria-label="Hilfe zum Shelly-Firmware-Center"></section>
       <div class="detail-modal-body" id="shelly-fw-modal-body"></div>
     </div>
   </div>
@@ -987,12 +1050,26 @@
           <h2 id="ga-modal-title">🎙️ Google Home Freigaben</h2>
           <p class="modal-subtitle" id="ga-modal-subtitle">Geräte für Google Assistant freigeben &amp; Sicherheits-PIN festlegen</p>
         </div>
-        <button type="button" class="icon-close-btn" id="ga-close-btn" aria-label="Schließen">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-            <path d="M18 6 6 18M6 6l12 12"/>
-          </svg>
-        </button>
+        <div class="modal-header-actions">
+          <button
+            type="button"
+            class="icon-close-btn modal-help-btn"
+            id="ga-help-btn"
+            aria-expanded="false"
+            aria-controls="ga-help-panel"
+            aria-label="Hilfe zu Google Home Freigaben"
+            title="Hilfe &amp; Anleitung"
+          >
+            ?
+          </button>
+          <button type="button" class="icon-close-btn" id="ga-close-btn" aria-label="Schließen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
       </div>
+      <section class="detail-help-panel hidden" id="ga-help-panel" aria-label="Hilfe zu Google Home Freigaben"></section>
       <div class="detail-modal-body ga-modal-body" id="ga-modal-body"></div>
       <div class="ga-footer hidden" id="ga-footer">
         <div class="ga-footer-status" id="ga-footer-status"></div>
@@ -1031,6 +1108,35 @@
       </div>
       <section class="detail-help-panel hidden" id="caretaker-help-panel" aria-label="Hilfe zum Hausmeister"></section>
       <div class="detail-modal-body" id="caretaker-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Global App Help & Handbook Modal -->
+  <div class="modal-backdrop hidden" id="app-help-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="app-help-modal-title">
+    <div class="modal-sheet detail-sheet app-help-sheet">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <div>
+          <h2 id="app-help-modal-title">📖 Hilfe &amp; Handbuch</h2>
+          <p class="modal-subtitle" id="app-help-modal-subtitle">Einheitliche Anleitung zu allen Bereichen &amp; Geräten</p>
+        </div>
+        <button type="button" class="icon-close-btn" id="app-help-close-btn" aria-label="Schließen">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="app-help-toolbar">
+        <input
+          type="search"
+          id="app-help-search"
+          class="text-input app-help-search"
+          placeholder="Thema suchen (z. B. Garagentor, BYD, Hausmeister, PIN…)"
+          autocomplete="off"
+        >
+        <div class="app-help-tabs" id="app-help-tabs" role="tablist"></div>
+      </div>
+      <div class="detail-modal-body app-help-body" id="app-help-modal-body"></div>
     </div>
   </div>
 

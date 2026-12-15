@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.32.0
+- **Einheitliches Hilfe-Standardkonzept & Single Source of Truth (`help_registry.py`, `main.py`, `index.html`, `app.js`, `styles.css`):**
+  - Neue zentrale **`help_registry.py`** + **`GET /api/help`** (mit `localStorage`-Offline-Cache) als gemeinsame Datenquelle für alle UI-Hilfen und die Offline Home KI — alle älteren, verstreuten Hilfetexte in `app.js` abgelöst und auf Stand **v1.32.0** gebracht (inkl. *BLU Garage* Sofort-Aufnahme, Hausmeister Kombi-Timer, Stufe-3 KI-Richter, 14-Tage-Berichts-Bereinigung).
+  - **Einheitlicher `?`-Button in ALLEN Modals:** Ergänzt bei *Sprach- & Befehlssteuerung*, *Kamera-Aufnahmen*, *Shelly-Firmware-Center*, *Google Home Freigaben* und *Gerät bearbeiten* — sowie vollständige Geräte-Hilfen inkl. *Garagentor-Shelly*, *Standard-Shelly*, *3D-Drucker* und *Fallback* (kein Gerät bleibt mehr ohne `?`).
+  - **Globales „📖 Hilfe & Handbuch“** im Navigations-Menü mit Live-Suche, Themen-Tabs und dezentem **`Stand: v1.32.0`**-Stempel in jedem Hilfe-Panel.
+- **Offline Home KI auf aktuellen Stand gebracht (`voice.py`, `config.py`, `ai_judge.py`, `caretaker.py`):**
+  - Standard-Gemini-Modell in `config.py` & `voice.py` einheitlich auf **`gemini-3.5-flash-lite`** angehoben.
+  - Sprach-KI (online & offline) kennt jetzt alle neuen Zustände: **Garagentore (`door_open`)**, **Home Assistant Server (`ha_system`)**, **Rauchmelder (`ha_smoke`)**, **Hausmeister (`ha_caretaker`)**, BYD-Reserve, BLU TRV & 3D-Drucker.
+  - **Neuer App-Hilfe-Modus in der KI:** Fragen wie *„Wie funktioniert die Garagentor-Automatik?“* oder *„Was macht der Schaltschutz?“* beantwortet die KI direkt aus der zentralen `help_registry.py` (auch 100 % offline!). Kritische Server-Neustarts bleiben bewusst rein manuell mit Admin-PIN.
+- **Zukunftssicherheit für alle kommenden Updates (`test_offline_home.py`, `AGENTS.md`, `DOCS.md`):**
+  - Neue automatische Wächter-Tests prüfen Version-Sync (`HELP_VERSION == __version__ == config.yaml`), Modal-/Geräte-Hilfe-Vollständigkeit und KI-Abdeckung.
+  - Verbindliche Release-Checkliste in **`AGENTS.md`** und grundlegend aktualisierte **`offline_home/DOCS.md`**.
+
 ## 1.31.0
 - **Garage BLU Motion & Tor-Kontakte: Sofort-Aufnahme (< 1 Sek.) & präziser Hausmeister-Kombi-Timer (`recorder.py`, `main.py`, `caretaker.py`, `app.js`):**
   - **Sofortige Kamera-Aufnahme ohne Cloud-Verzögerung:** Sobald der **Shelly BLU Motion (Reserve)** (`binary_sensor.bthome_sensor_2019_bewegung`) von `off` auf `on` wechselt (unabhängig vom Torstatus) oder **Garagentor 1/2** öffnet (`binary_sensor.garagentor_1_kontakt` / `binary_sensor.garagentor_2_kontakt`), startet der lokale 25-Sekunden-WebRTC-Clip der Garagen-Kamera sofort in unter 1 Sekunde statt erst nach 10–30 Sekunden Nest-Cloud-Latenz.
