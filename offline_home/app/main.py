@@ -8,7 +8,7 @@ import hmac
 import json
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -132,6 +132,12 @@ class CaretakerReportRequest(BaseModel):
 class CaretakerTestTtsRequest(BaseModel):
     message: str = "Achtung! Test-Durchsage vom Offline Home Hausmeister."
     players: list[str] | None = None
+
+
+class CaretakerSuppressRequest(BaseModel):
+    finding_id: str
+    mode: str
+    hours: int = 24
 
 
 class GoogleAssistantSaveRequest(BaseModel):
@@ -459,7 +465,16 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             isinstance(v, dict) and str(v.get("last_seen") or "") > checked_at
             for v in sig_rt.values()
         )
-        if not checked_at or has_newer_signal:
+        sup_rt = (engine.persistence.runtime.get("suppressed_findings") or {}) if isinstance(engine.persistence.runtime, dict) else {}
+        now_utc_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        has_expired_mute = any(
+            isinstance(v, dict)
+            and v.get("mode") == "mute_24h"
+            and bool(v.get("expires_at"))
+            and str(v.get("expires_at")) <= now_utc_iso
+            for v in sup_rt.values()
+        )
+        if not checked_at or has_newer_signal or has_expired_mute:
             await engine.run_check(
                 allow_actions=False,
                 ha_states=ha_states or None,
@@ -564,6 +579,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "eval": eval_res,
             "presence": eval_res.get("presence") or {},
             "findings": eval_res.get("findings") or [],
+            "suppressed_findings": eval_res.get("suppressed_findings") or [],
             "summary": eval_res.get("summary") or {},
             "in_quiet_hours": in_quiet,
             "vitocal_reduced_temp_c": vitocal_reduced_temp_c(ha_states),
@@ -681,6 +697,38 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         )
         engine.persistence.save_sync()
         return {"status": "ok", "spoken": spoken}
+
+    @application.post("/api/caretaker/findings/suppress")
+    async def suppress_caretaker_finding_api(
+        body: CaretakerSuppressRequest,
+    ) -> dict[str, Any]:
+        engine = runtime.controllers.caretaker
+        try:
+            await engine.suppress_finding(
+                body.finding_id,
+                mode=body.mode,
+                hours=body.hours,
+                ha_states=runtime.controllers._last_ha_states or None,
+                shelly_firmware=runtime.controllers.latest_shelly_firmware,
+                energy=runtime.controllers.latest_energy,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return await _build_caretaker_payload()
+
+    @application.delete("/api/caretaker/findings/suppress/{finding_id:path}")
+    async def unsuppress_caretaker_finding_api(finding_id: str) -> dict[str, Any]:
+        engine = runtime.controllers.caretaker
+        try:
+            await engine.unsuppress_finding(
+                finding_id,
+                ha_states=runtime.controllers._last_ha_states or None,
+                shelly_firmware=runtime.controllers.latest_shelly_firmware,
+                energy=runtime.controllers.latest_energy,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return await _build_caretaker_payload()
 
     async def _build_google_assistant_payload(
         sess: aiohttp.ClientSession | None = None,

@@ -7933,3 +7933,354 @@ async def test_caretaker_lebenszeichen_ha_events_and_suppression(tmp_path: Path)
     assert "data-ct-pr-signal" in app_js
     assert "caretaker-veto-banner" in app_js
 
+
+@pytest.mark.asyncio
+async def test_caretaker_finding_suppression_modes_and_fingerprints(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+    from app.caretaker import (
+        CARETAKER_DEVICE_ID,
+        CaretakerEngine,
+        _build_deterministic_report,
+        default_caretaker_config,
+        default_caretaker_runtime,
+        evaluate_caretaker_snapshot,
+    )
+    from app.storage import Device, DeviceControlRequest, DeviceStore
+
+    t0 = datetime(2026, 12, 14, 18, 0, tzinfo=timezone.utc)
+    cfg = default_caretaker_config()
+    cfg["watchers"]["forgotten_loads"]["params"]["max_on_minutes"] = 60
+
+    smoker = Device(
+        id="smoker-1",
+        ip="192.168.178.77",
+        type="shelly_gen2",
+        name="Heizung Räucherkammer",
+        room="Außen",
+        visible=True,
+        online=True,
+        is_on=True,
+    )
+    smoke_offline = Device(
+        id="smoke-grp",
+        ip="",
+        type="ha_smoke",
+        name="Rauchmelder",
+        visible=True,
+        online=True,
+        extra={
+            "total_count": 6,
+            "alarm_count": 0,
+            "offline_count": 1,
+            "offline_names": ["Rauchmelder 87E8"],
+            "min_battery_pct": 92,
+        },
+    )
+    ha_states = {
+        "device_tracker.galaxy_z_fold8": {"entity_id": "device_tracker.galaxy_z_fold8", "state": "home"},
+        "update.ai_trading_sim_update": {
+            "entity_id": "update.ai_trading_sim_update",
+            "state": "on",
+            "attributes": {"friendly_name": "AI Trading Sim Update", "latest_version": "1.4.0"},
+        },
+    }
+
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    await store.merge_scan_results([smoker, smoke_offline])
+
+    pushed: list[dict] = []
+
+    class _FakeHa:
+        enabled = True
+
+        async def fetch_all_states(self, sess, *, timeout=5.0):
+            return ha_states
+
+        async def call_service(self, session, domain, service, data, *, timeout=5.0):
+            if domain == "notify":
+                pushed.append(data)
+            return True
+
+    async def _noop_ctrl(dev: Device, req: DeviceControlRequest) -> Device:
+        return dev
+
+    engine = CaretakerEngine(
+        store_path=tmp_path / "caretaker.json",
+        device_store=store,
+        ha_client=_FakeHa(),
+        control_device_fn=_noop_ctrl,
+    )
+    engine.persistence.config = cfg
+    engine.persistence.runtime["condition_since"]["load_on:smoker-1"] = (
+        t0 - timedelta(minutes=317)
+    ).isoformat(timespec="seconds")
+
+    # 1) Initial run finds forgotten_loads (warning), smoke_detectors (warning), updates_available (info)
+    ev1 = await engine.run_check(allow_actions=False, ha_states=ha_states, now_utc=t0)
+    assert any(f["id"] == "forgotten_loads" and "seit 317 Min." in f["message"] for f in ev1["findings"])
+    assert any(f["id"] == "smoke_detectors" and f["severity"] == "warning" for f in ev1["findings"])
+    assert any(f["id"] == "updates_available" and "1.4.0" in f["message"] for f in ev1["findings"])
+
+    # 2) mute_24h suppresses finding, decrements badge/tile, skips push & daily report, expires after 24h
+    ev_muted = await engine.suppress_finding("forgotten_loads", mode="mute_24h", ha_states=ha_states, now_utc=t0)
+    assert not any(f["id"] == "forgotten_loads" for f in ev_muted["findings"])
+    assert len(ev_muted["suppressed_findings"]) == 1
+    assert ev_muted["suppressed_findings"][0]["mode"] == "mute_24h"
+    assert ev_muted["summary"]["warning"] == 1  # only smoke_detectors remains
+    tile = await store.get_device(CARETAKER_DEVICE_ID)
+    assert tile is not None and tile.extra["warning_count"] == 1
+
+    async with __import__("aiohttp").ClientSession() as sess:
+        await engine._dispatch_notifications(sess, ev_muted)
+    assert not any("Räucherkammer" in p["message"] for p in pushed)
+    rep_muted = _build_deterministic_report(
+        now_local=t0,
+        eval_res=ev_muted,
+        devices=[smoker, smoke_offline],
+        ha_states=ha_states,
+        recordings_today=0,
+        events_today=[],
+    )
+    assert not any("Räucherkammer" in a["message"] for a in rep_muted["alerts"])
+
+    # +12h: still muted
+    ev_12h = await engine.run_check(allow_actions=False, ha_states=ha_states, now_utc=t0 + timedelta(hours=12))
+    assert not any(f["id"] == "forgotten_loads" for f in ev_12h["findings"])
+    # +24h + 1m: expired -> returns cleanly
+    ev_24h = await engine.run_check(allow_actions=False, ha_states=ha_states, now_utc=t0 + timedelta(hours=24, minutes=1))
+    assert any(f["id"] == "forgotten_loads" for f in ev_24h["findings"])
+    assert ev_24h["suppressed_findings"] == []
+
+    # 3) until_resolved stays suppressed across incrementing minutes and clears once watcher hits ok
+    await engine.suppress_finding("forgotten_loads", mode="until_resolved", ha_states=ha_states, now_utc=t0 + timedelta(hours=24, minutes=2))
+    smoker_off = smoker.model_copy(update={"is_on": False})
+    res_off = evaluate_caretaker_snapshot(
+        config=engine.persistence.config,
+        runtime_state=engine.persistence.runtime,
+        devices=[smoker_off, smoke_offline],
+        ha_states=ha_states,
+        now_utc=t0 + timedelta(hours=24, minutes=10),
+    )
+    assert any(f["id"] == "forgotten_loads" and f["severity"] == "ok" for f in res_off["findings"])
+    assert res_off["suppressed_findings"] == []  # auto-cleared on ok!
+    # Re-triggering forgotten_loads later wakes up normally
+    smoker_on = smoker.model_copy(update={"is_on": True})
+    rt_after_ok = res_off["next_runtime"]
+    rt_after_ok["condition_since"]["load_on:smoker-1"] = (t0 + timedelta(hours=24, minutes=11)).isoformat(timespec="seconds")
+    res_re = evaluate_caretaker_snapshot(
+        config=engine.persistence.config,
+        runtime_state=rt_after_ok,
+        devices=[smoker_on, smoke_offline],
+        ha_states=ha_states,
+        now_utc=t0 + timedelta(hours=25, minutes=20),
+    )
+    assert any(f["id"] == "forgotten_loads" and f["severity"] == "warning" for f in res_re["findings"])
+
+    # 4) archive fingerprint normalizes ticking minutes & wakes up on new version or 2nd offline detector
+    engine.persistence.runtime = res_re["next_runtime"]
+    await store.merge_scan_results([smoker_on])
+    await engine.run_check(allow_actions=False, ha_states=ha_states, now_utc=t0 + timedelta(hours=25, minutes=24))
+    await engine.suppress_finding("forgotten_loads", mode="archive", ha_states=ha_states, now_utc=t0 + timedelta(hours=25, minutes=25))
+    ev_tick = await engine.run_check(allow_actions=False, ha_states=ha_states, now_utc=t0 + timedelta(hours=25, minutes=40))
+    assert not any(f["id"] == "forgotten_loads" for f in ev_tick["findings"])  # still archived despite +15 min counter!
+
+    await engine.suppress_finding("updates_available", mode="archive", ha_states=ha_states, now_utc=t0 + timedelta(hours=25, minutes=41))
+    await engine.suppress_finding("smoke_detectors", mode="archive", ha_states=ha_states, now_utc=t0 + timedelta(hours=25, minutes=42))
+    ev_quiet = await engine.run_check(allow_actions=False, ha_states=ha_states, now_utc=t0 + timedelta(hours=25, minutes=43))
+    assert ev_quiet["summary"]["warning"] == 0
+    assert not any(f["id"] == "updates_available" for f in ev_quiet["findings"])
+    assert not any(f["id"] == "smoke_detectors" for f in ev_quiet["findings"])
+
+    # New update version (1.5.0) changes fingerprint -> updates_available wakes up!
+    ha_new_ver = dict(ha_states)
+    ha_new_ver["update.ai_trading_sim_update"] = {
+        "entity_id": "update.ai_trading_sim_update",
+        "state": "on",
+        "attributes": {"friendly_name": "AI Trading Sim Update", "latest_version": "1.5.0"},
+    }
+    res_ver = evaluate_caretaker_snapshot(
+        config=engine.persistence.config,
+        runtime_state=engine.persistence.runtime,
+        devices=[smoker_on, smoke_offline],
+        ha_states=ha_new_ver,
+        now_utc=t0 + timedelta(hours=26),
+    )
+    assert any(f["id"] == "updates_available" and "1.5.0" in f["message"] for f in res_ver["findings"])
+
+    # Second offline smoke detector changes 1/6 -> 2/6 -> wakes up!
+    smoke_2 = smoke_offline.model_copy(
+        update={
+            "extra": {
+                "total_count": 6,
+                "alarm_count": 0,
+                "offline_count": 2,
+                "offline_names": ["Rauchmelder 87E8", "Rauchmelder Keller"],
+                "min_battery_pct": 92,
+            }
+        }
+    )
+    res_smoke2 = evaluate_caretaker_snapshot(
+        config=engine.persistence.config,
+        runtime_state=engine.persistence.runtime,
+        devices=[smoker_on, smoke_2],
+        ha_states=ha_states,
+        now_utc=t0 + timedelta(hours=26),
+    )
+    assert any(f["id"] == "smoke_detectors" and "2/6" in f["message"] for f in res_smoke2["findings"])
+
+
+@pytest.mark.asyncio
+async def test_caretaker_suppression_guardrails_escalation_and_api(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+    from app.caretaker import evaluate_caretaker_snapshot
+    from app.config import AppSettings
+    from app.main import create_app
+    from app.storage import Device
+
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=tmp_path / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://127.0.0.1:1/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+
+    # Seed devices: smoke detector alarm (critical) + open garage door + forgotten load
+    smoke_crit = Device(
+        id="smoke-crit",
+        ip="",
+        type="ha_smoke",
+        name="Rauchmelder",
+        visible=True,
+        online=True,
+        extra={"total_count": 6, "alarm_count": 1, "min_battery_pct": 95},
+    )
+    garage1 = Device(
+        id="gd1",
+        ip="192.168.178.41",
+        type="shelly_gen2",
+        name="Garagentor 1",
+        room="Garage",
+        visible=True,
+        online=True,
+        extra={"door_sensor_present": True, "door_sensor_raw": True, "door_open": True},
+    )
+    await app.state.runtime.store.merge_scan_results([smoke_crit, garage1])
+
+    engine = app.state.runtime.controllers.caretaker
+    engine.persistence.config["garage"]["action_mode"] = "push_and_close"
+    engine.persistence.config["garage"]["evening_check_time"] = "00:00"
+    engine.persistence.config["garage"]["inactivity_minutes"] = 5
+    engine.persistence.runtime["condition_since"]["garage_open:gd1"] = (
+        datetime.now(timezone.utc) - timedelta(minutes=60)
+    ).isoformat(timespec="seconds")
+    app.state.runtime.controllers._last_ha_states = [
+        {
+            "entity_id": "event.garage_garage_camera_bewegung",
+            "state": (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat(timespec="seconds"),
+            "attributes": {},
+        },
+        {"entity_id": "device_tracker.galaxy_z_fold8", "state": "home", "attributes": {}},
+    ]
+
+    with TestClient(app) as client:
+        r_init = client.get("/api/caretaker")
+        assert r_init.status_code == 200
+        findings = r_init.json()["findings"]
+        assert any(f["id"] == "smoke_detectors" and f["severity"] == "critical" for f in findings)
+        assert any(f["id"] == "garage:gd1" and f["severity"] == "critical" for f in findings)
+
+        # 1) Ongoing smoke alarm CANNOT be suppressed in any mode -> HTTP 400
+        for mode in ("mute_24h", "until_resolved", "archive"):
+            r_smoke = client.post(
+                "/api/caretaker/findings/suppress",
+                json={"finding_id": "smoke_detectors", "mode": mode},
+            )
+            assert r_smoke.status_code == 400
+
+        # 2) Non-smoke critical finding (garage:gd1) rejects until_resolved/archive -> HTTP 400
+        for bad_mode in ("until_resolved", "archive"):
+            r_bad = client.post(
+                "/api/caretaker/findings/suppress",
+                json={"finding_id": "garage:gd1", "mode": bad_mode},
+            )
+            assert r_bad.status_code == 400
+
+        # 3) Non-smoke critical allows mute_24h, hides card, keeps safety pending_actions intact!
+        r_ok = client.post(
+            "/api/caretaker/findings/suppress",
+            json={"finding_id": "garage:gd1", "mode": "mute_24h"},
+        )
+        assert r_ok.status_code == 200
+        b_ok = r_ok.json()
+        assert not any(f["id"] == "garage:gd1" for f in b_ok["findings"])
+        assert any(s["finding_id"] == "garage:gd1" and s["mode"] == "mute_24h" for s in b_ok["suppressed_findings"])
+
+        snap = evaluate_caretaker_snapshot(
+            config=engine.persistence.config,
+            runtime_state=engine.persistence.runtime,
+            devices=[garage1],
+            ha_states=app.state.runtime.controllers._last_ha_states,
+        )
+        assert any(d.id == "gd1" for d in snap["pending_actions"]["close_garage_doors"])
+
+        # 4) DELETE /api/caretaker/findings/suppress/garage:gd1 reactivates finding cleanly
+        r_del = client.delete("/api/caretaker/findings/suppress/garage:gd1")
+        assert r_del.status_code == 200
+        b_del = r_del.json()
+        assert any(f["id"] == "garage:gd1" for f in b_del["findings"])
+        assert b_del["suppressed_findings"] == []
+
+    # 5) Escalation breakthrough: a warning muted via archive wakes up immediately when escalating to critical
+    engine.persistence.runtime["suppressed_findings"]["freezer_guard"] = {
+        "finding_id": "freezer_guard",
+        "watcher_id": "freezer_guard",
+        "severity": "warning",
+        "mode": "archive",
+        "fingerprint": "deadbeef",
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    freezer_off = Device(
+        id="freezer-1",
+        ip="192.168.178.99",
+        type="shelly_gen2",
+        name="Gefriertruhe",
+        visible=True,
+        online=True,
+        is_on=False,
+    )
+    res_esc = evaluate_caretaker_snapshot(
+        config=engine.persistence.config,
+        runtime_state=engine.persistence.runtime,
+        devices=[freezer_off],
+        ha_states={},
+    )
+    assert any(f["id"] == "freezer_guard" and f["severity"] == "critical" for f in res_esc["findings"])
+    assert not any(s["finding_id"] == "freezer_guard" for s in res_esc["suppressed_findings"])
+
+    # 6) UI & CSS markers check
+    root = Path(__file__).resolve().parents[1]
+    app_js = (root / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    styles_css = (root / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    for marker in (
+        "caretaker-finding-swipe-wrap",
+        "data-ct-swipe-toggle",
+        "data-ct-suppress-mode",
+        "data-ct-unsuppress",
+        "data-ct-unsuppress-delete",
+        "Stumm &amp; Archiviert",
+        "caretaker-finding-actions admin-only",
+    ):
+        assert marker in app_js
+    assert ".caretaker-finding-swipe-wrap" in styles_css
+    assert ".caretaker-archive-row" in styles_css
+    assert 'html[data-theme="light"] .caretaker-finding-card.sev-warning' in styles_css
+
+

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import hashlib
 import inspect
 import json
 import logging
@@ -818,6 +819,7 @@ def default_caretaker_runtime() -> dict[str, Any]:
         "garage_close_attempted": {},
         "presence_signals": {},
         "prev_signal_states": {},
+        "suppressed_findings": {},
         "last_check_at": None,
     }
 
@@ -859,6 +861,8 @@ class CaretakerStore:
                     rt["presence_signals"] = {}
                 if not isinstance(rt["prev_signal_states"], dict):
                     rt["prev_signal_states"] = {}
+                if not isinstance(rt["suppressed_findings"], dict):
+                    rt["suppressed_findings"] = {}
                 self.runtime = rt
             if isinstance(raw.get("event_log"), list):
                 self.event_log = [e for e in raw["event_log"] if isinstance(e, dict)][:150]
@@ -1317,6 +1321,156 @@ def _evaluate_presence_state(
         "heating_setback_active": bool(rt.get("heating_away_acted")),
     }
     return summary, all_away, any_home, away_minutes
+
+
+SUPPRESSION_MODES: tuple[str, ...] = ("mute_24h", "until_resolved", "archive")
+
+_DUR_PHRASE_RE = re.compile(
+    r"\b(?:seit|vor|noch|in|ca\.?|nach)\s+\d+(?:[.,]\d+)?\s*"
+    r"(?:Min(?:uten?)?\.?|Std\.?|Stunden?|Sek(?:unden?)?\.?|Tagen?|m|h)(?!\w)",
+    re.IGNORECASE,
+)
+_DUR_PAREN_RE = re.compile(
+    r"\(\s*\d+(?:[.,]\d+)?\s*(?:Min(?:uten?)?\.?|Std\.?|Stunden?|Sek(?:unden?)?\.?)\s*\)",
+    re.IGNORECASE,
+)
+_LIVE_UNIT_RE = re.compile(
+    r"\b\d+(?:[.,]\d+)?\s*(?:mV|kWh?|MWh?|Wh|°C|mA|VA|W)(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def _finding_fingerprint(finding: dict[str, Any]) -> str:
+    """Build a stable short SHA-1 fingerprint ignoring ticking minute counters & live sensor jitter."""
+    msg = str(finding.get("message") or "")
+    norm = _DUR_PHRASE_RE.sub("<DUR>", msg)
+    norm = _DUR_PAREN_RE.sub("(<DUR>)", norm)
+    norm = _LIVE_UNIT_RE.sub("<VAL>", norm)
+    norm = re.sub(r"\s+", " ", norm).strip().lower()
+    wid = str(finding.get("watcher_id") or "")
+    fid = str(finding.get("id") or wid)
+    sev = str(finding.get("severity") or "")
+    raw = f"{wid}|{fid}|{sev}|{norm}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _suppression_block_reason(finding: dict[str, Any], mode: str) -> str | None:
+    """Return an error reason if suppressing `finding` under `mode` violates safety guardrails."""
+    m = str(mode or "").strip()
+    if m not in SUPPRESSION_MODES:
+        return "Ungültiger Stummschaltungs-Modus"
+    sev = str(finding.get("severity") or "ok")
+    wid = str(finding.get("watcher_id") or finding.get("id") or "")
+    if sev == "ok":
+        return "Unauffällige Checks können nicht stummgeschaltet werden"
+    if wid == "smoke_detectors" and sev == "critical":
+        return "Laufender Rauchalarm (Kritisch) kann aus Sicherheitsgründen nicht stummgeschaltet werden"
+    if sev == "critical" and m != "mute_24h":
+        return "Kritische Hinweise können maximal 24 Stunden stummgeschaltet, aber nicht dauerhaft ignoriert oder archiviert werden"
+    return None
+
+
+def _apply_finding_suppressions(
+    *,
+    findings: list[dict[str, Any]],
+    suppressed_map: dict[str, Any] | None,
+    now_ts: float,
+    now_iso: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Filter suppressed findings, expire elapsed/resolved rules, and enforce escalation break-throughs."""
+    if not isinstance(suppressed_map, dict) or not suppressed_map:
+        return list(findings), [], {}
+
+    ok_watchers = {str(f.get("watcher_id") or "") for f in findings if f.get("severity") == "ok"}
+    active_by_id = {
+        str(f.get("id") or f.get("watcher_id") or ""): f
+        for f in findings
+        if f.get("severity") != "ok"
+    }
+
+    kept_rules: dict[str, dict[str, Any]] = {}
+    suppressed_ids: set[str] = set()
+    suppressed_views: list[dict[str, Any]] = []
+
+    for raw_fid, raw_rule in suppressed_map.items():
+        if not isinstance(raw_rule, dict):
+            continue
+        fid = str(raw_rule.get("finding_id") or raw_fid or "").strip()
+        if not fid:
+            continue
+        mode = str(raw_rule.get("mode") or "").strip()
+        if mode not in SUPPRESSION_MODES:
+            continue
+        wid = str(raw_rule.get("watcher_id") or fid).strip() or fid
+        cur = active_by_id.get(fid)
+
+        if cur is not None:
+            if _suppression_block_reason(cur, mode) is not None:
+                continue
+            cur_sev = str(cur.get("severity") or "ok")
+            prev_sev = str(raw_rule.get("severity") or "")
+            if cur_sev == "critical" and prev_sev != "critical":
+                continue
+
+        expires_ts: float | None = None
+        if mode == "mute_24h":
+            expires_ts = _parse_iso_ts(raw_rule.get("expires_at"))
+            if expires_ts is None or now_ts >= expires_ts:
+                continue
+        elif mode == "until_resolved":
+            if wid in ok_watchers or (fid != wid and fid not in active_by_id):
+                continue
+        elif mode == "archive":
+            if cur is not None:
+                saved_fp = str(raw_rule.get("fingerprint") or "")
+                if saved_fp and _finding_fingerprint(cur) != saved_fp:
+                    continue
+
+        rule_copy = dict(raw_rule)
+        rule_copy["finding_id"] = fid
+        rule_copy["watcher_id"] = wid
+        if cur is not None:
+            rule_copy["last_seen_at"] = now_iso
+            suppressed_ids.add(fid)
+
+        rem_min = (
+            max(0, int((expires_ts - now_ts + 59) // 60))
+            if (mode == "mute_24h" and expires_ts is not None)
+            else None
+        )
+        dom = str((cur or {}).get("domain") or rule_copy.get("domain") or "infra")
+        kept_rules[fid] = rule_copy
+        suppressed_views.append(
+            {
+                "finding_id": fid,
+                "watcher_id": wid,
+                "title": str((cur or {}).get("title") or rule_copy.get("title") or wid),
+                "domain": dom,
+                "domain_label": str(
+                    (cur or {}).get("domain_label")
+                    or rule_copy.get("domain_label")
+                    or DOMAIN_LABELS.get(dom, "Hausmeister")
+                ),
+                "severity": str((cur or {}).get("severity") or rule_copy.get("severity") or "warning"),
+                "message": str((cur or {}).get("message") or rule_copy.get("message") or ""),
+                "device_id": (cur or {}).get("device_id") if cur is not None else rule_copy.get("device_id"),
+                "mode": mode,
+                "created_at": rule_copy.get("created_at"),
+                "expires_at": rule_copy.get("expires_at"),
+                "remaining_minutes": rem_min,
+                "active_now": cur is not None,
+            }
+        )
+
+    suppressed_views.sort(
+        key=lambda item: (0 if item["active_now"] else 1, str(item.get("created_at") or ""))
+    )
+    filtered_findings = [
+        f
+        for f in findings
+        if not (f.get("severity") != "ok" and str(f.get("id") or f.get("watcher_id") or "") in suppressed_ids)
+    ]
+    return filtered_findings, suppressed_views, kept_rules
 
 
 def evaluate_caretaker_snapshot(
@@ -2333,6 +2487,14 @@ def evaluate_caretaker_snapshot(
         else:
             _add("forgotten_loads", severity="ok", message="Keine vergessenen Sonderverbraucher aktiv")
 
+    findings, suppressed_views, kept_suppressed = _apply_finding_suppressions(
+        findings=findings,
+        suppressed_map=rt.get("suppressed_findings"),
+        now_ts=now_ts,
+        now_iso=now_iso,
+    )
+    rt["suppressed_findings"] = kept_suppressed
+
     # Sort findings cleanly: critical -> warning -> info -> ok
     sev_rank = {"critical": 0, "warning": 1, "info": 2, "ok": 3}
     findings.sort(key=lambda f: (sev_rank.get(f["severity"], 9), f["domain"], f["title"].lower()))
@@ -2348,12 +2510,14 @@ def evaluate_caretaker_snapshot(
         "local_time": now_local.isoformat(timespec="seconds"),
         "presence": presence_summary,
         "findings": findings,
+        "suppressed_findings": suppressed_views,
         "summary": {
             "total": len(findings),
             "critical": crit_cnt,
             "warning": warn_cnt,
             "info": info_cnt,
             "ok": sum(1 for f in findings if f["severity"] == "ok"),
+            "suppressed": len(suppressed_views),
             "overall_severity": overall,
             "headline": (
                 f"🚨 {crit_cnt} Kritisch"
@@ -2522,13 +2686,25 @@ class CaretakerEngine:
             "checked_at": None,
             "presence": {"trackers": [], "home_count": 0, "total_enabled": 0, "all_away": False},
             "findings": [],
-            "summary": {"total": 0, "critical": 0, "warning": 0, "info": 0, "ok": 0, "overall_severity": "ok", "headline": "Bereit"},
+            "suppressed_findings": [],
+            "summary": {
+                "total": 0,
+                "critical": 0,
+                "warning": 0,
+                "info": 0,
+                "ok": 0,
+                "suppressed": 0,
+                "overall_severity": "ok",
+                "headline": "Bereit",
+            },
         }
         self._verify_tasks: set[asyncio.Task[Any]] = set()
         self._lock = asyncio.Lock()
         self._automated_targets: dict[str, float] = {}
         self._recent_ga_ctx: dict[str, float] = {}
         self._last_signal_save: dict[str, float] = {}
+        self._last_shelly_firmware: dict[str, Any] | None = None
+        self._last_energy: dict[str, Any] | None = None
 
     def is_door_inverted(self, device_id: str) -> bool:
         return bool(((self.persistence.config.get("garage") or {}).get("door_invert") or {}).get(device_id, False))
@@ -3257,63 +3433,221 @@ class CaretakerEngine:
             if owns:
                 await sess.close()
 
+    async def _run_check_locked(
+        self,
+        *,
+        session: aiohttp.ClientSession | None = None,
+        allow_actions: bool = True,
+        ha_states: dict[str, dict[str, Any]] | list[dict[str, Any]] | None = None,
+        shelly_firmware: dict[str, Any] | None = None,
+        energy: dict[str, Any] | None = None,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any]:
+        sess = session
+        owns = False
+        if sess is None or sess.closed:
+            sess = aiohttp.ClientSession()
+            owns = True
+        try:
+            if shelly_firmware is not None:
+                self._last_shelly_firmware = shelly_firmware
+            if energy is not None:
+                self._last_energy = energy
+            fw_in = shelly_firmware if shelly_firmware is not None else self._last_shelly_firmware
+            en_in = energy if energy is not None else self._last_energy
+
+            states = ha_states
+            if states is None and getattr(self.ha_client, "enabled", False):
+                states = await self.ha_client.fetch_all_states(sess, timeout=6.0)
+            states_map = _state_map_from(states)
+            devices = await self.device_store.list_devices()
+
+            eval_res = evaluate_caretaker_snapshot(
+                config=self.persistence.config,
+                runtime_state=self.persistence.runtime,
+                devices=devices,
+                ha_states=states_map,
+                shelly_firmware=fw_in,
+                energy=en_in,
+                last_garage_recording_ts=await self._get_last_garage_recording_ts(),
+                now_utc=now_utc,
+            )
+            self.persistence.runtime = eval_res["next_runtime"]
+            self.latest_eval = {
+                k: v for k, v in eval_res.items() if k not in ("pending_actions", "next_runtime")
+            }
+
+            if allow_actions and self.persistence.config.get("enabled", True):
+                await self._execute_actions(sess, eval_res, states_map)
+                await self._dispatch_notifications(sess, eval_res)
+
+            # Daily report schedule check (once per local day after daily_report_time)
+            if (
+                allow_actions
+                and self.persistence.config.get("enabled", True)
+                and self.persistence.config.get("daily_report_enabled", True)
+            ):
+                now_l = _local_now(now_utc)
+                today = now_l.strftime("%Y-%m-%d")
+                rh, rm = _parse_hhmm(self.persistence.config.get("daily_report_time"), (20, 0))
+                if (now_l.hour * 60 + now_l.minute) >= (rh * 60 + rm) and self.persistence.runtime.get("last_report_date") != today:
+                    await self.generate_daily_report(
+                        session=sess, send_push=True, ha_states=states_map
+                    )
+
+            self.persistence.save_sync()
+            await self._upsert_virtual_tile(self.latest_eval)
+            return self.latest_eval
+        finally:
+            if owns:
+                await sess.close()
+
     async def run_check(
         self,
         *,
         session: aiohttp.ClientSession | None = None,
         allow_actions: bool = True,
-        ha_states: dict[str, dict[str, Any]] | None = None,
+        ha_states: dict[str, dict[str, Any]] | list[dict[str, Any]] | None = None,
         shelly_firmware: dict[str, Any] | None = None,
         energy: dict[str, Any] | None = None,
+        now_utc: datetime | None = None,
     ) -> dict[str, Any]:
         """Run a full Caretaker evaluation pass, apply safe actions/pushes & update tile."""
         async with self._lock:
-            sess = session
-            owns = False
-            if sess is None or sess.closed:
-                sess = aiohttp.ClientSession()
-                owns = True
-            try:
-                states = ha_states
-                if states is None and getattr(self.ha_client, "enabled", False):
-                    states = await self.ha_client.fetch_all_states(sess, timeout=6.0)
-                states_map = _state_map_from(states)
-                devices = await self.device_store.list_devices()
+            return await self._run_check_locked(
+                session=session,
+                allow_actions=allow_actions,
+                ha_states=ha_states,
+                shelly_firmware=shelly_firmware,
+                energy=energy,
+                now_utc=now_utc,
+            )
 
-                eval_res = evaluate_caretaker_snapshot(
-                    config=self.persistence.config,
-                    runtime_state=self.persistence.runtime,
-                    devices=devices,
-                    ha_states=states_map,
+    async def suppress_finding(
+        self,
+        finding_id: str,
+        *,
+        mode: str,
+        hours: int = 24,
+        ha_states: dict[str, dict[str, Any]] | list[dict[str, Any]] | None = None,
+        shelly_firmware: dict[str, Any] | None = None,
+        energy: dict[str, Any] | None = None,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Mute, ignore until resolved, or archive a currently active finding under safety guardrails."""
+        fid = str(finding_id or "").strip()
+        if not fid:
+            raise ValueError("finding_id darf nicht leer sein")
+        m = str(mode or "").strip()
+        if m not in SUPPRESSION_MODES:
+            raise ValueError("Ungültiger Modus (erlaubt: mute_24h, until_resolved, archive)")
+
+        dt = now_utc or datetime.now(timezone.utc)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+
+        async with self._lock:
+            if not self.latest_eval.get("checked_at"):
+                await self._run_check_locked(
+                    allow_actions=False,
+                    ha_states=ha_states,
                     shelly_firmware=shelly_firmware,
                     energy=energy,
-                    last_garage_recording_ts=await self._get_last_garage_recording_ts(),
+                    now_utc=dt,
                 )
-                self.persistence.runtime = eval_res["next_runtime"]
-                self.latest_eval = {
-                    k: v for k, v in eval_res.items() if k not in ("pending_actions", "next_runtime")
-                }
 
-                if allow_actions and self.persistence.config.get("enabled", True):
-                    await self._execute_actions(sess, eval_res, states_map)
-                    await self._dispatch_notifications(sess, eval_res)
+            cur_findings = self.latest_eval.get("findings") or []
+            target = next((f for f in cur_findings if str(f.get("id") or "") == fid), None)
+            if target is None:
+                target = next(
+                    (
+                        f
+                        for f in cur_findings
+                        if str(f.get("watcher_id") or "") == fid and f.get("severity") != "ok"
+                    ),
+                    None,
+                )
+            if target is None:
+                raise ValueError(f"Aktiver Hinweis ‚{fid}‘ nicht gefunden")
 
-                # Daily report schedule check (once per local day after daily_report_time)
-                if allow_actions and self.persistence.config.get("enabled", True) and self.persistence.config.get("daily_report_enabled", True):
-                    now_l = _local_now()
-                    today = now_l.strftime("%Y-%m-%d")
-                    rh, rm = _parse_hhmm(self.persistence.config.get("daily_report_time"), (20, 0))
-                    if (now_l.hour * 60 + now_l.minute) >= (rh * 60 + rm) and self.persistence.runtime.get("last_report_date") != today:
-                        await self.generate_daily_report(
-                            session=sess, send_push=True, ha_states=states_map
-                        )
+            block_reason = _suppression_block_reason(target, m)
+            if block_reason:
+                raise ValueError(block_reason)
 
-                self.persistence.save_sync()
-                await self._upsert_virtual_tile(self.latest_eval)
-                return self.latest_eval
-            finally:
-                if owns:
-                    await sess.close()
+            target_id = str(target.get("id") or target.get("watcher_id") or fid)
+            wid = str(target.get("watcher_id") or target_id)
+            h = max(1, min(168, int(hours or 24)))
+            expires_at = (dt + timedelta(hours=h)).isoformat(timespec="seconds") if m == "mute_24h" else None
+            dom = str(target.get("domain") or "infra")
+
+            sup_map = self.persistence.runtime.setdefault("suppressed_findings", {})
+            if not isinstance(sup_map, dict):
+                sup_map = {}
+                self.persistence.runtime["suppressed_findings"] = sup_map
+
+            sup_map[target_id] = {
+                "finding_id": target_id,
+                "watcher_id": wid,
+                "title": str(target.get("title") or wid),
+                "domain": dom,
+                "domain_label": str(target.get("domain_label") or DOMAIN_LABELS.get(dom, "Hausmeister")),
+                "severity": str(target.get("severity") or "warning"),
+                "message": str(target.get("message") or ""),
+                "device_id": target.get("device_id"),
+                "mode": m,
+                "fingerprint": _finding_fingerprint(target),
+                "created_at": dt.isoformat(timespec="seconds"),
+                "expires_at": expires_at,
+            }
+            mode_txt = {
+                "mute_24h": f"für {h} Std. stummgeschaltet",
+                "until_resolved": "ignoriert (bis behoben)",
+                "archive": "archiviert",
+            }[m]
+            self.append_event(
+                "suppress",
+                str(target.get("title") or target_id),
+                f"Hinweis {mode_txt}: {target.get('message') or ''}",
+                severity="info",
+            )
+            return await self._run_check_locked(
+                allow_actions=False,
+                ha_states=ha_states,
+                shelly_firmware=shelly_firmware,
+                energy=energy,
+                now_utc=dt,
+            )
+
+    async def unsuppress_finding(
+        self,
+        finding_id: str,
+        *,
+        ha_states: dict[str, dict[str, Any]] | list[dict[str, Any]] | None = None,
+        shelly_firmware: dict[str, Any] | None = None,
+        energy: dict[str, Any] | None = None,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Re-activate a muted/ignored/archived finding (or delete a stale archive entry)."""
+        fid = str(finding_id or "").strip()
+        if not fid:
+            raise ValueError("finding_id darf nicht leer sein")
+        async with self._lock:
+            sup_map = self.persistence.runtime.setdefault("suppressed_findings", {})
+            removed = sup_map.pop(fid, None) if isinstance(sup_map, dict) else None
+            if isinstance(removed, dict):
+                self.append_event(
+                    "unsuppress",
+                    str(removed.get("title") or fid),
+                    f"Stummschaltung/Archivierung aufgehoben: {removed.get('message') or ''}",
+                    severity="info",
+                )
+            return await self._run_check_locked(
+                allow_actions=False,
+                ha_states=ha_states,
+                shelly_firmware=shelly_firmware,
+                energy=energy,
+                now_utc=now_utc,
+            )
 
     async def stop_background_tasks(self) -> None:
         for t in list(self._verify_tasks):

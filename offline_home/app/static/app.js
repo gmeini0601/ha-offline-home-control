@@ -11285,6 +11285,68 @@
     }
   }
 
+  let caretakerOpenSwipeId = null;
+  let caretakerArchiveOpen = false;
+  let caretakerSuppressBusy = false;
+
+  async function suppressCaretakerFinding(findingId, mode, { hours = 24 } = {}) {
+    if (state.familyMode) {
+      showToast("Nur im Bearbeitungsmodus möglich.", "info");
+      return;
+    }
+    if (!findingId || caretakerSuppressBusy) return;
+    caretakerSuppressBusy = true;
+    caretakerOpenSwipeId = null;
+    try {
+      const resp = await fetch("./api/caretaker/findings/suppress", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ finding_id: findingId, mode, hours }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      caretakerData = data;
+      const modeMsg =
+        mode === "mute_24h"
+          ? "Hinweis für 24 Std. stummgeschaltet"
+          : mode === "until_resolved"
+            ? "Hinweis bis zur Behebung ignoriert"
+            : "Hinweis archiviert";
+      showToast(modeMsg, "success");
+      await loadDevices();
+    } catch (err) {
+      showToast(`Aktion fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      caretakerSuppressBusy = false;
+      renderCaretakerModal();
+    }
+  }
+
+  async function unsuppressCaretakerFinding(findingId, { deleted = false } = {}) {
+    if (state.familyMode) {
+      showToast("Nur im Bearbeitungsmodus möglich.", "info");
+      return;
+    }
+    if (!findingId || caretakerSuppressBusy) return;
+    caretakerSuppressBusy = true;
+    try {
+      const resp = await fetch(
+        `./api/caretaker/findings/suppress/${encodeURIComponent(findingId)}`,
+        { method: "DELETE" }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      caretakerData = data;
+      showToast(deleted ? "Archiv-Eintrag entfernt" : "Hinweis wieder aktiviert", "success");
+      await loadDevices();
+    } catch (err) {
+      showToast(`Aktion fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      caretakerSuppressBusy = false;
+      renderCaretakerModal();
+    }
+  }
+
   function updateCaretakerBadge() {
     if (!elCaretakerWarnBadge) return;
     const tile = state.devices.find((d) => d.type === "ha_caretaker");
@@ -11321,6 +11383,7 @@
               items: [
                 "<strong>Familien-Anwesenheit:</strong> Kombiniert FRITZ!Box- und devolo-WLAN pro Handy (Ivonne S23, Marcus S24, Ralf Fold 8, opt. Simon A56) mit persönlichen <em>Lebenszeichen</em> (TV, Zimmerlicht, Capsule, Watch Ultra, PC-Start, GPS) sowie hausweiten Signalen (Google-Befehle, manuelles Schalten).",
                 "<strong>Live-Befunde:</strong> Kritische Meldungen, Warnungen und Hinweise lassen sich mit einem Tipp prüfen oder direkt zur betroffenen Kachel öffnen.",
+                "<strong>Wischen &amp; Archivieren (Bearbeitungsmodus):</strong> Aktive Hinweise nach links wischen (ganz durchwischen = <em>24 Std. stumm</em>) oder 🔕 antippen, um sie für 24 Stunden stummzuschalten, bis zur Behebung zu ignorieren oder zu archivieren. Rauchalarme lassen sich aus Sicherheitsgründen nie stummschalten.",
               ],
             },
             {
@@ -11535,6 +11598,9 @@
     const summary = data.summary || {};
     const presence = data.presence || {};
     const findings = Array.isArray(data.findings) ? data.findings : [];
+    const suppressedFindings = Array.isArray(data.suppressed_findings)
+      ? data.suppressed_findings
+      : (data.eval && Array.isArray(data.eval.suppressed_findings) ? data.eval.suppressed_findings : []);
     const doors = Array.isArray(data.garage_doors) ? data.garage_doors : [];
     const domLabels = data.domain_labels || {};
 
@@ -11625,26 +11691,142 @@
     const alertFindings = findings.filter((f) => f.severity !== "ok");
     const okFindings = findings.filter((f) => f.severity === "ok");
 
+    const formatSuppressedBadge = (s) => {
+      if (s.mode === "mute_24h") {
+        const rem = Math.max(0, Number(s.remaining_minutes ?? 0));
+        if (rem >= 60) {
+          const h = Math.floor(rem / 60);
+          const m = rem % 60;
+          return m > 0 ? `🔕 noch ${h} Std. ${m} Min.` : `🔕 noch ${h} Std.`;
+        }
+        return `🔕 noch ${rem} Min.`;
+      }
+      if (s.mode === "until_resolved") {
+        return "👁️ Bis behoben";
+      }
+      return s.active_now === false ? "📦 Archiviert (behoben)" : "📦 Archiviert";
+    };
+
     const renderFindingCard = (f) => {
       const sev = f.severity || "ok";
+      const fid = String(f.id || f.watcher_id || "");
       const ico = sev === "critical" ? "🚨" : sev === "warning" ? "⚠️" : sev === "info" ? "ℹ️" : "✅";
       const domTxt = domLabels[f.domain] || f.domain || "";
       const jumpBtn = f.device_id
         ? `<button type="button" class="caretaker-jump-btn" data-ct-open-device="${escapeHtml(f.device_id)}">Öffnen ›</button>`
         : "";
-      return `
-        <div class="caretaker-finding-card sev-${escapeHtml(sev)}">
-          <div class="caretaker-finding-top">
-            <div class="caretaker-finding-title">${ico} ${escapeHtml(f.title || f.watcher_id)}</div>
-            <div class="caretaker-finding-right">
-              <span class="caretaker-domain-tag">${escapeHtml(domTxt)}</span>
-              ${jumpBtn}
+
+      if (sev === "ok") {
+        return `
+          <div class="caretaker-finding-card sev-ok">
+            <div class="caretaker-finding-top">
+              <div class="caretaker-finding-title">${ico} ${escapeHtml(f.title || f.watcher_id)}</div>
+              <div class="caretaker-finding-right">
+                <span class="caretaker-domain-tag">${escapeHtml(domTxt)}</span>
+                ${jumpBtn}
+              </div>
             </div>
+            <div class="caretaker-finding-msg">${escapeHtml(f.message || "")}</div>
           </div>
-          <div class="caretaker-finding-msg">${escapeHtml(f.message || "")}</div>
+        `;
+      }
+
+      const isSmokeCritical = f.watcher_id === "smoke_detectors" && sev === "critical";
+      const canMute24h = !isSmokeCritical;
+      const canIgnoreArchive = sev !== "critical";
+      const trayW = canIgnoreArchive ? 210 : 78;
+      const isOpen = !state.familyMode && canMute24h && caretakerOpenSwipeId === fid;
+
+      const muteToggleBtn = canMute24h
+        ? `<button type="button" class="caretaker-mute-toggle admin-only ${isOpen ? "is-open" : ""}" data-ct-swipe-toggle="${escapeHtml(fid)}" title="Stummschalten / Archivieren" aria-label="Aktionen für Hinweis einblenden">🔕</button>`
+        : "";
+
+      const actionsHtml = canMute24h
+        ? `
+          <div class="caretaker-finding-actions admin-only" style="width:${trayW}px">
+            <button type="button" class="caretaker-swipe-act is-mute" data-ct-suppress-mode="mute_24h" data-ct-finding-id="${escapeHtml(fid)}" title="24 Stunden stummschalten">
+              <span>🔕</span><span>24 Std.</span>
+            </button>
+            ${
+              canIgnoreArchive
+                ? `
+                  <button type="button" class="caretaker-swipe-act is-ignore" data-ct-suppress-mode="until_resolved" data-ct-finding-id="${escapeHtml(fid)}" title="Ignorieren bis behoben">
+                    <span>👁️</span><span>Behoben</span>
+                  </button>
+                  <button type="button" class="caretaker-swipe-act is-archive" data-ct-suppress-mode="archive" data-ct-finding-id="${escapeHtml(fid)}" title="Archivieren bis sich die Meldung ändert">
+                    <span>📦</span><span>Archiv</span>
+                  </button>
+                `
+                : ""
+            }
+          </div>
+        `
+        : "";
+
+      return `
+        <div
+          class="caretaker-finding-swipe-wrap ${isOpen ? "is-open" : ""} ${!canMute24h ? "is-locked" : ""}"
+          data-ct-finding-id="${escapeHtml(fid)}"
+          data-ct-tray-w="${trayW}"
+          data-ct-can-mute="${canMute24h ? "true" : "false"}"
+          data-ct-swipe-locked="${canMute24h ? "false" : "true"}"
+        >
+          ${actionsHtml}
+          <div
+            class="caretaker-finding-card sev-${escapeHtml(sev)}"
+            ${isOpen ? `style="transform: translateX(-${trayW}px)"` : ""}
+          >
+            <div class="caretaker-finding-top">
+              <div class="caretaker-finding-title">${ico} ${escapeHtml(f.title || f.watcher_id)}</div>
+              <div class="caretaker-finding-right">
+                <span class="caretaker-domain-tag">${escapeHtml(domTxt)}</span>
+                ${jumpBtn}
+                ${muteToggleBtn}
+              </div>
+            </div>
+            <div class="caretaker-finding-msg">${escapeHtml(f.message || "")}</div>
+          </div>
         </div>
       `;
     };
+
+    const renderSuppressedRow = (s) => {
+      const fid = String(s.finding_id || s.watcher_id || "");
+      const sev = s.severity || "warning";
+      const ico = sev === "critical" ? "🚨" : sev === "warning" ? "⚠️" : "ℹ️";
+      const domTxt = domLabels[s.domain] || s.domain_label || s.domain || "";
+      const badgeTxt = formatSuppressedBadge(s);
+      const canReactivate = s.active_now !== false || s.mode === "archive";
+      return `
+        <div class="caretaker-archive-row ${s.active_now === false ? "is-resolved" : ""}">
+          <div class="caretaker-archive-main">
+            <div class="caretaker-finding-top">
+              <div class="caretaker-finding-title">${ico} ${escapeHtml(s.title || fid)}</div>
+              <div class="caretaker-finding-right">
+                <span class="caretaker-pill is-neutral">${escapeHtml(badgeTxt)}</span>
+                <span class="caretaker-domain-tag">${escapeHtml(domTxt)}</span>
+              </div>
+            </div>
+            <div class="caretaker-finding-msg">${escapeHtml(s.message || "")}</div>
+          </div>
+          <div class="caretaker-archive-actions admin-only">
+            ${
+              canReactivate
+                ? `<button type="button" class="caretaker-mini-btn" data-ct-unsuppress="${escapeHtml(fid)}" title="Sofort wieder aktivieren">↻ Aktivieren</button>`
+                : ""
+            }
+            <button type="button" class="caretaker-mini-btn is-del" data-ct-unsuppress-delete="${escapeHtml(fid)}" title="Aus Archiv entfernen">🗑️</button>
+          </div>
+        </div>
+      `;
+    };
+
+    const hasSwipeableAlert = alertFindings.some(
+      (f) => !(f.watcher_id === "smoke_detectors" && f.severity === "critical")
+    );
+    const swipeHintHtml = hasSwipeableAlert
+      ? `<div class="caretaker-swipe-hint admin-only">Tipp: Hinweis nach links wischen (Durchwisch = 24 Std. stumm) oder 🔕 tippen.</div>`
+      : "";
 
     return `
       <div class="caretaker-hero sev-${escapeHtml(overall)}">
@@ -11676,6 +11858,7 @@
           <span class="detail-section-title">Aktive Hinweise &amp; Meldungen</span>
           <span class="detail-section-val">${alertFindings.length}</span>
         </div>
+        ${swipeHintHtml}
         <div class="caretaker-findings-list">
           ${
             alertFindings.length
@@ -11684,6 +11867,19 @@
           }
         </div>
       </div>
+
+      ${
+        suppressedFindings.length
+          ? `<div class="detail-section">
+              <details class="detail-collapsible" data-ct-archive-details ${caretakerArchiveOpen ? "open" : ""}>
+                <summary class="detail-collapsible-summary">📦 Stumm &amp; Archiviert (${suppressedFindings.length})</summary>
+                <div class="detail-collapsible-body caretaker-findings-list">
+                  ${suppressedFindings.map(renderSuppressedRow).join("")}
+                </div>
+              </details>
+            </div>`
+          : ""
+      }
 
       ${
         okFindings.length
@@ -12317,6 +12513,35 @@
         return;
       }
 
+      const swipeToggleBtn = event.target.closest("[data-ct-swipe-toggle]");
+      if (swipeToggleBtn) {
+        if (state.familyMode) return;
+        const fid = swipeToggleBtn.dataset.ctSwipeToggle || "";
+        applySwipeDomState(caretakerOpenSwipeId === fid ? null : fid);
+        return;
+      }
+
+      const suppressBtn = event.target.closest("[data-ct-suppress-mode]");
+      if (suppressBtn) {
+        suppressCaretakerFinding(
+          suppressBtn.dataset.ctFindingId || "",
+          suppressBtn.dataset.ctSuppressMode || ""
+        );
+        return;
+      }
+
+      const unsupBtn = event.target.closest("[data-ct-unsuppress]");
+      if (unsupBtn) {
+        unsuppressCaretakerFinding(unsupBtn.dataset.ctUnsuppress || "", { deleted: false });
+        return;
+      }
+
+      const delArchiveBtn = event.target.closest("[data-ct-unsuppress-delete]");
+      if (delArchiveBtn) {
+        unsuppressCaretakerFinding(delArchiveBtn.dataset.ctUnsuppressDelete || "", { deleted: true });
+        return;
+      }
+
       const openDevBtn = event.target.closest("[data-ct-open-device]");
       if (openDevBtn) {
         const targetDev = state.devices.find((d) => d.id === openDevBtn.dataset.ctOpenDevice);
@@ -12329,6 +12554,9 @@
       }
 
       const actBtn = event.target.closest("[data-ct-action]");
+      if (caretakerOpenSwipeId && !actBtn && !ctJustSwiped && !event.target.closest(".caretaker-finding-actions")) {
+        applySwipeDomState(null);
+      }
       if (!actBtn) return;
       const act = actBtn.dataset.ctAction;
       if (act === "check-now") {
@@ -12351,6 +12579,150 @@
         showToast("Änderungen verworfen", "info");
       }
     });
+
+    let ctSwipe = null;
+    let ctJustSwiped = false;
+
+    function applySwipeDomState(openFid) {
+      caretakerOpenSwipeId = openFid || null;
+      elCaretakerBody.querySelectorAll(".caretaker-finding-swipe-wrap").forEach((wrap) => {
+        const wFid = wrap.dataset.ctFindingId || "";
+        const shouldOpen = Boolean(!state.familyMode && caretakerOpenSwipeId && wFid === caretakerOpenSwipeId);
+        const trayW = Number(wrap.dataset.ctTrayW || 210);
+        const card = wrap.querySelector(".caretaker-finding-card");
+        const tBtn = wrap.querySelector("[data-ct-swipe-toggle]");
+        wrap.classList.toggle("is-open", shouldOpen);
+        wrap.classList.remove("is-full-swipe");
+        if (card) {
+          card.classList.remove("is-swiping");
+          card.style.transform = shouldOpen ? `translateX(-${trayW}px)` : "";
+        }
+        if (tBtn) tBtn.classList.toggle("is-open", shouldOpen);
+      });
+    }
+
+    elCaretakerBody.addEventListener(
+      "toggle",
+      (event) => {
+        const det = event.target;
+        if (det && det.matches && det.matches("[data-ct-archive-details]")) {
+          caretakerArchiveOpen = Boolean(det.open);
+        }
+      },
+      true
+    );
+
+    elCaretakerBody.addEventListener(
+      "touchstart",
+      (event) => {
+        if (state.familyMode || caretakerSuppressBusy || event.touches.length !== 1) {
+          ctSwipe = null;
+          return;
+        }
+        const wrap = event.target.closest(".caretaker-finding-swipe-wrap");
+        if (!wrap || wrap.dataset.ctSwipeLocked === "true") {
+          ctSwipe = null;
+          return;
+        }
+        if (event.target.closest(".caretaker-finding-actions, button, a")) {
+          ctSwipe = null;
+          return;
+        }
+        const card = wrap.querySelector(".caretaker-finding-card");
+        if (!card) {
+          ctSwipe = null;
+          return;
+        }
+        const fid = wrap.dataset.ctFindingId || "";
+        const trayW = Number(wrap.dataset.ctTrayW || 210);
+        const startOffset = caretakerOpenSwipeId === fid ? -trayW : 0;
+        const touch = event.touches[0];
+        ctSwipe = {
+          wrap,
+          card,
+          fid,
+          trayW,
+          cardW: wrap.offsetWidth || 320,
+          canMute: wrap.dataset.ctCanMute === "true",
+          startX: touch.clientX,
+          startY: touch.clientY,
+          startOffset,
+          curX: startOffset,
+          horizontal: false,
+          aborted: false,
+        };
+      },
+      { passive: true }
+    );
+
+    elCaretakerBody.addEventListener(
+      "touchmove",
+      (event) => {
+        if (!ctSwipe || ctSwipe.aborted) return;
+        if (state.familyMode || event.touches.length !== 1) {
+          ctSwipe.card.classList.remove("is-swiping");
+          ctSwipe.wrap.classList.remove("is-full-swipe");
+          ctSwipe = null;
+          return;
+        }
+        const touch = event.touches[0];
+        const dx = touch.clientX - ctSwipe.startX;
+        const dy = touch.clientY - ctSwipe.startY;
+        if (!ctSwipe.horizontal) {
+          if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+          if (Math.abs(dy) >= Math.abs(dx)) {
+            ctSwipe.aborted = true;
+            return;
+          }
+          if (ctSwipe.startOffset === 0 && dx > 0) {
+            ctSwipe.aborted = true;
+            return;
+          }
+          ctSwipe.horizontal = true;
+          if (caretakerOpenSwipeId && caretakerOpenSwipeId !== ctSwipe.fid) {
+            applySwipeDomState(null);
+          }
+          ctSwipe.card.classList.add("is-swiping");
+        }
+
+        if (event.cancelable) event.preventDefault();
+        const maxPull = -Math.max(ctSwipe.trayW + 84, Math.round(ctSwipe.cardW * 0.75));
+        const nextX = Math.max(maxPull, Math.min(0, ctSwipe.startOffset + dx));
+        ctSwipe.curX = nextX;
+        ctSwipe.card.style.transform = `translateX(${nextX}px)`;
+        const fullThresh = -Math.max(150, Math.round(ctSwipe.cardW * 0.55));
+        ctSwipe.wrap.classList.toggle("is-full-swipe", ctSwipe.canMute && nextX <= fullThresh);
+      },
+      { passive: false }
+    );
+
+    const finishCaretakerSwipe = () => {
+      if (!ctSwipe) return;
+      const sw = ctSwipe;
+      ctSwipe = null;
+      sw.card.classList.remove("is-swiping");
+      sw.wrap.classList.remove("is-full-swipe");
+      if (!sw.horizontal || sw.aborted) return;
+      ctJustSwiped = true;
+      window.setTimeout(() => {
+        ctJustSwiped = false;
+      }, 250);
+
+      const fullThresh = -Math.max(150, Math.round(sw.cardW * 0.55));
+      if (sw.canMute && sw.curX <= fullThresh) {
+        sw.card.style.transform = `translateX(-${sw.trayW}px)`;
+        suppressCaretakerFinding(sw.fid, "mute_24h");
+        return;
+      }
+      if (sw.curX <= -(sw.trayW * 0.4)) {
+        applySwipeDomState(sw.fid);
+      } else {
+        applySwipeDomState(null);
+      }
+    };
+
+    elCaretakerBody.addEventListener("touchend", finishCaretakerSwipe, { passive: true });
+    elCaretakerBody.addEventListener("touchcancel", finishCaretakerSwipe, { passive: true });
 
     const handleCaretakerDraftEdit = (target) => {
       if (state.familyMode || !caretakerDraft) return;

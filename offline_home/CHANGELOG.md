@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.24.0
+- **🔕 Hausmeister-Hinweise wischen, stummschalten & archivieren (`caretaker.py`, `main.py`, `app.js`, `styles.css`):**
+  - **Nach links wischen & Desktop-Menü (nur Bearbeitungsmodus):** Aktive Hinweise in *„Aktive Hinweise & Meldungen“* lassen sich per Wisch nach links aufklappen (`🔕 24 Std.`, `👁️ Bis behoben`, `📦 Archiv`) oder direkt ganz nach links durchwischen (`24 Std. stumm`). Am PC öffnet ein kleines `🔕`-Icon dieselbe Leiste.
+  - **3 intelligente Modi:**
+    - `24 Std. stumm`: Blendet den Hinweis für 24 Stunden aus, entfernt ihn aus dem Kachel-Zähler/Badge, aus Pushs und dem Tagesbericht.
+    - `Bis behoben`: Bleibt still, bis der betroffene Wächter einmal wieder `OK` meldet, und räumt die Regel danach automatisch weg.
+    - `Archivieren`: Berechnet einen stabilen Meldungs-Fingerprint (zählt laufende Minuten wie `seit 317 Min.` und Live-Messwerte heraus). Erst wenn sich die Meldung ändert (z. B. neue Update-Version `1.5.0`, weiterer offline Rauchmelder `2/6`), wacht der Hinweis automatisch wieder auf.
+  - **Sicherheits-Guardrails:** Laufende **Rauchalarme** (`Kritisch`) können nie stummgeschaltet werden; andere kritische Meldungen erlauben maximal `24 Std. stumm`. Jede Eskalation auf `Kritisch` durchbricht bestehende Stummschaltungen sofort; Sicherheits-Automationen (Garagentore) laufen unabhängig weiter.
+  - **📦 Stumm & Archiviert:** Neuer einklappbarer Bereich mit Restzeit/Status sowie **„↻ Aktivieren“** und **„🗑️“** zum Aufräumen.
+  - Neue APIs: `POST /api/caretaker/findings/suppress`, `DELETE /api/caretaker/findings/suppress/{finding_id}`.
+
 ## 1.23.0
 - **🏠 Anwesenheit mit „Lebenszeichen“-Erkennung (Hausmeister):**
   - **FRITZ!Box + devolo-WLAN zusammengeführt:** Pro Familien-Handy (Ivonne S23, Marcus S24, Ralf Fold 8, opt. Simon A56) zählen jetzt automatisch alle Home-Assistant-Tracker mit derselben MAC-Adresse – ist das Handy im devolo-WLAN statt direkt an der FRITZ!Box, gilt die Person sofort als daheim (`devolo-WLAN`).

@@ -8155,26 +8155,102 @@ body.family-mode .caretaker-tabs {
   gap: 8px;
 }
 
+.caretaker-finding-swipe-wrap {
+  position: relative;
+  overflow: hidden;
+  border-radius: 11px;
+}
+
+.caretaker-finding-actions {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 1;
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  padding: 3px 4px;
+  border-radius: 0 11px 11px 0;
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.caretaker-swipe-act {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border: none;
+  border-radius: 8px;
+  padding: 4px 3px;
+  font-family: inherit;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.1;
+  color: #f8fafc;
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+.caretaker-swipe-act > span:first-child {
+  font-size: 0.96rem;
+  line-height: 1;
+}
+
+.caretaker-swipe-act.is-mute {
+  background: linear-gradient(145deg, #2563eb, #1d4ed8);
+}
+
+.caretaker-swipe-act.is-ignore {
+  background: linear-gradient(145deg, #d97706, #b45309);
+}
+
+.caretaker-swipe-act.is-archive {
+  background: linear-gradient(145deg, #475569, #334155);
+}
+
+.caretaker-finding-swipe-wrap.is-full-swipe .caretaker-swipe-act.is-mute {
+  filter: brightness(1.22);
+  transform: scale(1.04);
+}
+
+.caretaker-swipe-hint {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  margin: -2px 0 8px;
+  opacity: 0.85;
+}
+
 .caretaker-finding-card {
+  position: relative;
+  z-index: 2;
   padding: 10px 12px;
   border-radius: 11px;
   background: var(--bg-canvas);
   border: 1px solid var(--border-subtle);
+  touch-action: pan-y;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.caretaker-finding-card.is-swiping {
+  transition: none;
 }
 
 .caretaker-finding-card.sev-critical {
   border-color: rgba(239, 68, 68, 0.65);
-  background: rgba(239, 68, 68, 0.1);
+  background: linear-gradient(rgba(239, 68, 68, 0.12), rgba(239, 68, 68, 0.12)), var(--bg-canvas);
 }
 
 .caretaker-finding-card.sev-warning {
   border-color: rgba(245, 158, 11, 0.5);
-  background: rgba(245, 158, 11, 0.08);
+  background: linear-gradient(rgba(245, 158, 11, 0.1), rgba(245, 158, 11, 0.1)), var(--bg-canvas);
 }
 
 .caretaker-finding-card.sev-info {
   border-color: rgba(56, 189, 248, 0.4);
-  background: rgba(56, 189, 248, 0.06);
+  background: linear-gradient(rgba(56, 189, 248, 0.08), rgba(56, 189, 248, 0.08)), var(--bg-canvas);
 }
 
 .caretaker-finding-top {
@@ -8205,6 +8281,30 @@ body.family-mode .caretaker-tabs {
   color: var(--text-secondary);
 }
 
+.caretaker-mute-toggle {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  cursor: pointer;
+  padding: 0;
+  line-height: 1;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.caretaker-mute-toggle:hover,
+.caretaker-mute-toggle.is-open {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: var(--accent-blue);
+}
+
 .caretaker-jump-btn,
 .caretaker-mini-btn {
   padding: 3px 9px;
@@ -8216,6 +8316,50 @@ body.family-mode .caretaker-tabs {
   font-size: 0.72rem;
   font-weight: 700;
   cursor: pointer;
+}
+
+.caretaker-mini-btn.is-del {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.1);
+  color: #f87171;
+}
+
+.caretaker-archive-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px dashed var(--border-subtle);
+  opacity: 0.94;
+}
+
+.caretaker-archive-row.is-resolved {
+  opacity: 0.76;
+}
+
+.caretaker-archive-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.caretaker-archive-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 480px) {
+  .caretaker-archive-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .caretaker-archive-actions {
+    justify-content: flex-end;
+  }
 }
 
 .caretaker-finding-msg {
@@ -8567,6 +8711,28 @@ html[data-theme="light"] .caretaker-save-bar {
 html[data-theme="light"] .caretaker-veto-banner {
   background: #e0f2fe;
   border-color: #7dd3fc;
+}
+
+html[data-theme="light"] .caretaker-finding-card.sev-critical {
+  background: linear-gradient(rgba(239, 68, 68, 0.1), rgba(239, 68, 68, 0.1)), #ffffff;
+}
+
+html[data-theme="light"] .caretaker-finding-card.sev-warning {
+  background: linear-gradient(rgba(245, 158, 11, 0.1), rgba(245, 158, 11, 0.1)), #ffffff;
+}
+
+html[data-theme="light"] .caretaker-finding-card.sev-info {
+  background: linear-gradient(rgba(56, 189, 248, 0.09), rgba(56, 189, 248, 0.09)), #ffffff;
+}
+
+html[data-theme="light"] .caretaker-finding-actions {
+  background: rgba(226, 232, 240, 0.94);
+}
+
+html[data-theme="light"] .caretaker-mini-btn.is-del {
+  color: #b91c1c;
+  background: #fee2e2;
+  border-color: rgba(220, 38, 38, 0.35);
 }
 
 /* =========================================================================
