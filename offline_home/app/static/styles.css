@@ -10035,3 +10035,87 @@ html[data-theme="light"] .ha-sys-tag.is-info {
 html[data-theme="light"] .ha-sys-log-item {
   background: #f8fafc;
 }
+
+/* Section D crisp action buttons & inline confirm/PIN box (v1.30.1) */
+.ha-sys-btn.is-action {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: #e0f2fe;
+  transition: background 0.15s ease, transform 0.1s ease, border-color 0.15s ease;
+}
+
+.ha-sys-btn.is-action:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: rgba(56, 189, 248, 0.7);
+  transform: translateY(-1px);
+}
+
+.ha-sys-btn.is-action:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.ha-sys-confirm-box {
+  background: rgba(14, 165, 233, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ha-sys-confirm-box.is-danger {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.6);
+}
+
+.ha-sys-confirm-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ha-sys-confirm-sub {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.ha-sys-confirm-pin-row {
+  display: flex;
+}
+
+.ha-sys-pin-input {
+  width: 100%;
+  max-width: 240px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: rgba(15, 23, 42, 0.75);
+  color: var(--text-primary);
+  font-size: 0.95rem;
+  letter-spacing: 0.18em;
+}
+
+.ha-sys-confirm-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+html[data-theme="light"] .ha-sys-btn.is-action {
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+  color: #0369a1;
+}
+
+html[data-theme="light"] .ha-sys-btn.is-action:hover:not(:disabled) {
+  background: #bae6fd;
+  border-color: #38bdf8;
+}
+
+html[data-theme="light"] .ha-sys-pin-input {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}

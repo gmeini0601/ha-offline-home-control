@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.30.1
+- **Home Assistant Kachel – Hilfe (`?`) & Fix für Abschnitt D „Schnellaktionen & Wartung“ (`app.js`, `styles.css`):**
+  - **Hilfe-Button (`?`) neben dem Schließen-`X`:** Vollständige integrierte Hilfe für die Home-Assistant-Kachel (erklärt alle Bereiche A–E, den Direktlink `https://gmeini-ha.duckdns.org/` sowie den Admin-PIN-Schutz).
+  - **Abschnitt D nicht mehr ausgegraut & voll funktionsfähig (auch in HA-Ingress & App-WebViews):**
+    - Native `window.confirm()`/`window.prompt()`-Dialoge (die in HA-Ingress-Iframes & Mobile-WebViews blockiert werden können) durch eine **integrierte Bestätigungs- & PIN-Eingabe** direkt im Modal ersetzt.
+    - Laufende Aktionen (z. B. ein Voll-Backup) sperren nicht mehr alle Buttons in Abschnitt D, sondern nur noch den jeweils aktiven Button.
+    - Deutlich hervorgehobene, klar anklickbare Aktions-Buttons (`.is-action`) plus direkte Inline-Ergebnisanzeige für Konfigurationsprüfung und Reloads.
+
 ## 1.30.0
 - **Neue Kachel „Home Assistant“ in den Favoriten (Raum: Heizungskeller) (`ha_system.py`, `config.yaml`, `storage.py`, `main.py`, `app.js`, `styles.css`):**
   - Virtuelle Favoriten-Kachel (`ha_system:home_assistant`) im Raum **Heizungskeller** mit Live-Kompaktanzeige (Core-Version, CPU %, RAM %, CPU-Temperatur, Speicher/DB-Badge, Update-Badge) und Direkt-Button zur Weboberfläche (`https://gmeini-ha.duckdns.org/`).

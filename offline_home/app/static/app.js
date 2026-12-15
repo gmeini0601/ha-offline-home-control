@@ -5181,6 +5181,56 @@
     if (!device) return null;
     const extra = device.extra || {};
 
+    // 0) Home Assistant Server (ha_system)
+    if (device.type === "ha_system") {
+      return {
+        title: "Home Assistant Server (Heizungskeller)",
+        intro:
+          "Zentrale Übersicht und Wartung deiner Home-Assistant-Instanz direkt in Offline Home — inklusive System-Telemetrie, Updates, Backups, Add-on-Steuerung und Schnellaktionen.",
+        blocks: [
+          {
+            heading: "📊 A · System- & Gesundheitsstatus",
+            items: [
+              "<strong>Live-Werte:</strong> Zeigt CPU-, RAM- und Speicherauslastung, CPU-Temperatur, Server-Laufzeit sowie die Größe der Datenbank (<code>home-assistant_v2.db</code>).",
+              "<strong>Entitäten-Check:</strong> Listet nicht erreichbare Entitäten (<code>unavailable</code>) übersichtlich auf, um ausgefallene Sensoren schnell zu finden.",
+              "<strong>Weboberfläche ↗:</strong> Öffnet deine Home-Assistant-Oberfläche direkt über <code>https://gmeini-ha.duckdns.org/</code> (auch per kleinem Button direkt auf der Kachel).",
+            ],
+          },
+          {
+            heading: "⬆️ B · Updates & Voll-Backups",
+            items: [
+              "<strong>Update-Übersicht:</strong> Fasst offene Updates für HA Core, HA OS, Supervisor, Add-ons und Integrationen zusammen.",
+              "<strong>Voll-Backup erstellen:</strong> Startet direkt ein vollständiges Supervisor-Backup (nur einfache Bestätigung, ohne PIN).",
+            ],
+          },
+          {
+            heading: "🧩 C · Add-ons im Überblick",
+            items: [
+              "<strong>Status & Steuerung:</strong> Zeigt alle installierten Add-ons (aktiv/gestoppt). Gestoppte Add-ons lassen sich direkt starten; <strong>Neustart (🔒 ↻)</strong> und <strong>Stopp (🔒 ■)</strong> sind per Admin-PIN geschützt.",
+              "<strong>Selbstschutz:</strong> <em>Offline Home Control</em> selbst kann hier nicht versehentlich gestoppt werden.",
+            ],
+          },
+          {
+            heading: "⚡ D · Schnellaktionen & Wartung",
+            items: [
+              "<strong>Konfiguration prüfen:</strong> Prüft deine YAML-Konfiguration vor einem Neustart und zeigt eventuelle Fehler direkt an.",
+              "<strong>Schnell-Reload:</strong> Lädt alle YAML-Bereiche oder gezielt Automationen, Skripte, Szenen bzw. Templates ohne kompletten Neustart neu.",
+              "<strong>Neustarts (🔒 Admin-PIN):</strong> <em>HA Core neu starten</em> startet nur Home Assistant neu; <em>Host / Server neu starten</em> startet den gesamten Rechner neu.",
+            ],
+          },
+          {
+            heading: "🩺 E · Diagnose & Logs",
+            items: [
+              "<strong>Fehler &amp; Warnungen:</strong> Zeigt die letzten 25 <code>ERROR</code>- und <code>WARNING</code>-Einträge aus dem Home-Assistant-Log.",
+              "<strong>Letzte Automationen:</strong> Zeigt die 10 zuletzt ausgelösten Automationen mit Zeitstempel.",
+            ],
+          },
+        ],
+        warning:
+          "<strong>🔒 Admin-PIN Schutz:</strong> Kritische Aktionen (Core-Neustart, Host-Neustart sowie Add-on Stopp/Neustart) verlangen vor Ausführung eine Bestätigung und deine konfigurierte <code>admin_pin</code>.",
+      };
+    }
+
     // 1) Fronius GEN24 & BYD HVS (or Symo without battery)
     if (device.type === "fronius") {
       const hasBattery = Boolean(
@@ -5595,6 +5645,8 @@
   let haSystemLoading = false;
   let haSystemBusyAction = null;
   let haSystemConfigCheck = null;
+  let haSystemLastResult = null;
+  let haSystemPendingConfirm = null;
 
   function formatHaSysDate(isoStr) {
     if (!isoStr) return "–";
@@ -5676,7 +5728,36 @@
         ? `${v.toLocaleString("de-DE", { maximumFractionDigits: digits })}${unit}`
         : "–";
 
-    const busy = Boolean(haSystemBusyAction);
+    const isBusy = (key) => haSystemBusyAction === key;
+
+    // Inline Confirmation / PIN Dialog (works reliably in HA Ingress iframe & Mobile WebViews)
+    const confirmBoxHtml = haSystemPendingConfirm
+      ? `<div class="ha-sys-confirm-box ${haSystemPendingConfirm.danger ? "is-danger" : ""}" id="ha-sys-confirm-box">
+          <div class="ha-sys-confirm-title">${escapeHtml(haSystemPendingConfirm.title)}</div>
+          ${
+            haSystemPendingConfirm.requiresPin
+              ? `<div class="ha-sys-confirm-pin-row">
+                  <input
+                    type="password"
+                    inputmode="numeric"
+                    autocomplete="one-time-code"
+                    id="ha-sys-pin-input"
+                    class="ha-sys-pin-input"
+                    placeholder="Admin-PIN eingeben…"
+                  />
+                </div>`
+              : `<div class="ha-sys-confirm-sub">Bitte Aktion bestätigen.</div>`
+          }
+          <div class="ha-sys-confirm-actions">
+            <button type="button" class="ha-sys-btn ${haSystemPendingConfirm.danger ? "is-danger" : "is-primary"}" data-ha-sys-action="confirm-exec">
+              ${haSystemPendingConfirm.requiresPin ? "🔒 Jetzt ausführen" : "✓ Bestätigen"}
+            </button>
+            <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="confirm-cancel">
+              Abbrechen
+            </button>
+          </div>
+        </div>`
+      : "";
 
     // Header + Web-UI CTA
     const headerHtml = `
@@ -5695,6 +5776,7 @@
           </a>
         </div>
       </div>
+      ${confirmBoxHtml}
     `;
 
     // A. System & Health
@@ -5797,8 +5879,8 @@
         ${updatesHtml}
         <div class="ha-sys-backup-bar">
           <div class="ha-sys-backup-info">${backupMeta}</div>
-          <button type="button" class="ha-sys-btn is-accent" data-ha-sys-action="backup" ${busy ? "disabled" : ""}>
-            ${haSystemBusyAction === "backup" ? "⏳ Backup läuft…" : "💾 Voll-Backup erstellen"}
+          <button type="button" class="ha-sys-btn is-accent" data-ha-sys-action="backup" ${isBusy("backup") ? "disabled" : ""}>
+            ${isBusy("backup") ? "⏳ Backup läuft…" : "💾 Voll-Backup erstellen"}
           </button>
         </div>
         ${
@@ -5843,13 +5925,13 @@
                 <div class="ha-sys-addon-btns">
                   ${
                     running
-                      ? `<button type="button" class="ha-sys-mini-btn" data-ha-sys-action="addon" data-addon-slug="${escapeHtml(a.slug)}" data-addon-name="${escapeHtml(a.name)}" data-addon-cmd="restart" ${busy ? "disabled" : ""} title="Mit Admin-PIN neu starten">🔒 ↻</button>
+                      ? `<button type="button" class="ha-sys-mini-btn" data-ha-sys-action="addon" data-addon-slug="${escapeHtml(a.slug)}" data-addon-name="${escapeHtml(a.name)}" data-addon-cmd="restart" ${isBusy(`addon:${a.slug}:restart`) ? "disabled" : ""} title="Mit Admin-PIN neu starten">🔒 ↻</button>
                          ${
                            isSelf
                              ? ""
-                             : `<button type="button" class="ha-sys-mini-btn is-danger" data-ha-sys-action="addon" data-addon-slug="${escapeHtml(a.slug)}" data-addon-name="${escapeHtml(a.name)}" data-addon-cmd="stop" ${busy ? "disabled" : ""} title="Mit Admin-PIN stoppen">🔒 ■</button>`
+                             : `<button type="button" class="ha-sys-mini-btn is-danger" data-ha-sys-action="addon" data-addon-slug="${escapeHtml(a.slug)}" data-addon-name="${escapeHtml(a.name)}" data-addon-cmd="stop" ${isBusy(`addon:${a.slug}:stop`) ? "disabled" : ""} title="Mit Admin-PIN stoppen">🔒 ■</button>`
                          }`
-                      : `<button type="button" class="ha-sys-mini-btn is-ok" data-ha-sys-action="addon" data-addon-slug="${escapeHtml(a.slug)}" data-addon-name="${escapeHtml(a.name)}" data-addon-cmd="start" ${busy ? "disabled" : ""} title="Add-on starten">▶ Start</button>`
+                      : `<button type="button" class="ha-sys-mini-btn is-ok" data-ha-sys-action="addon" data-addon-slug="${escapeHtml(a.slug)}" data-addon-name="${escapeHtml(a.name)}" data-addon-cmd="start" ${isBusy(`addon:${a.slug}:start`) ? "disabled" : ""} title="Add-on starten">▶ Start</button>`
                   }
                 </div>
               </div>`;
@@ -5873,36 +5955,43 @@
         </div>`
       : "";
 
+    const lastResHtml = haSystemLastResult
+      ? `<div class="ha-sys-check-result ${haSystemLastResult.ok ? "is-ok" : "is-error"}">
+          <strong>${haSystemLastResult.ok ? "✅ " : "❌ "}${escapeHtml(haSystemLastResult.message)}</strong>
+        </div>`
+      : "";
+
     const sectionD = `
       <section class="detail-section ha-sys-section">
         <div class="ha-sys-section-title">D · Schnellaktionen &amp; Wartung</div>
         <div class="ha-sys-action-group">
-          <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="check-config" ${busy ? "disabled" : ""}>
-            ${haSystemBusyAction === "check-config" ? "⏳ Prüfe…" : "✓ Konfiguration prüfen"}
+          <button type="button" class="ha-sys-btn is-action" data-ha-sys-action="check-config" ${isBusy("check-config") ? "disabled" : ""}>
+            ${isBusy("check-config") ? "⏳ Prüfe…" : "✓ Konfiguration prüfen"}
           </button>
-          <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="reload" data-reload-target="all" ${busy ? "disabled" : ""}>
-            ↻ Alle YAML neu laden
+          <button type="button" class="ha-sys-btn is-action" data-ha-sys-action="reload" data-reload-target="all" ${isBusy("reload:all") ? "disabled" : ""}>
+            ${isBusy("reload:all") ? "⏳ Lädt…" : "↻ Alle YAML neu laden"}
           </button>
-          <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="reload" data-reload-target="automations" ${busy ? "disabled" : ""}>
-            ↻ Automationen
+          <button type="button" class="ha-sys-btn is-action" data-ha-sys-action="reload" data-reload-target="automations" ${isBusy("reload:automations") ? "disabled" : ""}>
+            ${isBusy("reload:automations") ? "⏳ Lädt…" : "↻ Automationen"}
           </button>
-          <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="reload" data-reload-target="scripts" ${busy ? "disabled" : ""}>
-            ↻ Skripte
+          <button type="button" class="ha-sys-btn is-action" data-ha-sys-action="reload" data-reload-target="scripts" ${isBusy("reload:scripts") ? "disabled" : ""}>
+            ${isBusy("reload:scripts") ? "⏳ Lädt…" : "↻ Skripte"}
           </button>
-          <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="reload" data-reload-target="scenes" ${busy ? "disabled" : ""}>
-            ↻ Szenen
+          <button type="button" class="ha-sys-btn is-action" data-ha-sys-action="reload" data-reload-target="scenes" ${isBusy("reload:scenes") ? "disabled" : ""}>
+            ${isBusy("reload:scenes") ? "⏳ Lädt…" : "↻ Szenen"}
           </button>
-          <button type="button" class="ha-sys-btn is-subtle" data-ha-sys-action="reload" data-reload-target="templates" ${busy ? "disabled" : ""}>
-            ↻ Templates
+          <button type="button" class="ha-sys-btn is-action" data-ha-sys-action="reload" data-reload-target="templates" ${isBusy("reload:templates") ? "disabled" : ""}>
+            ${isBusy("reload:templates") ? "⏳ Lädt…" : "↻ Templates"}
           </button>
         </div>
         ${checkBoxHtml}
+        ${lastResHtml}
         <div class="ha-sys-danger-bar">
-          <button type="button" class="ha-sys-btn is-warn" data-ha-sys-action="restart-core" ${busy ? "disabled" : ""}>
-            🔒 HA Core neu starten
+          <button type="button" class="ha-sys-btn is-warn" data-ha-sys-action="restart-core" ${isBusy("restart-core") ? "disabled" : ""}>
+            ${isBusy("restart-core") ? "⏳ Startet neu…" : "🔒 HA Core neu starten"}
           </button>
-          <button type="button" class="ha-sys-btn is-danger" data-ha-sys-action="reboot-host" ${busy ? "disabled" : ""}>
-            🔒 Host / Server neu starten
+          <button type="button" class="ha-sys-btn is-danger" data-ha-sys-action="reboot-host" ${isBusy("reboot-host") ? "disabled" : ""}>
+            ${isBusy("reboot-host") ? "⏳ Startet neu…" : "🔒 Host / Server neu starten"}
           </button>
         </div>
       </section>
@@ -5960,14 +6049,6 @@
   }
 
   async function handleHaSystemAction(action, dataset) {
-    if (haSystemBusyAction && action !== "refresh") return;
-
-    if (action === "refresh") {
-      await fetchHaSystemData({ refresh: true });
-      showToast("Home-Assistant-Status aktualisiert.", "success");
-      return;
-    }
-
     const rerender = () => {
       const activeDev = activeDetailDeviceId
         ? state.devices.find((d) => d.id === activeDetailDeviceId && d.type === "ha_system")
@@ -5975,21 +6056,50 @@
       if (activeDev) renderDetailModal(activeDev);
     };
 
-    const askPin = (label) => {
-      if (!window.confirm(`${label}\n\nWirklich ausführen?`)) return null;
-      const entered = window.prompt(`Admin-PIN für „${label}“ eingeben:`);
-      if (entered === null) return null;
-      const clean = String(entered).trim();
-      if (!clean) {
-        showToast("Bitte Admin-PIN eingeben.", "error");
-        return null;
+    if (action === "refresh") {
+      await fetchHaSystemData({ refresh: true });
+      showToast("Home-Assistant-Status aktualisiert.", "success");
+      return;
+    }
+
+    if (action === "confirm-cancel") {
+      haSystemPendingConfirm = null;
+      rerender();
+      return;
+    }
+
+    if (action === "confirm-exec") {
+      const pending = haSystemPendingConfirm;
+      if (!pending) return;
+      let pin = "";
+      if (pending.requiresPin) {
+        const pinEl = document.getElementById("ha-sys-pin-input");
+        pin = pinEl ? String(pinEl.value || "").trim() : "";
+        if (!pin) {
+          showToast("Bitte Admin-PIN eingeben.", "error");
+          if (pinEl) pinEl.focus();
+          return;
+        }
       }
-      return clean;
+      haSystemPendingConfirm = null;
+      await executeHaSystemConfirmed(pending, pin);
+      return;
+    }
+
+    const requestInlineConfirm = (cfg) => {
+      haSystemPendingConfirm = cfg;
+      rerender();
+      if (elDetailBody) elDetailBody.scrollTop = 0;
+      setTimeout(() => {
+        const pinEl = document.getElementById("ha-sys-pin-input");
+        if (pinEl) pinEl.focus();
+      }, 30);
     };
 
     try {
       if (action === "check-config") {
         haSystemBusyAction = "check-config";
+        haSystemLastResult = null;
         rerender();
         const resp = await fetch("./api/ha-system/check-config", { method: "POST" });
         const data = await resp.json().catch(() => ({}));
@@ -6004,6 +6114,7 @@
       } else if (action === "reload") {
         const target = dataset.reloadTarget || "all";
         haSystemBusyAction = `reload:${target}`;
+        haSystemLastResult = null;
         rerender();
         const resp = await fetch("./api/ha-system/reload", {
           method: "POST",
@@ -6012,9 +6123,65 @@
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-        showToast(data.message || "Neu geladen.", "success");
+        const msg = data.message || "Neu geladen.";
+        haSystemLastResult = { ok: true, message: msg };
+        showToast(msg, "success");
       } else if (action === "backup") {
-        if (!window.confirm("Jetzt ein vollständiges Home-Assistant-Backup erstellen?")) return;
+        requestInlineConfirm({
+          kind: "backup",
+          title: "Jetzt ein vollständiges Home-Assistant-Backup erstellen?",
+          requiresPin: false,
+          danger: false,
+        });
+      } else if (action === "restart-core") {
+        requestInlineConfirm({
+          kind: "restart-core",
+          title: "Home Assistant Core neu starten",
+          requiresPin: true,
+          danger: true,
+        });
+      } else if (action === "reboot-host") {
+        requestInlineConfirm({
+          kind: "reboot-host",
+          title: "Host / Server komplett neu starten",
+          requiresPin: true,
+          danger: true,
+        });
+      } else if (action === "addon") {
+        const slug = dataset.addonSlug || "";
+        const name = dataset.addonName || slug;
+        const cmd = dataset.addonCmd || "";
+        const needsPin = cmd === "stop" || cmd === "restart";
+        const verb = cmd === "stop" ? "stoppen" : cmd === "restart" ? "neu starten" : "starten";
+        requestInlineConfirm({
+          kind: "addon",
+          slug,
+          name,
+          cmd,
+          title: `Add-on „${name}“ ${verb}`,
+          requiresPin: needsPin,
+          danger: cmd === "stop",
+        });
+      }
+    } catch (err) {
+      const msg = err.message || "Aktion fehlgeschlagen.";
+      haSystemLastResult = { ok: false, message: msg };
+      showToast(msg, "error");
+    } finally {
+      haSystemBusyAction = null;
+      rerender();
+    }
+  }
+
+  async function executeHaSystemConfirmed(pending, pin) {
+    const rerender = () => {
+      const activeDev = activeDetailDeviceId
+        ? state.devices.find((d) => d.id === activeDetailDeviceId && d.type === "ha_system")
+        : null;
+      if (activeDev) renderDetailModal(activeDev);
+    };
+    try {
+      if (pending.kind === "backup") {
         haSystemBusyAction = "backup";
         rerender();
         const resp = await fetch("./api/ha-system/backup", {
@@ -6026,9 +6193,7 @@
         if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
         showToast(data.message || "Backup erstellt.", "success");
         await fetchHaSystemData({ refresh: true });
-      } else if (action === "restart-core") {
-        const pin = askPin("Home Assistant Core neu starten");
-        if (!pin) return;
+      } else if (pending.kind === "restart-core") {
         haSystemBusyAction = "restart-core";
         rerender();
         const resp = await fetch("./api/ha-system/restart-core", {
@@ -6038,10 +6203,10 @@
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-        showToast(data.message || "Home Assistant Core wird neu gestartet…", "success");
-      } else if (action === "reboot-host") {
-        const pin = askPin("Host / Server komplett neu starten");
-        if (!pin) return;
+        const msg = data.message || "Home Assistant Core wird neu gestartet…";
+        haSystemLastResult = { ok: true, message: msg };
+        showToast(msg, "success");
+      } else if (pending.kind === "reboot-host") {
         haSystemBusyAction = "reboot-host";
         rerender();
         const resp = await fetch("./api/ha-system/reboot-host", {
@@ -6051,24 +6216,14 @@
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-        showToast(data.message || "Host / Server wird neu gestartet…", "success");
-      } else if (action === "addon") {
-        const slug = dataset.addonSlug || "";
-        const name = dataset.addonName || slug;
-        const cmd = dataset.addonCmd || "";
-        let pin = "";
-        if (cmd === "stop" || cmd === "restart") {
-          const verb = cmd === "stop" ? "stoppen" : "neu starten";
-          const entered = askPin(`Add-on „${name}“ ${verb}`);
-          if (!entered) return;
-          pin = entered;
-        } else if (cmd === "start") {
-          if (!window.confirm(`Add-on „${name}“ starten?`)) return;
-        }
-        haSystemBusyAction = `addon:${slug}:${cmd}`;
+        const msg = data.message || "Host / Server wird neu gestartet…";
+        haSystemLastResult = { ok: true, message: msg };
+        showToast(msg, "success");
+      } else if (pending.kind === "addon") {
+        haSystemBusyAction = `addon:${pending.slug}:${pending.cmd}`;
         rerender();
         const resp = await fetch(
-          `./api/ha-system/addons/${encodeURIComponent(slug)}/${encodeURIComponent(cmd)}`,
+          `./api/ha-system/addons/${encodeURIComponent(pending.slug)}/${encodeURIComponent(pending.cmd)}`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -6081,7 +6236,9 @@
         await fetchHaSystemData({ refresh: true });
       }
     } catch (err) {
-      showToast(err.message || "Aktion fehlgeschlagen.", "error");
+      const msg = err.message || "Aktion fehlgeschlagen.";
+      haSystemLastResult = { ok: false, message: msg };
+      showToast(msg, "error");
     } finally {
       haSystemBusyAction = null;
       rerender();
@@ -6127,6 +6284,9 @@
     renderDetailModal(device, { resetScroll: true });
     if (device.type === "ha_system") {
       haSystemConfigCheck = null;
+      haSystemLastResult = null;
+      haSystemPendingConfirm = null;
+      haSystemBusyAction = null;
       fetchHaSystemData({ refresh: true });
     }
     elDetailBackdrop.classList.remove("hidden");
@@ -9209,6 +9369,13 @@
       },
       true
     );
+
+    elDetailBody.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && event.target && event.target.id === "ha-sys-pin-input") {
+        event.preventDefault();
+        handleHaSystemAction("confirm-exec", {});
+      }
+    });
 
     elDetailBody.addEventListener("click", (event) => {
       const haSysBtn = event.target.closest("[data-ha-sys-action]");
