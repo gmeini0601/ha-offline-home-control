@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.29.0
+- **3-Stufen-Meldungsmodell – Stufe 3: KI-Kontextrichter im Schattenmodus (`ai_judge.py`, `caretaker.py`, `main.py`, `app.js`, `styles.css`):**
+  - Geht eine **Warnung** per Push raus, bewertet Gemini sie danach im Hintergrund anhand reiner Fakten (Meldung, gelernte Normalwerte aus Stufe 2, Push-/Ereignis-Verlauf der letzten 7 Tage, frühere Urteile): **📲 Push sinnvoll**, **📝 Nur Tagesbericht** oder **🔁 Bekanntes Muster** – inkl. Begründung & Sicherheit.
+  - Halluzinationsarm: `temperature 0`, erzwungenes JSON-Schema mit festem Enum, strikte Validierung; ungültige Antworten werden verworfen.
+  - **Schattenmodus:** Es wird **nichts stummgeschaltet und nichts verzögert** – das Urteil erscheint nur im Ereignisprotokoll, am gesendeten Push und in der neuen Sektion *„🤖 KI-Einschätzung“* (Berichte-Tab, mit 7-Tage-Statistik).
+  - **Fail-safe:** Kritische/Notfall-Meldungen sowie Rauchmelder, Shelly-Schutz, Gefriertruhe und Garage gehen nie an die KI. Timeout, offline oder Tageslimit → der Algorithmus entscheidet.
+  - Kostenbremse: gleiche Meldung wird 6 Std. aus dem Cache beurteilt, Tageslimit einstellbar (Standard 40 Abfragen), Modell wählbar (Standard `gemini-3.5-flash-lite`).
+  - Einstellungen: *Hausmeister → Einstellungen → 🤖 KI-Richter* (an/aus, Modell, Tageslimit, **🧪 Jetzt testen**); API `POST /api/caretaker/ai-judge/test`.
+
 ## 1.28.0
 - **3-Stufen-Meldungsmodell – Stufe 2: gelernte Normalwerte aus dem HA-Verlauf (`baseline.py`, `caretaker.py`, `ha_client.py`, `main.py`, `app.js`):**
   - Neues Modul `baseline.py` lernt alle 6 Std. aus den HA-Recorder-Langzeitstatistiken der letzten **30 Tage** (rein statistisch, keine KI, 0 €):

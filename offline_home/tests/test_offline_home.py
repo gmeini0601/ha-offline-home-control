@@ -9345,3 +9345,120 @@ async def test_caretaker_v128_refresh_baselines_from_recorder(tmp_path: Path) ->
     app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
     for token in ("renderCaretakerBaselineHint", "baseline-refresh", "ww_baseline_margin_k", "ct-bl-chart"):
         assert token in app_js
+
+
+def test_caretaker_v129_ai_judge_helpers() -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.ai_judge import (
+        build_ai_judge_facts,
+        build_ai_judge_payload,
+        cached_verdict,
+        finding_fingerprint,
+        finding_is_ai_eligible,
+        parse_ai_verdict,
+    )
+    from app.caretaker import default_caretaker_config, default_caretaker_runtime, sanitize_caretaker_config
+
+    warn = {"id": "vitocal_health", "watcher_id": "vitocal_health", "severity": "warning", "title": "WW kühl", "message": "38 °C"}
+    assert finding_is_ai_eligible(warn)
+    # Stufe 1 safety: never to the AI
+    assert not finding_is_ai_eligible({**warn, "severity": "critical"})
+    assert not finding_is_ai_eligible({**warn, "emergency": True})
+    for wid in ("smoke_detectors", "shelly_safety", "freezer_guard", "garage_doors"):
+        assert not finding_is_ai_eligible({**warn, "watcher_id": wid})
+
+    payload = build_ai_judge_payload({"x": 1})
+    gc = payload["generationConfig"]
+    assert gc["temperature"] == 0 and gc["responseMimeType"] == "application/json"
+    assert gc["responseSchema"]["properties"]["verdict"]["enum"] == ["push", "digest_only", "known_pattern"]
+
+    def _resp(text):
+        return {"candidates": [{"content": {"parts": [{"text": text}]}}]}
+
+    ok = parse_ai_verdict(_resp('{"verdict": "known_pattern", "confidence": 1.7, "reason": "Nachts üblich"}'))
+    assert ok == {"verdict": "known_pattern", "confidence": 1.0, "reason": "Nachts üblich"}
+    assert parse_ai_verdict(_resp('{"verdict": "mute_forever"}')) is None
+    assert parse_ai_verdict(_resp("kein json")) is None
+    assert parse_ai_verdict({}) is None
+
+    tz = ZoneInfo("Europe/Berlin")
+    rt = default_caretaker_runtime()
+    rt["push_log"] = [{"id": "p1", "ts": datetime.now(tz).isoformat(), "local": "x", "title": "WW kühl", "watcher_id": "vitocal_health"}]
+    facts = build_ai_judge_facts(warn, runtime=rt, event_log=[], now_local=datetime.now(tz), baseline_context={"a": 1})
+    assert facts["verlauf_7_tage"]["pushes_gleicher_waechter"] == 1 and facts["normalwerte"] == {"a": 1}
+
+    fp = finding_fingerprint(warn)
+    rt["ai_judgments"] = [{"fingerprint": fp, "verdict": "push", "ts": datetime.now(tz).isoformat()}]
+    assert cached_verdict(rt, fp, datetime.now(tz).timestamp())["verdict"] == "push"
+    assert cached_verdict(rt, fp, datetime.now(tz).timestamp() + 7 * 3600) is None
+
+    cfg = sanitize_caretaker_config({"ai_judge_model": "evil-model", "ai_judge_daily_limit": 9999, "ai_judge_mode": "live"})
+    assert cfg["ai_judge_model"] == "gemini-3.5-flash-lite"
+    assert cfg["ai_judge_daily_limit"] == 200 and cfg["ai_judge_mode"] == "shadow"
+    assert default_caretaker_config()["ai_judge_enabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_caretaker_v129_ai_shadow_never_blocks_push(tmp_path: Path) -> None:
+    from app.caretaker import CaretakerEngine
+
+    store = DeviceStore(tmp_path / "devices.json")
+    store.load_sync()
+    pushed: list[dict] = []
+
+    class _FakeHa:
+        enabled = True
+        token = None
+
+        async def call_service(self, session, domain, service, payload, timeout=8.0):
+            pushed.append(payload)
+            return True
+
+    async def _ctrl(dev, req):
+        return dev
+
+    engine = CaretakerEngine(
+        store_path=tmp_path / "ct.json", device_store=store, ha_client=_FakeHa(), control_device_fn=_ctrl,
+        gemini_api_key="k",
+    )
+    engine._panel_slug = "x_offline_home"
+    finding = {"id": "vitocal_cop", "watcher_id": "vitocal_cop", "severity": "warning", "title": "COP niedrig",
+               "message": "1,6", "notify_mode": "push", "cooldown_min": 60}
+    calls = {"n": 0}
+
+    async def _fake_gemini(payload, **kw):
+        calls["n"] += 1
+        return {"candidates": [{"content": {"parts": [{"text": '{"verdict":"digest_only","confidence":0.8,"reason":"leicht"}'}]}}]}
+
+    with patch("app.caretaker._gemini_generate_content", side_effect=_fake_gemini), \
+         patch.object(CaretakerEngine, "resolve_panel_slug", AsyncMock(return_value=None)):
+        async with aiohttp.ClientSession() as sess:
+            await engine._dispatch_notifications(sess, {"findings": [finding], "in_quiet_hours": False})
+        assert len(pushed) == 1  # push went out regardless of the AI (shadow)
+        await asyncio.gather(*list(engine._ai_tasks))
+        rt = engine.persistence.runtime
+        assert rt["ai_judgments"][0]["verdict"] == "digest_only"
+        assert rt["push_log"][0]["ai"]["verdict"] == "digest_only"
+        assert any(e["kind"] == "ai" for e in engine.persistence.event_log)
+        # Cached: second judgment within 6 h makes no new API call
+        rec = await engine.judge_finding_ai(finding)
+        assert rec["cached"] and calls["n"] == 1
+        # Critical findings are never judged
+        crit = await engine.judge_finding_ai({**finding, "severity": "critical"}, force=True)
+        assert crit["verdict"] is None and calls["n"] == 1
+
+    # Fail-safe: AI offline → error recorded, no verdict
+    with patch("app.caretaker._gemini_generate_content", AsyncMock(return_value=None)):
+        rec = await engine.judge_finding_ai(finding, force=True)
+        assert rec["verdict"] is None and "Algorithmus" in rec["error"]
+
+    # Daily limit
+    engine.persistence.config["ai_judge_daily_limit"] = 0
+    rec = await engine.judge_finding_ai(finding, force=True)
+    assert "Tageslimit" in rec["error"]
+
+    app_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    for token in ("renderCaretakerAiJudgeSection", "ai-judge-test", "ai_judge_model", "renderCaretakerAiBadge"):
+        assert token in app_js

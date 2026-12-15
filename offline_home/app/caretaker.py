@@ -30,6 +30,23 @@ from .baseline import (
     build_ww_hour_profile,
     cop_expected,
     ww_baseline_verdict,
+    ww_floor_for_hour,
+)
+from .ai_judge import (
+    AI_JUDGE_DEFAULT_DAILY_LIMIT,
+    AI_JUDGE_DEFAULT_MODEL,
+    AI_JUDGE_LOG_MAX,
+    AI_JUDGE_MODELS,
+    AI_JUDGE_TIMEOUT_S,
+    AI_JUDGE_VERDICT_LABELS,
+    build_ai_judge_facts,
+    build_ai_judge_payload,
+    bump_calls,
+    cached_verdict,
+    calls_today,
+    finding_fingerprint,
+    finding_is_ai_eligible,
+    parse_ai_verdict,
 )
 from .shelly_blu import is_blu_gateway_device, is_blu_trv_device
 from .storage import Device, DeviceControlRequest, DeviceStore, utc_now_iso
@@ -1080,6 +1097,11 @@ def default_caretaker_config() -> dict[str, Any]:
         "quiet_start": "22:00",
         "quiet_end": "07:00",
         "gemini_briefing_enabled": True,
+        # Stufe 3: KI-Kontextrichter – startet im Schattenmodus (nur protokollieren, nie stummschalten)
+        "ai_judge_enabled": True,
+        "ai_judge_mode": "shadow",
+        "ai_judge_model": AI_JUDGE_DEFAULT_MODEL,
+        "ai_judge_daily_limit": AI_JUDGE_DEFAULT_DAILY_LIMIT,
         "presence": {
             "trackers": [
                 {"entity_id": "device_tracker.galaxy_z_fold8", "label": "Ralf · Fold 8", "enabled": True},
@@ -1174,6 +1196,17 @@ def sanitize_caretaker_config(
         cfg["quiet_end"] = f"{h:02d}:{m:02d}"
     if "gemini_briefing_enabled" in raw:
         cfg["gemini_briefing_enabled"] = bool(raw["gemini_briefing_enabled"])
+    if "ai_judge_enabled" in raw:
+        cfg["ai_judge_enabled"] = bool(raw["ai_judge_enabled"])
+    if "ai_judge_model" in raw:
+        mdl = str(raw["ai_judge_model"] or "").strip()
+        cfg["ai_judge_model"] = mdl if mdl in AI_JUDGE_MODELS else AI_JUDGE_DEFAULT_MODEL
+    if "ai_judge_daily_limit" in raw:
+        v = _safe_int(raw["ai_judge_daily_limit"])
+        if v is not None:
+            cfg["ai_judge_daily_limit"] = max(0, min(200, v))
+    # Only shadow mode exists for now – the AI never mutes anything.
+    cfg["ai_judge_mode"] = "shadow"
 
     if isinstance(raw.get("presence"), dict):
         pr_in = raw["presence"]
@@ -1464,6 +1497,8 @@ def default_caretaker_runtime() -> dict[str, Any]:
         "push_log": [],
         "baselines": {},
         "outdoor_day_avg": {},
+        "ai_judgments": [],
+        "ai_judge_usage": {},
         "last_check_at": None,
     }
 
@@ -1516,6 +1551,11 @@ class CaretakerStore:
                 if not isinstance(rt["push_log"], list):
                     rt["push_log"] = []
                 rt["push_log"] = [p for p in rt["push_log"] if isinstance(p, dict) and p.get("id")][:PUSH_LOG_MAX]
+                if not isinstance(rt["ai_judgments"], list):
+                    rt["ai_judgments"] = []
+                rt["ai_judgments"] = [j for j in rt["ai_judgments"] if isinstance(j, dict)][:AI_JUDGE_LOG_MAX]
+                if not isinstance(rt["ai_judge_usage"], dict):
+                    rt["ai_judge_usage"] = {}
                 self.runtime = rt
             if isinstance(raw.get("event_log"), list):
                 self.event_log = [e for e in raw["event_log"] if isinstance(e, dict)][:150]
@@ -3638,6 +3678,7 @@ class CaretakerEngine:
             },
         }
         self._verify_tasks: set[asyncio.Task[Any]] = set()
+        self._ai_tasks: set[asyncio.Task[Any]] = set()
         self._lock = asyncio.Lock()
         self._automated_targets: dict[str, float] = {}
         self._recent_ga_ctx: dict[str, float] = {}
@@ -4420,6 +4461,179 @@ class CaretakerEngine:
             if sent > 0:
                 last_notified[key] = utc_now_iso()
                 self.append_event("notify", f["title"], str(f.get("message") or ""), severity=sev)
+                push_log = self.persistence.runtime.get("push_log") or []
+                push_id = None
+                if push_log and isinstance(push_log[0], dict) and push_log[0].get("finding_id") == key:
+                    push_id = push_log[0].get("id")
+                self._schedule_ai_shadow(f, push_id)
+
+    # ── Stufe 3: KI-Kontextrichter (Schattenmodus) ─────────────────────────
+    def ai_judge_active(self) -> bool:
+        cfg = self.persistence.config
+        return bool(cfg.get("ai_judge_enabled", True)) and bool(self.gemini_api_key)
+
+    def _schedule_ai_shadow(self, finding: dict[str, Any], push_id: str | None) -> None:
+        """Judge an already-sent push in the background. Never delays or blocks the push."""
+        if not self.ai_judge_active() or not finding_is_ai_eligible(finding):
+            return
+        try:
+            task = asyncio.get_running_loop().create_task(
+                self.judge_finding_ai(dict(finding), push_id=push_id)
+            )
+        except RuntimeError:
+            return
+        self._ai_tasks.add(task)
+        task.add_done_callback(self._ai_tasks.discard)
+
+    def _ai_baseline_context(self, finding: dict[str, Any]) -> dict[str, Any] | None:
+        rt = self.persistence.runtime
+        bl = rt.get("baselines") if isinstance(rt.get("baselines"), dict) else {}
+        wid = str(finding.get("watcher_id") or "")
+        try:
+            if wid == "vitocal_health" and bl.get("ww_profile"):
+                hour = _local_now().hour
+                fl = ww_floor_for_hour(bl.get("ww_profile"), hour)
+                if fl:
+                    return {
+                        "warmwasser_stunde": hour,
+                        "warmwasser_uebliche_untergrenze_c": fl.get("floor_c"),
+                        "warmwasser_median_c": fl.get("median_c"),
+                        "gelernte_tage": fl.get("days"),
+                        "hysterese_k": 5,
+                    }
+            if wid == "vitocal_cop" and bl.get("cop_model"):
+                oda = rt.get("outdoor_day_avg") if isinstance(rt.get("outdoor_day_avg"), dict) else {}
+                avg = round(float(oda["sum"]) / int(oda["n"]), 1) if oda.get("n") else None
+                exp = cop_expected(bl.get("cop_model"), avg)
+                if exp:
+                    return {
+                        "cop_erwartet": exp.get("expected"),
+                        "cop_untergrenze": exp.get("low_limit"),
+                        "aussentemperatur_tagesmittel_c": exp.get("outdoor_c"),
+                        "gelernte_tage": exp.get("n"),
+                    }
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    async def judge_finding_ai(
+        self, finding: dict[str, Any], *, push_id: str | None = None, force: bool = False
+    ) -> dict[str, Any]:
+        """Ask Gemini for a verdict on one warning. Shadow mode: result is only logged."""
+        rt = self.persistence.runtime
+        cfg = self.persistence.config
+        now_l = _local_now()
+        today = now_l.strftime("%Y-%m-%d")
+        fp = finding_fingerprint(finding)
+        model = str(cfg.get("ai_judge_model") or AI_JUDGE_DEFAULT_MODEL)
+        rec: dict[str, Any] = {
+            "id": hashlib.sha1(f"{time.time_ns()}|{fp}".encode("utf-8")).hexdigest()[:10],
+            "ts": utc_now_iso(),
+            "local": now_l.strftime("%d.%m. %H:%M"),
+            "fingerprint": fp,
+            "watcher_id": str(finding.get("watcher_id") or ""),
+            "finding_id": str(finding.get("id") or finding.get("watcher_id") or ""),
+            "title": str(finding.get("title") or ""),
+            "severity": finding.get("severity"),
+            "push_id": push_id,
+            "mode": "shadow",
+            "model": model,
+            "verdict": None,
+            "confidence": None,
+            "reason": "",
+            "cached": False,
+            "error": None,
+            "latency_ms": None,
+        }
+        if not finding_is_ai_eligible(finding):
+            rec["error"] = "Nicht KI-geeignet (kritisch/Sicherheit) – nur feste Regel"
+            return rec
+        if not self.gemini_api_key:
+            rec["error"] = "Kein Gemini-API-Key konfiguriert"
+            return rec
+
+        hit = None if force else cached_verdict(rt, fp, now_l.timestamp())
+        if hit is not None:
+            rec.update(
+                {
+                    "verdict": hit.get("verdict"),
+                    "confidence": hit.get("confidence"),
+                    "reason": hit.get("reason") or "",
+                    "cached": True,
+                    "model": hit.get("model") or model,
+                }
+            )
+        else:
+            limit = int(cfg.get("ai_judge_daily_limit", AI_JUDGE_DEFAULT_DAILY_LIMIT) or 0)
+            if calls_today(rt, today) >= limit:
+                rec["error"] = f"Tageslimit erreicht ({limit} KI-Abfragen) – Algorithmus entscheidet"
+            else:
+                facts = build_ai_judge_facts(
+                    finding,
+                    runtime=rt,
+                    event_log=self.persistence.event_log,
+                    now_local=now_l,
+                    baseline_context=self._ai_baseline_context(finding),
+                )
+                rec["_called"] = True
+                t0 = time.monotonic()
+                try:
+                    resp = await asyncio.wait_for(
+                        _gemini_generate_content(
+                            build_ai_judge_payload(facts),
+                            api_key=self.gemini_api_key,
+                            model=model,
+                            timeout=AI_JUDGE_TIMEOUT_S,
+                            purpose="Hausmeister KI-Richter",
+                        ),
+                        timeout=AI_JUDGE_TIMEOUT_S + 2,
+                    )
+                except Exception:  # noqa: BLE001 – incl. TimeoutError: fail-safe
+                    resp = None
+                rec["latency_ms"] = int((time.monotonic() - t0) * 1000)
+                verdict = parse_ai_verdict(resp) if resp is not None else None
+                if verdict is None:
+                    rec["error"] = (
+                        "KI nicht erreichbar – Algorithmus entscheidet"
+                        if resp is None
+                        else "KI-Antwort ungültig – Algorithmus entscheidet"
+                    )
+                else:
+                    rec.update(verdict)
+
+        # Write phase under the engine lock: run_check replaces runtime with a deep copy,
+        # so mutating the old dict concurrently would silently lose the verdict.
+        async with self._lock:
+            rt = self.persistence.runtime
+            if rec.pop("_called", False):
+                bump_calls(rt, today)
+            log = rt.setdefault("ai_judgments", [])
+            if not isinstance(log, list):
+                log = rt["ai_judgments"] = []
+            log.insert(0, rec)
+            del log[AI_JUDGE_LOG_MAX:]
+            if push_id:
+                for p in rt.get("push_log") or []:
+                    if isinstance(p, dict) and p.get("id") == push_id:
+                        p["ai"] = {
+                            "verdict": rec["verdict"],
+                            "reason": rec["reason"],
+                            "error": rec["error"],
+                        }
+                        break
+            if not rec["cached"]:
+                label = AI_JUDGE_VERDICT_LABELS.get(str(rec["verdict"]), "Kein Urteil")
+                self.append_event(
+                    "ai",
+                    f"KI (Schatten): {label}",
+                    f"{rec['title']} – {rec['reason'] or rec['error'] or ''}".strip(" –"),
+                    severity="info",
+                )
+            try:
+                self.persistence.save_sync()
+            except Exception:  # noqa: BLE001
+                pass
+        return rec
 
     async def generate_daily_report(
         self,
@@ -4815,3 +5029,7 @@ class CaretakerEngine:
                 except Exception:  # noqa: BLE001
                     pass
         self._verify_tasks.clear()
+        for t in list(self._ai_tasks):
+            if not t.done():
+                t.cancel()
+        self._ai_tasks.clear()

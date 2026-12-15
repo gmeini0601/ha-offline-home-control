@@ -11836,6 +11836,121 @@
       </div>`;
   }
 
+  const CT_AI_VERDICT_META = {
+    push: { icon: "📲", label: "Push sinnvoll", cls: "is-push" },
+    digest_only: { icon: "📝", label: "Nur Tagesbericht", cls: "is-digest" },
+    known_pattern: { icon: "🔁", label: "Bekanntes Muster", cls: "is-known" },
+  };
+
+  function renderCaretakerAiBadge(ai) {
+    if (!ai || (!ai.verdict && !ai.error)) return "";
+    const meta = CT_AI_VERDICT_META[ai.verdict];
+    if (!meta) {
+      return `<div class="ct-ai-badge is-error" title="${escapeHtml(ai.error || "")}">🤖 ${escapeHtml(ai.error || "Kein KI-Urteil")}</div>`;
+    }
+    return `<div class="ct-ai-badge ${meta.cls}" title="${escapeHtml(ai.reason || "")}">🤖 KI: ${meta.icon} ${escapeHtml(meta.label)}${ai.reason ? ` – ${escapeHtml(ai.reason)}` : ""}</div>`;
+  }
+
+  function renderCaretakerAiJudgeSettings(cfg, data) {
+    const aj = data.ai_judge || {};
+    const models = Array.isArray(aj.models) && aj.models.length ? aj.models : ["gemini-3.5-flash-lite"];
+    const cur = cfg.ai_judge_model || models[0];
+    const noKey = !data.gemini_configured;
+    return `
+      <div class="caretaker-subblock ct-ai-settings">
+        <div class="caretaker-subhead">
+          <span>🤖 KI-Richter (Stufe 3 · Schattenmodus)</span>
+          <button type="button" class="caretaker-mini-btn" data-ct-action="ai-judge-test" ${noKey ? "disabled" : ""}>🧪 Jetzt testen</button>
+        </div>
+        <label class="caretaker-check-row">
+          <input type="checkbox" data-ct-path="ai_judge_enabled" ${cfg.ai_judge_enabled !== false ? "checked" : ""} ${noKey ? "disabled" : ""}>
+          <span>Warnungen zusätzlich von der KI bewerten lassen ${noKey ? "(kein Gemini-Key)" : ""}</span>
+        </label>
+        <div class="caretaker-params-grid">
+          <label class="caretaker-field">
+            <span>Modell</span>
+            <select data-ct-str="ai_judge_model" ${noKey ? "disabled" : ""}>
+              ${models.map((m) => `<option value="${escapeHtml(m)}" ${m === cur ? "selected" : ""}>${escapeHtml(m)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="caretaker-field">
+            <span>Max. KI-Abfragen pro Tag</span>
+            <input type="number" min="0" max="200" step="5" value="${escapeHtml(String(cfg.ai_judge_daily_limit ?? 40))}" data-ct-num="ai_judge_daily_limit">
+          </label>
+        </div>
+        <div class="ct-ai-hint">
+          Schattenmodus: Die KI bekommt nur Messwerte, gelernte Normalwerte &amp; den 7-Tage-Verlauf und gibt ein Urteil ab
+          (Push sinnvoll / Nur Tagesbericht / Bekanntes Muster). Es wird <b>nichts stummgeschaltet</b> – Pushes laufen weiter wie bisher.
+          Rauch, Shelly-Schutz, Gefriertruhe, Garage und alle kritischen Meldungen gehen nie an die KI.
+          Heute: ${escapeHtml(String(aj.calls_today ?? 0))} Abfragen.
+        </div>
+      </div>
+    `;
+  }
+
+  function renderCaretakerAiJudgeSection(data) {
+    const aj = data.ai_judge || {};
+    const items = Array.isArray(aj.items) ? aj.items.slice(0, 15) : [];
+    const wc = aj.week_counts || {};
+    const stats = Object.keys(CT_AI_VERDICT_META)
+      .map((k) => `<span class="ct-ai-stat ${CT_AI_VERDICT_META[k].cls}">${CT_AI_VERDICT_META[k].icon} ${escapeHtml(CT_AI_VERDICT_META[k].label)}: <b>${Number(wc[k] || 0)}</b></span>`)
+      .join("");
+    const rows = items.length
+      ? items
+          .map((j) => {
+            const meta = CT_AI_VERDICT_META[j.verdict];
+            const head = meta ? `${meta.icon} ${meta.label}` : "⚠️ Kein Urteil";
+            const conf = typeof j.confidence === "number" ? ` · ${Math.round(j.confidence * 100)} %` : "";
+            const extra = [j.cached ? "Cache" : "", j.latency_ms ? `${(j.latency_ms / 1000).toLocaleString("de-DE", { maximumFractionDigits: 1 })} s` : ""].filter(Boolean).join(" · ");
+            return `
+              <div class="caretaker-log-row ct-ai-row ${meta ? meta.cls : "is-error"}">
+                <span class="caretaker-log-time">${escapeHtml(j.local || "")}</span>
+                <div class="caretaker-log-main">
+                  <div class="caretaker-log-title">${escapeHtml(head)}${escapeHtml(conf)} – ${escapeHtml(j.title || "")}</div>
+                  <div class="caretaker-log-msg">${escapeHtml(j.reason || j.error || "")}${extra ? ` <span class="ct-ai-meta">(${escapeHtml(extra)})</span>` : ""}</div>
+                </div>
+              </div>`;
+          })
+          .join("")
+      : `<div class="blu-empty">Noch keine KI-Urteile. Sie entstehen automatisch, sobald eine Warnung per Push rausgeht.</div>`;
+    return `
+      <div class="detail-section">
+        <div class="detail-section-head">
+          <span class="detail-section-title">🤖 KI-Einschätzung (Schattenmodus)</span>
+          <span class="detail-section-val">${aj.active ? "aktiv" : "aus"}</span>
+        </div>
+        <div class="ct-ai-stats">${stats}<span class="ct-ai-stat-note">letzte 7 Tage</span></div>
+        <div class="caretaker-log-list">${rows}</div>
+      </div>
+    `;
+  }
+
+  async function testCaretakerAiJudge(btn) {
+    if (state.familyMode) {
+      showToast("Nur im Bearbeitungsmodus möglich.", "info");
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      const resp = await fetch("./api/caretaker/ai-judge/test", { method: "POST" });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      if (caretakerData) caretakerData.ai_judge = data.ai_judge;
+      const j = data.judgment || {};
+      const meta = CT_AI_VERDICT_META[j.verdict];
+      if (meta) {
+        showToast(`KI${data.sample ? " (Testmeldung)" : ""}: ${meta.icon} ${meta.label} – ${j.reason || ""}`, "success");
+      } else {
+        showToast(`KI-Test: ${j.error || "kein Urteil"}`, "error");
+      }
+      renderCaretakerModal();
+    } catch (err) {
+      showToast(`KI-Test fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function refreshCaretakerBaselines() {
     if (state.familyMode) {
       showToast("Nur im Bearbeitungsmodus möglich.", "info");
@@ -12177,6 +12292,7 @@
                 <div class="caretaker-log-main">
                   <div class="caretaker-log-title">${escapeHtml(pp.title || "")}</div>
                   <div class="caretaker-log-msg">${escapeHtml(pp.message || "")}</div>
+                  ${renderCaretakerAiBadge(pp.ai, data)}
                 </div>
                 <span class="caretaker-push-row-go">›</span>
               </button>
@@ -12265,6 +12381,8 @@
             </div>`
           : ""
       }
+
+      ${renderCaretakerAiJudgeSection(data)}
 
       <div class="detail-section">
         <div class="detail-section-head">
@@ -12479,6 +12597,7 @@
           ${renderCaretakerTimePicker(cfg.quiet_start || "22:00", "root:quiet_start", "Ruhezeit Start")}
           ${renderCaretakerTimePicker(cfg.quiet_end || "07:00", "root:quiet_end", "Ruhezeit Ende")}
         </div>
+        ${renderCaretakerAiJudgeSettings(cfg, data)}
         <div class="caretaker-subblock">
           <div class="caretaker-subhead">
             <span>📲 Push-Empfänger (Home Assistant)</span>
@@ -13050,6 +13169,10 @@
       const act = actBtn.dataset.ctAction;
       if (act === "baseline-refresh") {
         refreshCaretakerBaselines();
+        return;
+      }
+      if (act === "ai-judge-test") {
+        testCaretakerAiJudge(actBtn);
         return;
       }
       if (act === "check-now") {

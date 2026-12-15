@@ -599,6 +599,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "event_log": engine.persistence.event_log,
             "push_log": list(engine.persistence.runtime.get("push_log") or [])[:60],
             "baselines": _baseline_payload(engine),
+            "ai_judge": _ai_judge_payload(engine),
             "daily_reports": engine.persistence.daily_reports,
             "gemini_configured": bool(engine.gemini_api_key),
             "gemini_model": engine.gemini_model,
@@ -627,6 +628,39 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             out["ww_now"] = None
             out["cop_now"] = None
         return out
+
+    def _ai_judge_payload(engine: Any) -> dict[str, Any]:
+        from .ai_judge import summarize_ai_judgments
+        from .caretaker import _local_now
+
+        out = summarize_ai_judgments(engine.persistence.runtime, _local_now().strftime("%Y-%m-%d"))
+        out["active"] = engine.ai_judge_active()
+        out["mode"] = engine.persistence.config.get("ai_judge_mode", "shadow")
+        return out
+
+    @application.post("/api/caretaker/ai-judge/test")
+    async def test_caretaker_ai_judge_api() -> dict[str, Any]:
+        """Judge the newest open warning now (or a sample if none) – shadow mode, nothing is muted."""
+        from .ai_judge import finding_is_ai_eligible
+
+        engine = runtime.controllers.caretaker
+        cand = None
+        for f in engine.latest_eval.get("findings") or []:
+            if finding_is_ai_eligible(f):
+                cand = f
+                break
+        sample = cand is None
+        if sample:
+            cand = {
+                "id": "ai_judge_test",
+                "watcher_id": "ai_judge_test",
+                "severity": "warning",
+                "title": "Testmeldung: Warmwasser 38 °C",
+                "message": "Beispiel: Warmwasserspeicher 38 °C, Soll 45 °C, Hysterese 5 K.",
+                "detail": "Synthetische Testmeldung zur Prüfung des KI-Richters.",
+            }
+        rec = await engine.judge_finding_ai(cand, force=True)
+        return {"status": "ok", "sample": sample, "judgment": rec, "ai_judge": _ai_judge_payload(engine)}
 
     @application.get("/api/caretaker")
     async def get_caretaker_state() -> dict[str, Any]:
