@@ -261,6 +261,12 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
             "gen24",
             "vitocal",
             "heizstab",
+            "steuermodus",
+            "steuermodi",
+            "override",
+            "automatik",
+            "normal erzwingen",
+            "not standby",
             "trockentest",
             "simulation",
             "evu",
@@ -280,9 +286,18 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
             {
                 "heading": "⚡ Wetter- & Jahreszeit-Notstrom-Prozedur (GEN24 + Vitocal 250-A)",
                 "items": [
-                    "<strong>Doppel-Erkennung &amp; Zustandsautomat:</strong> Erkennt Netzausfälle 100 % lokal über <em>Fronius GEN24 BackupMode</em> sowie die Netzfrequenz/Netzleistung am Smart Meter (≥ 15 s). Nach der 90–120-Sek.-Umschaltpause (<code>UMSCHALTUNG</code>) hält der Hausmeister eine hartnäckige 20-Sek.-Durchsetzungsschleife (<code>NOTSTROM_AKTIV</code>), wartet geduldig auf den Neustart der Vitocal und setzt erst nach <strong>5 Min. stabilem Netz</strong> (<code>RUECKKEHR_HYSTERESE</code>) alle Werte sauber zurück.",
-                    "<strong>Dynamisches 3-Stufen-Modell &amp; Heizstab-Schutz:</strong> <em>Stufe 0 (Sonne/Reserve)</em> lässt die Heizung normal laufen, stuft aber Warmwasser von <em>Komfort</em> auf <em>Effizient</em> herab — denn bei dieser Vitocal 250-A startet der 8-kW-Heizstab ausschließlich im Warmwasser-Komfort-Modus. <em>Stufe 1 (Sparen)</em> senkt auf <em>Reduziert</em> und schaltet Warmwasser aus. <em>Stufe 2 (Frostschutz)</em> setzt die Vitocal auf <em>Standby</em> und Warmwasser <em>Aus</em>. Rückschaltungen erfolgen erst mit +10 % SoC-Hysterese; bei ≥ 4.500 W Heizlast folgt sofort ein Hochlast-Alarm.",
-                    "<strong>Offline-Fallback, Priorität &amp; Trockentest:</strong> Fällt beim Blackout zusätzlich die ViCare-Cloud aus und zieht die Vitocal laut lokalem Smart Meter Heizung &gt; 400 W, warnt der Hausmeister sofort per dringendem Push (ein lokaler Shelly-EVU-Sperrkontakt ist optional bereits vorbereitet). Im Notstromfall pausiert die Anwesenheits-Heizungsabsenkung automatisch. Im Bearbeitungsmodus stehen 3 manuelle Overrides (<em>Automatik</em>, <em>Heizen erzwingen</em>, <em>Standby erzwingen</em>) sowie ein gefahrloser <strong>Trockentest / Simulation</strong> ohne echte Schaltvorgänge bereit.",
+                    "<strong>Doppel-Erkennung &amp; Zustandsautomat:</strong> Erkennt Netzausfälle 100 % lokal über <em>Fronius GEN24 BackupMode</em> sowie Netzfrequenz/Netzleistung am Smart Meter (≥ 15 s). Nach der 90–120-Sek.-Umschaltpause (<code>UMSCHALTUNG</code>) hält der Hausmeister eine 20-Sek.-Durchsetzungsschleife (<code>NOTSTROM_AKTIV</code>), wartet auf den Neustart der Vitocal und setzt erst nach <strong>5 Min. stabilem Netz</strong> (<code>RUECKKEHR_HYSTERESE</code>) alle Werte sauber zurück.",
+                    "<strong>Dynamisches 3-Stufen-Modell &amp; Heizstab-Sicherheitsnetz:</strong> <em>Stufe 0 (Normal / Sonne)</em> lässt die Heizung normal laufen — da deine Warmwasserbereitung standardmäßig auf <em>Eco</em> (<code>efficient</code>) steht, bleibt der 8-kW-Heizstab ohnehin aus; sollte Warmwasser jemals manuell auf <em>Komfort</em> gestellt sein, stuft Stufe 0 es als Sicherheitsnetz automatisch auf <em>Eco</em> zurück. <em>Stufe 1 (Sparbetrieb)</em> schaltet Warmwasser auf <em>Aus</em> und Heizung auf <em>Reduziert</em> (<code>sleep</code>). <em>Stufe 2 (Not-Standby)</em> schaltet die Vitocal auf <em>Standby</em> (Kompressor aus, Frostschutz aktiv) und Warmwasser auf <em>Aus</em>. Rückstufungen erfolgen mit +10 % SoC-Hysterese; bei ≥ 4.500 W Heizlast warnt sofort ein Hochlast-Alarm.",
+                    "<strong>Offline-Fallback, Priorität &amp; Trockentest:</strong> Fällt beim Blackout die ViCare-Cloud aus und zieht die Vitocal laut lokalem Smart Meter Heizung &gt; 400 W, warnt der Hausmeister per dringendem Push (ein lokaler Shelly-EVU-Sperrkontakt ist optional vorbereitet). Im Notstromfall pausiert die Abwesenheits-Heizungsabsenkung automatisch. Im einklappbaren <strong>Trockentest / Simulation</strong> (Standard: Warmwasser <em>Eco</em>) prüfst du beliebige Szenarien ohne echte Schaltvorgänge.",
+                ],
+            },
+            {
+                "heading": "🎛️ Die 3 Notstrom-Steuermodi (Automatik · Normal · Not-Standby)",
+                "items": [
+                    "<strong>Wirkungsbereich:</strong> Die 3 Steuermodi (im Bearbeitungsmodus direkt in der Notstrom-Karte wählbar) greifen <strong>ausschließlich im aktiven Notstromfall</strong> — im normalen Netzbetrieb bleibt deine Vitocal immer unangetastet.",
+                    "<strong>🤖 Automatik (Standard):</strong> Der Hausmeister entscheidet im Notstromfall vollautomatisch zwischen Stufe 0, 1 und 2 anhand von BYD-SoC, PV-Leistung/Prognose, Außentemperatur und +10 %-Hysterese und stellt nach 5 Min. stabilem Stromnetz automatisch den Zustand vor dem Ausfall wieder her.",
+                    "<strong>▶️ Normal (Normalbetrieb erzwingen):</strong> Übersteuert die Automatik und hält die Vitocal im Notstromfall fest in <strong>Stufe 0 (regulärer Heiz- &amp; Warmwasserbetrieb)</strong> — selbst bei niedrigem BYD-SoC oder Frost. Eine aktive Drosselung (Stufe 1/2) wird sofort aufgehoben und eine ggf. gesetzte Shelly-EVU-Sperre gelöst. Gedacht für bewusste Ausnahmen (z. B. kurzes Aufheizen); <em>Achtung:</em> ohne PV entleert die Wärmepumpe den BYD-Speicher deutlich schneller. Danach wieder auf <em>🤖 Automatik</em> stellen.",
+                    "<strong>🛑 Not-Standby (Not-Standby erzwingen):</strong> Schaltet die Vitocal im Notstromfall sofort fest in <strong>Stufe 2 (Standby: Kompressor aus, Warmwasser Aus, Einmalladung abgebrochen)</strong> — unabhängig von BYD-SoC, PV-Leistung oder Wetter. Der interne Frostschutz der Vitocal bleibt aktiv; ein konfigurierter Shelly-EVU-Kontakt wird ausgelöst. Ideal bei absehbar langem Blackout, um maximale BYD-Laufzeit für Licht, Gefriertruhe und Router/USV zu sichern.",
                 ],
             },
             {
@@ -597,7 +612,7 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
             {
                 "heading": "🚿 Warmwasser & Auswertung",
                 "items": [
-                    "<strong>Warmwasser-Modi &amp; Heizstab-Regel:</strong> <em>Effizient</em> (Eco), <em>Komfort</em> oder <em>Aus</em> — plus <strong>Einmalige Aufladung (Boost)</strong>. Praxis-Erkenntnis: Bei dieser Vitocal 250-A springt der elektrische Heizstab nur an, wenn Warmwasser auf <em>Komfort</em> steht — im Notstromfall sperrt der Hausmeister diesen Modus daher schon ab Stufe 0.",
+                    "<strong>Warmwasser-Modi &amp; Heizstab-Regel:</strong> Standardmäßig läuft Warmwasser bei dir auf <em>Eco</em> (<code>efficient</code>) — in diesem Modus (und bei <em>Aus</em>) bleibt der elektrische Heizstab der Vitocal 250-A aus. Nur im Modus <em>Komfort</em> kann der Heizstab zuschalten; als Sicherheitsnetz begrenzt die Notstrom-Prozedur einen manuell gesetzten Komfort-Modus ab Stufe 0 zurück auf <em>Eco</em>.",
                     "<strong>Notstrom-Schutz &amp; Auswertung:</strong> Im Hausmeister überwacht die <em>Notstrom-Prozedur</em> lokal den Smart Meter Heizung (inkl. 4.500-W-Hochlast-Alarm und Cloud-Offline-Warnung) und regelt die Vitocal je nach BYD-SoC, Außentemperatur und PV-Prognose. Unten vergleicht die Auswertung Strom, Wärme und COP/JAZ zwischen aktuellem und letztem Winter.",
                 ],
             },

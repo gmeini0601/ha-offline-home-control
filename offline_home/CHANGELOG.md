@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.34.1
+- **Notstrom-Trockentest auf Warmwasser-Standard `Eco` umgestellt (`notstrom.py`, `main.py`, `app.js`):** Alle 4 Presets & Standardwerte der Simulation nutzen jetzt `Eco` (`efficient`) statt `Komfort`; Komfort bleibt als Sonderfall-Test im Dropdown wählbar.
+- **Hilfetext & Live-Hinweis für die 3 Notstrom-Steuermodi (`help_registry.py`, `app.js`, `styles.css`):** Eigener Hilfe-Abschnitt erklärt **`🤖 Automatik`**, **`▶️ Normal`** und **`🛑 Not-Standby`** ausführlich für UI und Offline Home KI; zusätzlich erscheint eine direkte Kurz-Erklärung unter den 3 Buttons in der Notstrom-Karte.
+
 ## 1.34.0
 - **Wetter- & jahreszeitabhängige Notstrom-Prozedur (GEN24 Full-Backup + Vitocal 250-A) (`notstrom.py`, `caretaker.py`, `controllers.py`, `main.py`, `app.js`, `styles.css`):** Lokale Doppel-Erkennung (`BackupMode` + Smart Meter), 20-Sek.-Enforcement-Loop, 3 dynamische Stufen mit +10 % SoC-Hysterese, Praxis-Heizstab-Sperre ab Stufe 0 (Warmwasser `Komfort` → `Effizient`), 4.500-W-Hochlast-Alarm, Cloud-Offline-Fallback inkl. optionalem Shelly-EVU-Kontakt, 5-Min.-Netz-Rückkehr-Hysterese, Override-Steuerung und gefahrloser **Trockentest / Simulation** im Hausmeister.
 - **Dauerhafter Fix für „Neu gefunden“-Geräte (`storage.py`, `main.py`, `app.js`, `styles.css`):** System-Kacheln (`Hausmeister`, `Rauchmelder`, `Home Assistant`, `Shelly Button`) werden nicht mehr fälschlich als `NEU` markiert und beim Start bereinigt; Öffnen oder Bearbeiten markiert Geräte sofort als gesehen (`POST /api/devices/{id}/seen`); *„Alle als gesehen markieren“* ist im Filter *„Neu gefunden“* immer sichtbar.

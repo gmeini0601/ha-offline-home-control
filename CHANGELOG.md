@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.34.1
+- **Notstrom-Trockentest & Warmwasser-Standard (`notstrom.py`, `main.py`, `app.js`):**
+  - Standard-Warmwasser-Modus in der Notstrom-Simulation und in allen 4 Trockentest-Presets auf **`Eco` (`efficient`)** umgestellt (entspricht dem realen Dauerbetrieb der Vitocal 250-A). *Komfort* bleibt als optionaler Sonderfall im Dropdown zum Testen des Heizstab-Sicherheitsnetzes auswählbar.
+  - Vitocal-KPI-Untertitel zeigt klar `🔒 Heizstab aus` bei Eco/Aus bzw. `⚠️ Heizstab möglich` bei Komfort.
+- **Ausführliche Erklärung der 3 Notstrom-Steuermodi (`help_registry.py`, `app.js`, `styles.css`):**
+  - Neuer eigener Hilfe-Abschnitt **„🎛️ Die 3 Notstrom-Steuermodi (Automatik · Normal · Not-Standby)“** in `help_registry.py` (UI-`?`-Hilfe & Offline Home KI) mit klarer Abgrenzung, Wirkungsbereich (greift nur im aktiven Notstromfall), Folgen für BYD-Akku/EVU-Sperre und Einsatzempfehlung.
+  - Direkte kontextuelle Kurz-Erklärung unter den 3 Steuermodus-Buttons (`🤖 Automatik`, `▶️ Normal`, `🛑 Not-Standby`) plus Tooltips direkt in der Hausmeister-Notstrom-Karte.
+
 ## 1.34.0
 - **Wetter- & jahreszeitabhängige Notstrom-Prozedur für Fronius GEN24 Full-Backup & Viessmann Vitocal 250-A (`notstrom.py`, `caretaker.py`, `controllers.py`, `main.py`, `app.js`, `styles.css`):**
   - **100 % lokale Doppel-Erkennung & Zustandsautomat:** Erkennt Netzausfälle über `GEN24 BackupMode` (lokale Solar-API & HA) plausibilisiert mit Netzfrequenz/Netzleistung am Smart Meter (`≥ 15 s`), zeigt während der 90–120-Sek.-Umschaltpause den Vorwarnzustand `UMSCHALTUNG`, beschleunigt den Hausmeister-Loop im Notstromfall automatisch auf **20 Sek.** (Enforcement-Loop gegen Vitocal-Neustart) und setzt nach **5 Min. stabilem Netz** (`RUECKKEHR_HYSTERESE`) alle gespeicherten Originalwerte sauber zurück.

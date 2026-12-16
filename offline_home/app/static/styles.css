@@ -10334,6 +10334,20 @@ html[data-theme="light"] .ha-sys-pin-input {
   color: var(--text-secondary);
 }
 
+.ct-ns-override-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+.ct-ns-override-wrap .ct-ns-override-row {
+  margin-bottom: 0;
+}
+.ct-ns-override-hint {
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
 .ct-ns-override-row {
   display: flex;
   align-items: center;

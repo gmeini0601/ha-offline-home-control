@@ -10607,7 +10607,10 @@ def test_notstrom_priority_over_presence_heating_and_simulation_dry_run() -> Non
     assert res["notstrom"]["state"] == "NOTSTROM_AKTIV"
     assert any(f["id"] == "notstrom_guard" and f["severity"] == "critical" for f in res["findings"])
 
-    # Dry-run simulation tests
+    # Dry-run simulation tests (default ww_betriebsart is Eco = "efficient")
+    sim_default = simulate_notstrom_scenario(cfg=default_notstrom_config())
+    assert sim_default["inputs"]["ww_betriebsart"] == "efficient"
+
     sim_sun = simulate_notstrom_scenario(
         cfg=default_notstrom_config(),
         soc_pct=82,
@@ -10635,7 +10638,7 @@ def test_notstrom_priority_over_presence_heating_and_simulation_dry_run() -> Non
     assert sim_blackout["stage"] == 2
     assert sim_blackout["cloud_fallback_active"] is True
 
-    # Offline voice queries: status + help
+    # Offline voice queries: status + help + 3 control modes
     ct_dev = Device(
         id="ha_caretaker:main",
         ip="127.0.0.1",
@@ -10661,6 +10664,10 @@ def test_notstrom_priority_over_presence_heating_and_simulation_dry_run() -> Non
     q_help = parse_voice_command_offline("Wie funktioniert die Notstrom-Prozedur?", [ct_dev])
     assert q_help.intent == "query"
     assert "Notstrom" in q_help.reply or "Heizstab" in q_help.reply
+
+    q_modes = parse_voice_command_offline("Erkläre die Notstrom-Steuermodi Automatik Normal Not-Standby", [ct_dev])
+    assert q_modes.intent == "query"
+    assert "Automatik" in q_modes.reply or "Not-Standby" in q_modes.reply
 
 
 @pytest.mark.asyncio

@@ -12019,7 +12019,7 @@
     forecast_kwh: 3.0,
     vitocal_live_w: 2400,
     vicare_online: true,
-    ww_betriebsart: "efficient_with_min_comfort",
+    ww_betriebsart: "efficient",
     override_mode: "auto",
   };
   const NOTSTROM_SIM_PRESETS = {
@@ -12030,7 +12030,7 @@
       forecast_kwh: 3.0,
       vitocal_live_w: 2400,
       vicare_online: true,
-      ww_betriebsart: "efficient_with_min_comfort",
+      ww_betriebsart: "efficient",
       override_mode: "auto",
     },
     winter_cloudy: {
@@ -12050,7 +12050,7 @@
       forecast_kwh: 28.0,
       vitocal_live_w: 1500,
       vicare_online: true,
-      ww_betriebsart: "efficient_with_min_comfort",
+      ww_betriebsart: "efficient",
       override_mode: "auto",
     },
     blackout_offline: {
@@ -12237,14 +12237,22 @@
         : "";
 
     const curOv = String(ns.override_mode || "auto");
+    const ovHintMap = {
+      auto: "Automatik (Standard): regelt im Notstrom dynamisch nach BYD-SoC, PV & Außentemperatur (Stufe 0–2).",
+      force_normal: "Normal erzwingen: hält im Notstrom Heizung & Warmwasser ungedrosselt an (Stufe 0) — Achtung: höherer Akkuverbrauch!",
+      force_standby: "Not-Standby erzwingen: schaltet im Notstrom sofort auf Vitocal Standby + WW Aus (Stufe 2, Frostschutz bleibt aktiv).",
+    };
     const overrideHtml = `
-      <div class="ct-ns-override-row admin-only">
-        <span class="ct-ns-override-lbl">Steuer-Modus:</span>
-        <div class="ct-ns-override-btns">
-          <button type="button" class="caretaker-mini-btn ${curOv === "auto" ? "is-active" : ""}" data-ct-ns-override="auto" ${notstromOverrideBusy ? "disabled" : ""}>🤖 Automatik</button>
-          <button type="button" class="caretaker-mini-btn ${curOv === "force_normal" ? "is-active" : ""}" data-ct-ns-override="force_normal" ${notstromOverrideBusy ? "disabled" : ""}>▶️ Normal</button>
-          <button type="button" class="caretaker-mini-btn ${curOv === "force_standby" ? "is-active is-danger" : ""}" data-ct-ns-override="force_standby" ${notstromOverrideBusy ? "disabled" : ""}>🛑 Not-Standby</button>
+      <div class="ct-ns-override-wrap admin-only">
+        <div class="ct-ns-override-row">
+          <span class="ct-ns-override-lbl">Steuer-Modus (im Notstrom):</span>
+          <div class="ct-ns-override-btns">
+            <button type="button" class="caretaker-mini-btn ${curOv === "auto" ? "is-active" : ""}" data-ct-ns-override="auto" title="Dynamische 3-Stufen-Automatik nach BYD-SoC, PV &amp; Wetter" ${notstromOverrideBusy ? "disabled" : ""}>🤖 Automatik</button>
+            <button type="button" class="caretaker-mini-btn ${curOv === "force_normal" ? "is-active" : ""}" data-ct-ns-override="force_normal" title="Vitocal im Notstrom ungedrosselt in Stufe 0 (Heizen) laufen lassen" ${notstromOverrideBusy ? "disabled" : ""}>▶️ Normal</button>
+            <button type="button" class="caretaker-mini-btn ${curOv === "force_standby" ? "is-active is-danger" : ""}" data-ct-ns-override="force_standby" title="Vitocal im Notstrom sofort in Stufe 2 (Standby, Kompressor &amp; WW Aus) schalten" ${notstromOverrideBusy ? "disabled" : ""}>🛑 Not-Standby</button>
+          </div>
         </div>
+        <div class="ct-ns-override-hint">${escapeHtml(ovHintMap[curOv] || ovHintMap.auto)}</div>
       </div>
     `;
 
@@ -12299,7 +12307,11 @@
           <div class="ct-ns-kpi">
             <span class="ct-ns-kpi-lbl">Vitocal Live</span>
             <strong class="ct-ns-kpi-val">${escapeHtml(vitWTxt)}</strong>
-            <span class="ct-ns-kpi-sub">WW: ${escapeHtml(wwLabel)} · 🔒 Heizstab</span>
+            <span class="ct-ns-kpi-sub">WW: ${escapeHtml(wwLabel)} · ${
+              vit.ww_betriebsart === "efficient_with_min_comfort"
+                ? "⚠️ Heizstab möglich"
+                : "🔒 Heizstab aus"
+            }</span>
           </div>
           <div class="ct-ns-kpi">
             <span class="ct-ns-kpi-lbl">PV &amp; Wetter</span>
@@ -12346,8 +12358,8 @@
               <label class="caretaker-field">
                 <span>WW-Modus (Ist)</span>
                 <select data-ct-ns-sim-str="ww_betriebsart">
-                  <option value="efficient_with_min_comfort" ${notstromSimInputs.ww_betriebsart === "efficient_with_min_comfort" ? "selected" : ""}>Komfort (Heizstab aktivierbar)</option>
-                  <option value="efficient" ${notstromSimInputs.ww_betriebsart === "efficient" ? "selected" : ""}>Eco (efficient)</option>
+                  <option value="efficient" ${notstromSimInputs.ww_betriebsart === "efficient" ? "selected" : ""}>Eco (Standard – kein Heizstab)</option>
+                  <option value="efficient_with_min_comfort" ${notstromSimInputs.ww_betriebsart === "efficient_with_min_comfort" ? "selected" : ""}>Komfort (Sonderfall: Heizstab aktivierbar)</option>
                   <option value="off" ${notstromSimInputs.ww_betriebsart === "off" ? "selected" : ""}>Aus (off)</option>
                 </select>
               </label>

@@ -1258,7 +1258,7 @@ def simulate_notstrom_scenario(
     load_w: float | None = None,
     vitocal_live_w: float = 2400.0,
     vicare_online: bool = True,
-    ww_betriebsart: str = "efficient_with_min_comfort",
+    ww_betriebsart: str = "efficient",
     override_mode: str | None = None,
 ) -> dict[str, Any]:
     """Pure dry-run simulation for the UI test panel — NEVER mutates runtime or switches real devices."""
