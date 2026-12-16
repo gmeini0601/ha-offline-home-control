@@ -11013,6 +11013,75 @@ def test_byd_perspectives_vitocal_report_and_backup_archive(tmp_path: Path) -> N
         assert "solarweb/sample.csv" in names
 
 
+def test_vitocal_schedules_validation_and_cloud_sync_lock() -> None:
+    from app.vitocal_provider import (
+        DEFAULT_HEATING_SCHEDULE,
+        VitocalSyncLock,
+        convert_heating_to_dhw_schedule,
+        validate_and_normalize_schedule,
+    )
+
+    # 1) Schedule validation & overlap / step guards
+    norm = validate_and_normalize_schedule(DEFAULT_HEATING_SCHEDULE, kind="heating")
+    assert len(norm["mon"]) == 3
+    assert norm["mon"][0]["position"] == 0
+    assert norm["mon"][2]["mode"] == "comfort"
+
+    with pytest.raises(ValueError):
+        validate_and_normalize_schedule(
+            {
+                "mon": [
+                    {"start": "06:00", "end": "10:00", "mode": "normal"},
+                    {"start": "09:30", "end": "12:00", "mode": "comfort"},
+                ]
+            },
+            kind="heating",
+        )
+
+    with pytest.raises(ValueError):
+        validate_and_normalize_schedule(
+            {"mon": [{"start": "06:05", "end": "08:00", "mode": "on"}]},
+            kind="dhw",
+        )
+
+    # 2) Convert heating -> DHW merges adjacent windows
+    dhw = convert_heating_to_dhw_schedule(norm)
+    assert len(dhw["mon"]) == 2
+    assert dhw["mon"][0]["start"] == "04:00"
+    assert dhw["mon"][0]["end"] == "07:00"
+    assert dhw["mon"][1]["start"] == "15:30"
+    assert dhw["mon"][1]["end"] == "22:40"
+    assert dhw["sat"] == [{"start": "06:00", "end": "23:00", "mode": "on", "position": 0}]
+
+    # 3) VitocalSyncLock optimistic UI vs confirmation vs open3e bypass
+    lock = VitocalSyncLock(ttl_seconds=90.0)
+    lock.set_pending("operating_mode", "standby", provider_mode="vicare_cloud", label="Betriebsmodus")
+    # Old polled value still returns standby with pending badge
+    snap_pending = lock.apply_to_live_snapshot(
+        {"operating_mode": "heating", "ww_mode": "efficient"},
+        provider_mode="vicare_cloud",
+    )
+    assert snap_pending["operating_mode"] == "standby"
+    assert "operating_mode" in snap_pending["pending_sync"]
+
+    # Once Cloud catches up to standby, lock clears cleanly
+    snap_confirmed = lock.apply_to_live_snapshot(
+        {"operating_mode": "standby", "ww_mode": "efficient"},
+        provider_mode="vicare_cloud",
+    )
+    assert snap_confirmed["operating_mode"] == "standby"
+    assert "operating_mode" not in snap_confirmed["pending_sync"]
+
+    # In open3e_mqtt mode, cloud locks do not hold stale optimistic overrides
+    lock.set_pending("operating_mode", "standby", provider_mode="open3e_mqtt")
+    snap_local = lock.apply_to_live_snapshot(
+        {"operating_mode": "heating"},
+        provider_mode="open3e_mqtt",
+    )
+    assert snap_local["operating_mode"] == "heating"
+    assert snap_local["pending_sync"] == {}
+
+
 
 
 

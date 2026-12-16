@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.37.0
+- **ViCare-Klon: Wochen-Zeitprogramme Heizung & Warmwasser, Hysterese & Hygieneprogramm (`vitocal_provider.py`, `energy_portal.js`, `main.py`, `styles.css`):**
+  - **Zeitprogramm Heizung (Mo–So, 24h-Zeitleiste):** Temperatur-Stufen **Reduziert** (`18 °C`), **Normal** (`20 °C`) und **Komfort** (`22 °C`), farbig codierte 24h-Zeitbalken im 10-Minuten-Raster (bis zu 4 Fenster/Tag), Tages-Editor, **Tag kopieren** (*Mo–Fr / Sa–So / Alle / Einzeltage*) sowie **Zurücksetzen** über `heating.circuits.1.heating.schedule`.
+  - **Zeitprogramm Warmwasser, Hysterese & Hygiene (Mo–So):** Wunschtemperatur, Betriebsart (`Eco` / `Komfort` / `Aus`), **Ein- & Ausschalt-Hysterese** (`number.e3_vitocal_ww_hystereseschalter_ein/aus`), **Hygieneprogramm / Legionellenschutz** (`heating.dhw.hygiene`, `.trigger`, `.temperature.hygiene` wöchentlich/täglich), **Tag kopieren** sowie **„Zeitprogramm für Heizkreis übernehmen“** (wandelt Heizfenster automatisch in kombinierte WW-Freigaben um).
+  - Sauber gekapselt über `VitocalScheduleService` — liest/schreibt im Übergangsbetrieb über die Viessmann IoT v2 API und schaltet beim späteren Wechsel auf **Lokal CAN (`open3e` / MQTT)** nahtlos um.
+- **Optimistic UI & Cloud-Sync-Lock gegen 60–90 s ViCare-Verzögerung (`vitocal_provider.py`, `energy_portal.py`, `main.py`, `energy_portal.js`):**
+  - `VitocalSyncLock` hält neu gesetzte Zielwerte (Modi, Temperaturen, Hysterese, Hygiene, Zeitprogramme) im `vicare_cloud`-Betrieb bis zur echten Bestätigung (max. 110 s) aktiv gegen ältere Polling-Werte und stößt im Hintergrund gezielte `homeassistant.update_entity`-Refreshes an.
+  - Zeigt am betroffenen Regler/Zeitprogramm ein dezentes **`⏳ Cloud-Sync läuft…`**-Badge; im Modus **`open3e_mqtt`** greift sofort wieder Echtzeit-Bestätigung ohne Cloud-Sperrzeit.
+
 ## 1.36.1
 - **Fix HA-Recorder Außentemperatur-Backfill (`cloud_migration.py`):** Korrigiert den Signatur-Aufruf an `HomeAssistantClient.fetch_statistics(...)` für `sensor.e3_vitocal_aussentemperatur` (Stunden- & Tageswerte ab `2025-05-31`) und füllt verbleibende HA-Aufzeichnungslücken (`2025-06` sowie `2025-09..2026-02`) lückenlos aus dem Open-Meteo-Archiv auf.
 

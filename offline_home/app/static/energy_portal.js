@@ -64,6 +64,17 @@
     },
     loading: false,
     ctrlBusy: false,
+    schedData: null,
+    schedTab: "heating", // "heating" | "dhw"
+    schedLoading: false,
+    schedBusy: false,
+    schedEditDay: null, // "mon".."sun" | null
+    schedDraft: { heating: null, dhw: null },
+    schedDirty: { heating: false, dhw: false },
+    schedCopyTargets: {},
+    schedConfirmReset: null, // "heating" | "dhw" | null
+    hygieneDraft: null,
+    hygieneDirty: false,
     tariffEditorOpen: false,
     tariffDraft: [],
     providerEditorOpen: false,
@@ -273,6 +284,33 @@
     }
   }
 
+  function cloneSched(obj) {
+    return obj ? JSON.parse(JSON.stringify(obj)) : null;
+  }
+
+  async function loadVitocalSchedules(silent = false) {
+    if (!silent) {
+      ep.schedLoading = true;
+      render();
+    }
+    try {
+      const resp = await fetch("./api/energy/vitocal/schedules");
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const d = await resp.json();
+      ep.schedData = d;
+      if (!ep.schedDirty.heating) ep.schedDraft.heating = cloneSched(d.heating_schedule);
+      if (!ep.schedDirty.dhw) ep.schedDraft.dhw = cloneSched(d.dhw_schedule);
+      if (!ep.hygieneDirty && d.hygiene) ep.hygieneDraft = { ...d.hygiene };
+    } catch (err) {
+      if (!silent) toast(`Zeitprogramme laden fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      ep.schedLoading = false;
+      if (!silent || (!ep.scrubActive && !isUserEditingForm())) {
+        render();
+      }
+    }
+  }
+
   function isUserEditingForm() {
     const active = document.activeElement;
     if (!active || !elBody.contains(active)) return false;
@@ -281,12 +319,25 @@
 
   async function refreshCurrentTab(silent = true) {
     if (!ep.open) return;
-    if (silent && (ep.scrubActive || isUserEditingForm() || ep.tariffEditorOpen || ep.backupSetupOpen)) {
+    if (
+      silent &&
+      (ep.scrubActive ||
+        isUserEditingForm() ||
+        ep.tariffEditorOpen ||
+        ep.backupSetupOpen ||
+        ep.schedEditDay !== null ||
+        ep.schedDirty.heating ||
+        ep.schedDirty.dhw ||
+        ep.hygieneDirty)
+    ) {
       return;
     }
     if (ep.tab === "solar") await loadSolar(silent);
     else {
       await loadVitocal(silent);
+      if (!ep.schedData || (ep.vitocalData && ep.vitocalData.live && Object.keys(ep.vitocalData.live.pending_sync || {}).length > 0)) {
+        await loadVitocalSchedules(true);
+      }
       if (ep.vitocalView === "report" && !ep.reportData) {
         await loadVitocalReport(silent);
       }
@@ -1747,6 +1798,408 @@
     `;
   }
 
+  function renderSyncBadge(pendObj, ...keys) {
+    if (!pendObj) return "";
+    const active = keys.find((k) => Boolean(pendObj[k]));
+    if (!active) return "";
+    const info = pendObj[active] || {};
+    const sec = info.remaining_s ? ` (~${info.remaining_s} s)` : "";
+    return `<span class="ep-sync-badge" title="${esc(info.label || active)}: Wartet auf Rückmeldung der Viessmann-Cloud">⏳ Cloud-Sync läuft…${sec}</span>`;
+  }
+
+  function hhmmToMins(s) {
+    const [h, m] = String(s || "00:00").split(":").map(Number);
+    return (h || 0) * 60 + (m || 0);
+  }
+
+  function renderTimeSelectOptions(selectedVal, { allow24 = true, stepMin = 10 } = {}) {
+    const opts = [];
+    const maxMin = allow24 ? 1440 : 1430;
+    for (let m = 0; m <= maxMin; m += stepMin) {
+      const val = `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+      opts.push(`<option value="${val}" ${val === selectedVal ? "selected" : ""}>${val}</option>`);
+    }
+    return opts.join("");
+  }
+
+  function renderVitocalSchedulesCard(lv, prov) {
+    const ro = isFamilyMode();
+    const sd = ep.schedData;
+    const pend = { ...(lv.pending_sync || {}), ...((sd && sd.pending_sync) || {}) };
+    const isCloud = (prov.mode || "vicare_cloud") === "vicare_cloud";
+
+    if (ep.schedLoading && !sd) {
+      return `
+        <div class="detail-section ep-card">
+          <div class="detail-section-head">
+            <span class="detail-section-title">🗓️ Wochen-Zeitprogramme (Heizung &amp; Warmwasser)</span>
+          </div>
+          <div class="ep-loading">⏳ Lade Zeitprogramme, Hysterese &amp; Hygieneprogramm…</div>
+        </div>
+      `;
+    }
+
+    const kind = ep.schedTab === "dhw" ? "dhw" : "heating";
+    const sched = (ep.schedDraft[kind]) || (sd && (kind === "heating" ? sd.heating_schedule : sd.dhw_schedule)) || {};
+    const daysMeta = [
+      ["mon", "Mo"],
+      ["tue", "Di"],
+      ["wed", "Mi"],
+      ["thu", "Do"],
+      ["fri", "Fr"],
+      ["sat", "Sa"],
+      ["sun", "So"],
+    ];
+    const hygDayLabels = {
+      Mon: "Montag",
+      Tue: "Dienstag",
+      Wed: "Mittwoch",
+      Thu: "Donnerstag",
+      Fri: "Freitag",
+      Sat: "Samstag",
+      Sun: "Sonntag",
+    };
+
+    const redTemp = typeof lv.reduced_temp_c === "number" ? Math.round(lv.reduced_temp_c) : 18;
+    const normTemp = typeof lv.normal_temp_c === "number" ? Math.round(lv.normal_temp_c) : 20;
+    const comfTemp = typeof lv.comfort_temp_c === "number" ? Math.round(lv.comfort_temp_c) : 22;
+    const wwTarget = typeof lv.ww_target_c === "number" ? Math.round(lv.ww_target_c) : 48;
+    const hysOn = typeof lv.ww_hysteresis_on_k === "number" ? lv.ww_hysteresis_on_k : 5.0;
+    const hysOff = typeof lv.ww_hysteresis_off_k === "number" ? lv.ww_hysteresis_off_k : 0.0;
+    const wwOptions = Array.isArray(lv.ww_modes) && lv.ww_modes.length ? lv.ww_modes : ["efficient", "efficient_with_min_comfort", "off"];
+    const wwModeLabels = { efficient: "Eco", efficient_with_min_comfort: "Komfort", off: "Aus" };
+    const hyg = ep.hygieneDraft || (sd && sd.hygiene) || {
+      enabled: true,
+      active: false,
+      mode: "weekly",
+      weekday: "Wed",
+      start_hour: 2,
+      start_minute: 30,
+      target_temp_c: 60,
+    };
+    const hygTimeStr = `${String(hyg.start_hour ?? 2).padStart(2, "0")}:${String(hyg.start_minute ?? 30).padStart(2, "0")}`;
+
+    const topSettingsHtml =
+      kind === "heating"
+        ? `
+          <div class="ep-sched-temps-grid">
+            <div class="ep-stepper-card ep-temp-lvl is-reduced">
+              <div class="ep-ctrl-head-row">
+                <span class="ep-ctrl-lbl">🔵 Reduziert</span>
+                ${renderSyncBadge(pend, "reduced_temp_c")}
+              </div>
+              <div class="temp-stepper">
+                <button type="button" class="temp-step-btn" data-ep-vc-act="reduced_temp" data-ep-vc-val="${Math.max(10, redTemp - 1)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>−</button>
+                <div class="temp-step-center"><div class="temp-step-target">${redTemp} °C</div></div>
+                <button type="button" class="temp-step-btn" data-ep-vc-act="reduced_temp" data-ep-vc-val="${Math.min(24, redTemp + 1)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>+</button>
+              </div>
+            </div>
+            <div class="ep-stepper-card ep-temp-lvl is-normal">
+              <div class="ep-ctrl-head-row">
+                <span class="ep-ctrl-lbl">🟢 Normal</span>
+                ${renderSyncBadge(pend, "normal_temp_c")}
+              </div>
+              <div class="temp-stepper">
+                <button type="button" class="temp-step-btn" data-ep-vc-act="normal_temp" data-ep-vc-val="${Math.max(14, normTemp - 1)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>−</button>
+                <div class="temp-step-center"><div class="temp-step-target">${normTemp} °C</div></div>
+                <button type="button" class="temp-step-btn" data-ep-vc-act="normal_temp" data-ep-vc-val="${Math.min(26, normTemp + 1)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>+</button>
+              </div>
+            </div>
+            <div class="ep-stepper-card ep-temp-lvl is-comfort">
+              <div class="ep-ctrl-head-row">
+                <span class="ep-ctrl-lbl">🟠 Komfort</span>
+                ${renderSyncBadge(pend, "comfort_temp_c")}
+              </div>
+              <div class="temp-stepper">
+                <button type="button" class="temp-step-btn" data-ep-vc-act="comfort_temp" data-ep-vc-val="${Math.max(14, comfTemp - 1)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>−</button>
+                <div class="temp-step-center"><div class="temp-step-target">${comfTemp} °C</div></div>
+                <button type="button" class="temp-step-btn" data-ep-vc-act="comfort_temp" data-ep-vc-val="${Math.min(28, comfTemp + 1)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>+</button>
+              </div>
+            </div>
+          </div>
+        `
+        : `
+          <div class="ep-sched-temps-grid">
+            <div class="ep-stepper-card">
+              <div class="ep-ctrl-head-row">
+                <span class="ep-ctrl-lbl">🚿 Wunschtemperatur</span>
+                ${renderSyncBadge(pend, "ww_target_c")}
+              </div>
+              <div class="temp-stepper">
+                <button type="button" class="temp-step-btn" data-ep-vc-act="ww_target_temp" data-ep-vc-val="${Math.max(30, wwTarget - 1)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>−</button>
+                <div class="temp-step-center"><div class="temp-step-target">${wwTarget} °C</div></div>
+                <button type="button" class="temp-step-btn" data-ep-vc-act="ww_target_temp" data-ep-vc-val="${Math.min(60, wwTarget + 1)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>+</button>
+              </div>
+            </div>
+            <div class="ep-stepper-card">
+              <div class="ep-ctrl-head-row">
+                <span class="ep-ctrl-lbl">↕️ Einschalt-Hysterese</span>
+                ${renderSyncBadge(pend, "ww_hysteresis_on_k")}
+              </div>
+              <div class="temp-stepper">
+                <button type="button" class="temp-step-btn" data-ep-vc-act="ww_hysteresis_on" data-ep-vc-val="${Math.max(1.0, Number((hysOn - 0.5).toFixed(1)))}" ${ro || ep.ctrlBusy ? "disabled" : ""}>−</button>
+                <div class="temp-step-center"><div class="temp-step-target">${fmtNum(hysOn, 1)} K</div><div class="temp-step-current">Start bei ${fmtNum(wwTarget - hysOn, 1)} °C</div></div>
+                <button type="button" class="temp-step-btn" data-ep-vc-act="ww_hysteresis_on" data-ep-vc-val="${Math.min(10.0, Number((hysOn + 0.5).toFixed(1)))}" ${ro || ep.ctrlBusy ? "disabled" : ""}>+</button>
+              </div>
+            </div>
+            <div class="ep-stepper-card">
+              <div class="ep-ctrl-head-row">
+                <span class="ep-ctrl-lbl">⏹ Ausschalt-Hysterese</span>
+                ${renderSyncBadge(pend, "ww_hysteresis_off_k")}
+              </div>
+              <div class="temp-stepper">
+                <button type="button" class="temp-step-btn" data-ep-vc-act="ww_hysteresis_off" data-ep-vc-val="${Math.max(0.0, Number((hysOff - 0.5).toFixed(1)))}" ${ro || ep.ctrlBusy ? "disabled" : ""}>−</button>
+                <div class="temp-step-center"><div class="temp-step-target">${fmtNum(hysOff, 1)} K</div><div class="temp-step-current">Stopp bei ${fmtNum(wwTarget + hysOff, 1)} °C</div></div>
+                <button type="button" class="temp-step-btn" data-ep-vc-act="ww_hysteresis_off" data-ep-vc-val="${Math.min(2.5, Number((hysOff + 0.5).toFixed(1)))}" ${ro || ep.ctrlBusy ? "disabled" : ""}>+</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="ep-ctrl-row" style="margin-top:8px">
+            <div class="ep-ctrl-head-row">
+              <span class="ep-ctrl-lbl">Betriebsart Warmwasser</span>
+              ${renderSyncBadge(pend, "ww_mode")}
+            </div>
+            <div class="detail-pill-row">
+              ${wwOptions
+                .map(
+                  (wm) =>
+                    `<button type="button" class="detail-pill ${lv.ww_mode === wm ? "active" : ""}" data-ep-vc-act="ww_mode" data-ep-vc-val="${esc(wm)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>${esc(wwModeLabels[wm] || wm)}</button>`
+                )
+                .join("")}
+            </div>
+          </div>
+
+          <div class="ep-subcard ep-hygiene-box">
+            <div class="detail-section-head">
+              <span class="detail-section-title">🦠 Hygieneprogramm (Legionellenschutz)</span>
+              <div class="ep-head-badges">
+                ${renderSyncBadge(pend, "hygiene")}
+                <span class="caretaker-pill ${hyg.active ? "is-warn" : hyg.enabled ? "is-ok" : "is-neutral"}">${hyg.active ? "🔥 Läuft gerade" : hyg.enabled ? "Aktiviert" : "Aus"}</span>
+              </div>
+            </div>
+            <div class="ep-hygiene-grid">
+              <label class="ep-hyg-field">
+                <span>Status</span>
+                <button type="button" class="detail-pill ${hyg.enabled ? "active" : ""}" data-ep-hyg-toggle="1" ${ro || ep.schedBusy ? "disabled" : ""}>${hyg.enabled ? "✅ Aktiviert" : "⏸ Ausgeschaltet"}</button>
+              </label>
+              <label class="ep-hyg-field">
+                <span>Zieltemperatur</span>
+                <select data-ep-hyg-field="target_temp_c" ${ro || ep.schedBusy ? "disabled" : ""}>
+                  ${[55, 60, 62, 65, 68, 70].map((t) => `<option value="${t}" ${Number(hyg.target_temp_c) === t ? "selected" : ""}>${t} °C</option>`).join("")}
+                </select>
+              </label>
+              <label class="ep-hyg-field">
+                <span>Intervall</span>
+                <select data-ep-hyg-field="mode" ${ro || ep.schedBusy ? "disabled" : ""}>
+                  <option value="weekly" ${hyg.mode === "weekly" ? "selected" : ""}>Wöchentlich</option>
+                  <option value="daily" ${hyg.mode === "daily" ? "selected" : ""}>Täglich</option>
+                </select>
+              </label>
+              ${
+                hyg.mode !== "daily"
+                  ? `<label class="ep-hyg-field">
+                      <span>Wochentag</span>
+                      <select data-ep-hyg-field="weekday" ${ro || ep.schedBusy ? "disabled" : ""}>
+                        ${Object.entries(hygDayLabels)
+                          .map(([wk, lbl]) => `<option value="${wk}" ${String(hyg.weekday).toLowerCase() === wk.toLowerCase() ? "selected" : ""}>${lbl}</option>`)
+                          .join("")}
+                      </select>
+                    </label>`
+                  : ""
+              }
+              <label class="ep-hyg-field">
+                <span>Startzeit</span>
+                <select data-ep-hyg-field="time" ${ro || ep.schedBusy ? "disabled" : ""}>
+                  ${renderTimeSelectOptions(hygTimeStr, { allow24: false, stepMin: 10 })}
+                </select>
+              </label>
+              ${
+                !ro
+                  ? `<div class="ep-hyg-save">
+                      <button type="button" class="detail-pill ${ep.hygieneDirty ? "active" : ""}" data-ep-action="save-hygiene" ${ep.schedBusy ? "disabled" : ""}>💾 Hygiene speichern</button>
+                    </div>`
+                  : ""
+              }
+            </div>
+          </div>
+        `;
+
+    const timelineRowsHtml = daysMeta
+      .map(([dayKey, dayShort]) => {
+        const entries = Array.isArray(sched[dayKey]) ? sched[dayKey] : [];
+        const isEditing = ep.schedEditDay === dayKey;
+        const segmentsHtml = entries
+          .map((e) => {
+            const sMin = hhmmToMins(e.start);
+            const eMin = hhmmToMins(e.end);
+            const leftPct = ((sMin / 1440) * 100).toFixed(2);
+            const widthPct = Math.max(1.2, ((eMin - sMin) / 1440) * 100).toFixed(2);
+            const cls = kind === "dhw" ? "is-dhw" : e.mode === "comfort" ? "is-comfort" : "is-normal";
+            const lbl = widthPct >= 14 ? `${e.start}–${e.end}` : "";
+            return `<div class="ep-tl-seg ${cls}" style="left:${leftPct}%;width:${widthPct}%" title="${esc(e.start)}–${esc(e.end)} (${esc(e.mode)})"><span>${esc(lbl)}</span></div>`;
+          })
+          .join("");
+        const summaryTxt = entries.length
+          ? entries.map((e) => `${e.start}–${e.end}${kind === "heating" ? (e.mode === "comfort" ? " K" : " N") : ""}`).join(" · ")
+          : kind === "heating"
+            ? "Durchgehend Reduziert"
+            : "Keine Freigabe (Aus)";
+
+        const editorHtml = isEditing
+          ? `<div class="ep-sched-day-editor">
+              <div class="ep-sched-slots">
+                ${
+                  entries.length
+                    ? entries
+                        .map(
+                          (slot, sIdx) => `
+                          <div class="ep-sched-slot-row">
+                            <select data-ep-slot-day="${dayKey}" data-ep-slot-idx="${sIdx}" data-ep-slot-field="start" ${ro ? "disabled" : ""}>
+                              ${renderTimeSelectOptions(slot.start, { allow24: false, stepMin: 10 })}
+                            </select>
+                            <span>bis</span>
+                            <select data-ep-slot-day="${dayKey}" data-ep-slot-idx="${sIdx}" data-ep-slot-field="end" ${ro ? "disabled" : ""}>
+                              ${renderTimeSelectOptions(slot.end, { allow24: true, stepMin: 10 })}
+                            </select>
+                            ${
+                              kind === "heating"
+                                ? `<select data-ep-slot-day="${dayKey}" data-ep-slot-idx="${sIdx}" data-ep-slot-field="mode" ${ro ? "disabled" : ""}>
+                                    <option value="normal" ${slot.mode === "normal" ? "selected" : ""}>Normal (${normTemp} °C)</option>
+                                    <option value="comfort" ${slot.mode === "comfort" ? "selected" : ""}>Komfort (${comfTemp} °C)</option>
+                                  </select>`
+                                : `<span class="ep-slot-mode-tag">Freigabe (${wwTarget} °C)</span>`
+                            }
+                            ${
+                              !ro
+                                ? `<button type="button" class="caretaker-mini-btn is-danger" data-ep-slot-del="${dayKey}:${sIdx}" title="Fenster entfernen">✕</button>`
+                                : ""
+                            }
+                          </div>`
+                        )
+                        .join("")
+                    : `<p class="ep-muted-note">Für ${esc(dayShort)} sind keine Zeitfenster aktiv.</p>`
+                }
+              </div>
+
+              ${
+                !ro
+                  ? `<div class="ep-sched-copy-bar">
+                      ${
+                        entries.length < 4
+                          ? `<button type="button" class="caretaker-mini-btn" data-ep-slot-add="${dayKey}">+ Zeitfenster (${entries.length}/4)</button>`
+                          : ""
+                      }
+                      <span class="ep-copy-lbl">Tag kopieren nach:</span>
+                      <button type="button" class="caretaker-mini-btn" data-ep-copy-preset="workdays:${dayKey}">Mo–Fr</button>
+                      <button type="button" class="caretaker-mini-btn" data-ep-copy-preset="weekend:${dayKey}">Sa–So</button>
+                      <button type="button" class="caretaker-mini-btn" data-ep-copy-preset="all:${dayKey}">Alle Tage</button>
+                    </div>
+                    <div class="ep-sched-copy-days">
+                      ${daysMeta
+                        .filter(([dk]) => dk !== dayKey)
+                        .map(
+                          ([dk, dl]) => `
+                          <label class="ep-copy-chk">
+                            <input type="checkbox" data-ep-copy-target="${dk}" ${ep.schedCopyTargets[dk] ? "checked" : ""}>
+                            <span>${dl}</span>
+                          </label>`
+                        )
+                        .join("")}
+                      <button type="button" class="caretaker-mini-btn" data-ep-action="apply-copy-days" data-ep-copy-src="${dayKey}">📋 Auf Auswahl kopieren</button>
+                    </div>`
+                  : ""
+              }
+            </div>`
+          : "";
+
+        return `
+          <div class="ep-tl-row-wrap ${isEditing ? "is-open" : ""}">
+            <button type="button" class="ep-tl-row" data-ep-sched-day="${dayKey}" title="Tippen zum Bearbeiten (${esc(dayShort)})">
+              <span class="ep-tl-day">${dayShort}</span>
+              <span class="ep-tl-track">
+                ${segmentsHtml}
+              </span>
+              <span class="ep-tl-meta">${isEditing ? "▲" : "✎"}</span>
+            </button>
+            <div class="ep-tl-summary">${esc(summaryTxt)}</div>
+            ${editorHtml}
+          </div>
+        `;
+      })
+      .join("");
+
+    const syncKey = kind === "heating" ? "heating_schedule" : "dhw_schedule";
+    const isDirty = Boolean(ep.schedDirty[kind]);
+    const resetConfirmActive = ep.schedConfirmReset === kind;
+
+    return `
+      <div class="detail-section ep-card ep-sched-card">
+        <div class="detail-section-head">
+          <span class="detail-section-title">🗓️ Wochen-Zeitprogramme (Heizung &amp; Warmwasser)</span>
+          <div class="ep-head-badges">
+            ${renderSyncBadge(pend, syncKey)}
+            ${isDirty ? `<span class="caretaker-pill is-warn">Ungespeichert</span>` : ""}
+            <button type="button" class="caretaker-mini-btn" data-ep-action="refresh-schedules" title="Zeitprogramme neu laden">↻</button>
+          </div>
+        </div>
+
+        <div class="ep-toolbar" style="margin-bottom:10px">
+          <div class="ep-seg" role="tablist" aria-label="Zeitprogramm Typ">
+            <button type="button" class="ep-seg-btn ${kind === "heating" ? "is-active" : ""}" data-ep-sched-tab="heating">🔥 Zeitprogramm Heizung</button>
+            <button type="button" class="ep-seg-btn ${kind === "dhw" ? "is-active" : ""}" data-ep-sched-tab="dhw">🚿 Warmwasser &amp; Hygiene</button>
+          </div>
+          <span class="ep-muted-note" style="margin:0">${isCloud ? "☁️ ViCare IoT v2 (Sync 60–90 s optimistisch)" : "🔌 Lokal CAN (open3e Echtzeit)"}</span>
+        </div>
+
+        ${topSettingsHtml}
+
+        <div class="ep-tl-axis">
+          <span class="ep-tl-day"></span>
+          <div class="ep-tl-ticks"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+          <span class="ep-tl-meta"></span>
+        </div>
+
+        <div class="ep-tl-list">
+          ${timelineRowsHtml}
+        </div>
+
+        <div class="ep-legend" style="margin-top:8px">
+          ${
+            kind === "heating"
+              ? `<span><i style="background:rgba(148,163,184,0.35)"></i>Reduziert (${redTemp} °C)</span>
+                 <span><i style="background:#38bdf8"></i>Normal (${normTemp} °C)</span>
+                 <span><i style="background:#f97316"></i>Komfort (${comfTemp} °C)</span>`
+              : `<span><i style="background:rgba(148,163,184,0.35)"></i>Aus / Absenkung</span>
+                 <span><i style="background:#06b6d4"></i>Warmwasser-Freigabe (${wwTarget} °C)</span>`
+          }
+          <span class="ep-legend-hint">· Wochentag antippen zum Bearbeiten</span>
+        </div>
+
+        ${
+          !ro
+            ? `<div class="ep-sched-actions">
+                <button type="button" class="detail-pill ${isDirty ? "active" : ""}" data-ep-action="save-schedule" data-ep-sched-kind="${kind}" ${ep.schedBusy ? "disabled" : ""}>
+                  ${ep.schedBusy ? "⏳ Sende…" : `💾 Zeitprogramm ${kind === "heating" ? "Heizung" : "Warmwasser"} speichern`}
+                </button>
+                ${
+                  kind === "dhw"
+                    ? `<button type="button" class="caretaker-mini-btn" data-ep-action="copy-heat-to-dhw" ${ep.schedBusy ? "disabled" : ""} title="Heizkreis-Schaltzeiten automatisch als Warmwasser-Freigabe übernehmen">🔗 Zeitprogramm für Heizkreis übernehmen</button>`
+                    : ""
+                }
+                ${
+                  resetConfirmActive
+                    ? `<button type="button" class="detail-pill danger" data-ep-action="confirm-reset-schedule" data-ep-sched-kind="${kind}" ${ep.schedBusy ? "disabled" : ""}>✅ Wirklich auf Werk zurücksetzen?</button>
+                       <button type="button" class="caretaker-mini-btn" data-ep-action="cancel-reset-schedule">Abbrechen</button>`
+                    : `<button type="button" class="caretaker-mini-btn is-danger" data-ep-action="ask-reset-schedule" data-ep-sched-kind="${kind}" ${ep.schedBusy ? "disabled" : ""}>↺ Zurücksetzen</button>`
+                }
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+  }
+
   function renderVitocalTab() {
     const data = ep.vitocalData;
     if (!data) {
@@ -1805,8 +2258,10 @@
 
     const opOptions = Array.isArray(lv.operating_modes) && lv.operating_modes.length ? lv.operating_modes : ["heating", "dhw", "standby"];
     const wwOptions = Array.isArray(lv.ww_modes) && lv.ww_modes.length ? lv.ww_modes : ["efficient", "efficient_with_min_comfort", "off"];
-    const normTemp = typeof lv.normal_temp_c === "number" ? lv.normal_temp_c : 20;
-    const wwTarget = typeof lv.ww_target_c === "number" ? lv.ww_target_c : 48;
+    const normTemp = typeof lv.normal_temp_c === "number" ? Math.round(lv.normal_temp_c) : 20;
+    const wwTarget = typeof lv.ww_target_c === "number" ? Math.round(lv.ww_target_c) : 48;
+    const pend = lv.pending_sync || {};
+    const hasPendingSync = Object.keys(pend).length > 0 && prov.mode !== "open3e_mqtt";
 
     return `
       <div class="detail-section ep-card">
@@ -1876,11 +2331,17 @@
       <div class="detail-section ep-card">
         <div class="detail-section-head">
           <span class="detail-section-title">🎛️ Schnellsteuerung Vitocal 250-A</span>
-          ${ro ? `<span class="caretaker-pill is-neutral">🔒 Familienansicht (nur Lesen)</span>` : ""}
+          <div class="ep-head-badges">
+            ${hasPendingSync ? `<span class="ep-sync-badge">⏳ Cloud-Sync läuft…</span>` : ""}
+            ${ro ? `<span class="caretaker-pill is-neutral">🔒 Familienansicht (nur Lesen)</span>` : ""}
+          </div>
         </div>
 
         <div class="ep-ctrl-row">
-          <span class="ep-ctrl-lbl">Betriebsmodus</span>
+          <div class="ep-ctrl-head-row">
+            <span class="ep-ctrl-lbl">Betriebsmodus</span>
+            ${renderSyncBadge(pend, "operating_mode")}
+          </div>
           <div class="detail-pill-row">
             ${opOptions
               .map(
@@ -1893,19 +2354,25 @@
 
         <div class="ep-steppers-grid">
           <div class="ep-stepper-card">
-            <span class="ep-ctrl-lbl">Heizkreis-Soll (Normal)</span>
+            <div class="ep-ctrl-head-row">
+              <span class="ep-ctrl-lbl">Heizkreis-Soll (Normal)</span>
+              ${renderSyncBadge(pend, "normal_temp_c")}
+            </div>
             <div class="temp-stepper">
-              <button type="button" class="temp-step-btn" data-ep-vc-act="normal_temp" data-ep-vc-val="${Math.max(14, normTemp - 0.5)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>−</button>
+              <button type="button" class="temp-step-btn" data-ep-vc-act="normal_temp" data-ep-vc-val="${Math.max(14, normTemp - 1)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>−</button>
               <div class="temp-step-center">
-                <div class="temp-step-target">${fmtNum(normTemp, 1)} °C</div>
+                <div class="temp-step-target">${normTemp} °C</div>
                 <div class="temp-step-current">Komfort ${fmtTemp(lv.comfort_temp_c)} · Red. ${fmtTemp(lv.reduced_temp_c)}</div>
               </div>
-              <button type="button" class="temp-step-btn" data-ep-vc-act="normal_temp" data-ep-vc-val="${Math.min(26, normTemp + 0.5)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>+</button>
+              <button type="button" class="temp-step-btn" data-ep-vc-act="normal_temp" data-ep-vc-val="${Math.min(26, normTemp + 1)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>+</button>
             </div>
           </div>
 
           <div class="ep-stepper-card">
-            <span class="ep-ctrl-lbl">Warmwasser-Soll</span>
+            <div class="ep-ctrl-head-row">
+              <span class="ep-ctrl-lbl">Warmwasser-Soll</span>
+              ${renderSyncBadge(pend, "ww_target_c")}
+            </div>
             <div class="temp-stepper">
               <button type="button" class="temp-step-btn" data-ep-vc-act="ww_target_temp" data-ep-vc-val="${Math.max(30, wwTarget - 1)}" ${ro || ep.ctrlBusy ? "disabled" : ""}>−</button>
               <div class="temp-step-center">
@@ -1918,7 +2385,10 @@
         </div>
 
         <div class="ep-ctrl-row" style="margin-top:8px">
-          <span class="ep-ctrl-lbl">Warmwasser-Betriebsart &amp; Einmalladung</span>
+          <div class="ep-ctrl-head-row">
+            <span class="ep-ctrl-lbl">Warmwasser-Betriebsart &amp; Einmalladung</span>
+            ${renderSyncBadge(pend, "ww_mode", "ww_boost_active")}
+          </div>
           <div class="detail-pill-row">
             ${wwOptions
               .map(
@@ -1934,6 +2404,8 @@
           </div>
         </div>
       </div>
+
+      ${renderVitocalSchedulesCard(lv, prov)}
 
       <div class="detail-section ep-card">
         <div class="ep-toolbar">
@@ -2302,6 +2774,236 @@
         }
         return;
       }
+      if (act === "refresh-schedules") {
+        ep.schedDirty = { heating: false, dhw: false };
+        ep.hygieneDirty = false;
+        await loadVitocalSchedules(false);
+        return;
+      }
+      if (act === "save-schedule") {
+        if (isFamilyMode() || ep.schedBusy) return;
+        const kind = actionEl.dataset.epSchedKind === "dhw" ? "dhw" : "heating";
+        const draft = ep.schedDraft[kind];
+        ep.schedBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/schedules", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ kind, action: "set", schedule: draft }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.schedData = data;
+          ep.schedDirty[kind] = false;
+          ep.schedDraft[kind] = cloneSched(kind === "heating" ? data.heating_schedule : data.dhw_schedule);
+          ep.schedEditDay = null;
+          toast(
+            data.provider_mode === "open3e_mqtt"
+              ? "Zeitprogramm lokal per CAN/MQTT gespeichert"
+              : "Zeitprogramm an ViCare-Cloud gesendet (Sync läuft…)",
+            "success"
+          );
+        } catch (err) {
+          toast(`Zeitprogramm speichern fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.schedBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "copy-heat-to-dhw") {
+        if (isFamilyMode() || ep.schedBusy) return;
+        ep.schedBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/schedules", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kind: "dhw",
+              action: "copy_from_heating",
+              schedule: ep.schedDraft.heating || (ep.schedData && ep.schedData.heating_schedule) || null,
+            }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.schedData = data;
+          ep.schedDirty.dhw = false;
+          ep.schedDraft.dhw = cloneSched(data.dhw_schedule);
+          toast("Heizkreis-Zeitprogramm als Warmwasser-Freigabe übernommen", "success");
+        } catch (err) {
+          toast(`Übernahme fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.schedBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "ask-reset-schedule") {
+        ep.schedConfirmReset = actionEl.dataset.epSchedKind === "dhw" ? "dhw" : "heating";
+        render();
+        return;
+      }
+      if (act === "cancel-reset-schedule") {
+        ep.schedConfirmReset = null;
+        render();
+        return;
+      }
+      if (act === "confirm-reset-schedule") {
+        if (isFamilyMode() || ep.schedBusy) return;
+        const kind = actionEl.dataset.epSchedKind === "dhw" ? "dhw" : "heating";
+        ep.schedBusy = true;
+        ep.schedConfirmReset = null;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/schedules", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ kind, action: "reset" }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.schedData = data;
+          ep.schedDirty[kind] = false;
+          ep.schedDraft[kind] = cloneSched(kind === "heating" ? data.heating_schedule : data.dhw_schedule);
+          toast("Zeitprogramm zurückgesetzt", "success");
+        } catch (err) {
+          toast(`Zurücksetzen fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.schedBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "save-hygiene") {
+        if (isFamilyMode() || ep.schedBusy || !ep.hygieneDraft) return;
+        ep.schedBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/hygiene", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(ep.hygieneDraft),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.schedData = data;
+          ep.hygieneDirty = false;
+          if (data.hygiene) ep.hygieneDraft = { ...data.hygiene };
+          toast("Hygieneprogramm aktualisiert", "success");
+        } catch (err) {
+          toast(`Hygiene speichern fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.schedBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "apply-copy-days") {
+        const srcDay = actionEl.dataset.epCopySrc;
+        const kind = ep.schedTab === "dhw" ? "dhw" : "heating";
+        const draft = ep.schedDraft[kind];
+        if (srcDay && draft && Array.isArray(draft[srcDay])) {
+          let count = 0;
+          Object.keys(ep.schedCopyTargets).forEach((dk) => {
+            if (ep.schedCopyTargets[dk] && dk !== srcDay) {
+              draft[dk] = cloneSched(draft[srcDay]);
+              count += 1;
+            }
+          });
+          if (count > 0) {
+            ep.schedDirty[kind] = true;
+            ep.schedCopyTargets = {};
+            toast(`Tag ${srcDay.toUpperCase()} auf ${count} Tag(e) kopiert (noch speichern)`, "info");
+            render();
+          }
+        }
+        return;
+      }
+    }
+
+    const schedTabBtn = ev.target.closest("[data-ep-sched-tab]");
+    if (schedTabBtn) {
+      ep.schedTab = schedTabBtn.dataset.epSchedTab === "dhw" ? "dhw" : "heating";
+      ep.schedEditDay = null;
+      ep.schedConfirmReset = null;
+      render();
+      return;
+    }
+
+    const schedDayBtn = ev.target.closest("[data-ep-sched-day]");
+    if (schedDayBtn) {
+      const dk = schedDayBtn.dataset.epSchedDay;
+      ep.schedEditDay = ep.schedEditDay === dk ? null : dk;
+      render();
+      return;
+    }
+
+    const slotAdd = ev.target.closest("[data-ep-slot-add]");
+    if (slotAdd && !isFamilyMode()) {
+      const dk = slotAdd.dataset.epSlotAdd;
+      const kind = ep.schedTab === "dhw" ? "dhw" : "heating";
+      const draft = ep.schedDraft[kind];
+      if (draft && Array.isArray(draft[dk]) && draft[dk].length < 4) {
+        const last = draft[dk][draft[dk].length - 1];
+        const nextStart = last ? (hhmmToMins(last.end) < 1380 ? last.end : "22:00") : "06:00";
+        const nextEndMin = Math.min(1440, hhmmToMins(nextStart) + 120);
+        const nextEnd = `${String(Math.floor(nextEndMin / 60)).padStart(2, "0")}:${String(nextEndMin % 60).padStart(2, "0")}`;
+        draft[dk].push({
+          start: nextStart,
+          end: nextEnd,
+          mode: kind === "heating" ? "normal" : "on",
+          position: draft[dk].length,
+        });
+        ep.schedDirty[kind] = true;
+        render();
+      }
+      return;
+    }
+
+    const slotDel = ev.target.closest("[data-ep-slot-del]");
+    if (slotDel && !isFamilyMode()) {
+      const [dk, idxStr] = String(slotDel.dataset.epSlotDel || "").split(":");
+      const idx = Number(idxStr);
+      const kind = ep.schedTab === "dhw" ? "dhw" : "heating";
+      const draft = ep.schedDraft[kind];
+      if (draft && Array.isArray(draft[dk]) && !Number.isNaN(idx)) {
+        draft[dk].splice(idx, 1);
+        ep.schedDirty[kind] = true;
+        render();
+      }
+      return;
+    }
+
+    const copyPreset = ev.target.closest("[data-ep-copy-preset]");
+    if (copyPreset && !isFamilyMode()) {
+      const [preset, srcDay] = String(copyPreset.dataset.epCopyPreset || "").split(":");
+      const kind = ep.schedTab === "dhw" ? "dhw" : "heating";
+      const draft = ep.schedDraft[kind];
+      if (draft && Array.isArray(draft[srcDay])) {
+        const targets =
+          preset === "workdays"
+            ? ["mon", "tue", "wed", "thu", "fri"]
+            : preset === "weekend"
+              ? ["sat", "sun"]
+              : ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+        targets.forEach((dk) => {
+          if (dk !== srcDay) draft[dk] = cloneSched(draft[srcDay]);
+        });
+        ep.schedDirty[kind] = true;
+        toast(`Tag auf ${preset === "workdays" ? "Mo–Fr" : preset === "weekend" ? "Sa–So" : "alle Tage"} kopiert (noch speichern)`, "info");
+        render();
+      }
+      return;
+    }
+
+    const hygToggle = ev.target.closest("[data-ep-hyg-toggle]");
+    if (hygToggle && !isFamilyMode() && ep.hygieneDraft) {
+      ep.hygieneDraft.enabled = !ep.hygieneDraft.enabled;
+      ep.hygieneDirty = true;
+      render();
+      return;
     }
 
     const rmTariff = ev.target.closest("[data-ep-remove-tariff]");
@@ -2328,7 +3030,10 @@
         if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
         toast(`Vitocal-Quelle umgestellt: ${data.provider.label}`, "success");
         ep.providerEditorOpen = false;
+        ep.schedDirty = { heating: false, dhw: false };
+        ep.hygieneDirty = false;
         await loadVitocal(false);
+        await loadVitocalSchedules(false);
       } catch (err) {
         toast(`Provider-Wechsel fehlgeschlagen: ${err.message}`, "error");
       }
@@ -2351,7 +3056,13 @@
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
         if (data.vitocal) ep.vitocalData = data.vitocal;
-        toast("Vitocal-Befehl gesendet", "success");
+        const isCloud = !(ep.vitocalData && ep.vitocalData.provider && ep.vitocalData.provider.mode === "open3e_mqtt");
+        toast(
+          isCloud
+            ? "Befehl an ViCare-Cloud übergeben — Synchronisierung läuft…"
+            : "Vitocal-Befehl lokal ausgeführt",
+          "success"
+        );
       } catch (err) {
         toast(`Vitocal-Steuerung fehlgeschlagen: ${err.message}`, "error");
       } finally {
@@ -2370,6 +3081,31 @@
     } else if (t.hasAttribute("data-ep-report-to")) {
       ep.reportTo = t.value || isoToday();
       loadVitocalReport(false);
+    } else if (t.dataset.epSlotDay !== undefined) {
+      const dk = t.dataset.epSlotDay;
+      const idx = Number(t.dataset.epSlotIdx);
+      const fld = t.dataset.epSlotField;
+      const kind = ep.schedTab === "dhw" ? "dhw" : "heating";
+      const draft = ep.schedDraft[kind];
+      if (draft && draft[dk] && draft[dk][idx] && fld) {
+        draft[dk][idx][fld] = t.value;
+        ep.schedDirty[kind] = true;
+        render();
+      }
+    } else if (t.dataset.epCopyTarget) {
+      ep.schedCopyTargets[t.dataset.epCopyTarget] = Boolean(t.checked);
+    } else if (t.dataset.epHygField && ep.hygieneDraft) {
+      const f = t.dataset.epHygField;
+      if (f === "target_temp_c") ep.hygieneDraft.target_temp_c = Number(t.value);
+      else if (f === "mode") ep.hygieneDraft.mode = String(t.value);
+      else if (f === "weekday") ep.hygieneDraft.weekday = String(t.value);
+      else if (f === "time") {
+        const [hh, mm] = String(t.value || "02:30").split(":").map(Number);
+        ep.hygieneDraft.start_hour = hh;
+        ep.hygieneDraft.start_minute = mm;
+      }
+      ep.hygieneDirty = true;
+      render();
     }
   });
 

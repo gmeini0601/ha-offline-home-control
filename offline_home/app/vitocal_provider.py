@@ -8,11 +8,18 @@ custom open3e entity mappings if needed) — zero changes to UI, history charts,
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
+import re
+import threading
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+import aiohttp
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +37,8 @@ DEFAULT_VICARE_MAP: dict[str, str] = {
     "operating_mode": "select.heizungskeller_e3_vitocal_16_betriebsart",
     "ww_mode": "select.e3_vitocal_16_warmwasser_betriebsart",
     "ww_target_temp": "number.e3_vitocal_ww_temperatur",
+    "ww_hysteresis_on": "number.e3_vitocal_ww_hystereseschalter_ein",
+    "ww_hysteresis_off": "number.e3_vitocal_ww_hystereseschalter_aus",
     "ww_boost_start": "button.e3_vitocal_einmalige_aufladung_aktivieren",
     "ww_boost_stop": "button.e3_vitocal_16_einmalige_ladung_deaktivieren",
     "ww_boost_active": "binary_sensor.e3_vitocal_einmalige_ladung",
@@ -301,6 +310,8 @@ def extract_vitocal_live_snapshot(
         "curve_shift_k": _num("curve_shift", 1),
         "ww_temp_c": _num("ww_temp", 1) or _sf(wh_attrs.get("current_temperature"), 1),
         "ww_target_c": _num("ww_target_temp", 0) or _sf(wh_attrs.get("temperature"), 0),
+        "ww_hysteresis_on_k": _num("ww_hysteresis_on", 1),
+        "ww_hysteresis_off_k": _num("ww_hysteresis_off", 1),
         "ww_mode": ww_mode,
         "ww_modes": list((_st("ww_mode") or {}).get("attributes", {}).get("options") or ["efficient", "efficient_with_min_comfort", "off"]),
         "ww_boost_active": bool(_sb(_st("ww_boost_active"))),
@@ -378,58 +389,967 @@ async def execute_vitocal_command(
         opt = str(value or "").strip()
         if not opt:
             raise ValueError("Kein Betriebsmodus angegeben.")
+        eid = emap["operating_mode"]
         ok = await ha_client.call_service(
-            session, "select", "select_option", {"entity_id": emap["operating_mode"], "option": opt}
+            session, "select", "select_option", {"entity_id": eid, "option": opt}
         )
         if not ok:
             raise RuntimeError("Betriebsmodus konnte nicht gesetzt werden.")
-        return {"action": act, "value": opt}
+        return {
+            "action": act,
+            "value": opt,
+            "entity_id": eid,
+            "sync_field": "operating_mode",
+            "expected_value": opt,
+            "sync_label": f"Betriebsmodus → {opt}",
+        }
 
     if act == "ww_mode":
         opt = str(value or "").strip()
         if not opt:
             raise ValueError("Kein Warmwasser-Modus angegeben.")
+        eid = emap["ww_mode"]
         ok = await ha_client.call_service(
-            session, "select", "select_option", {"entity_id": emap["ww_mode"], "option": opt}
+            session, "select", "select_option", {"entity_id": eid, "option": opt}
         )
         if not ok:
             raise RuntimeError("Warmwasser-Modus konnte nicht gesetzt werden.")
-        return {"action": act, "value": opt}
+        return {
+            "action": act,
+            "value": opt,
+            "entity_id": eid,
+            "sync_field": "ww_mode",
+            "expected_value": opt,
+            "sync_label": f"WW-Modus → {opt}",
+        }
 
     if act == "ww_target_temp":
         t = float(value)
         t = max(30.0, min(60.0, round(t, 0)))
+        eid = emap["ww_target_temp"]
         ok = await ha_client.call_service(
-            session, "number", "set_value", {"entity_id": emap["ww_target_temp"], "value": t}
+            session, "number", "set_value", {"entity_id": eid, "value": t}
         )
         if not ok:
             raise RuntimeError("Warmwasser-Solltemperatur konnte nicht gesetzt werden.")
-        return {"action": act, "value": t}
+        return {
+            "action": act,
+            "value": t,
+            "entity_id": eid,
+            "sync_field": "ww_target_c",
+            "expected_value": t,
+            "sync_label": f"WW-Soll → {int(t)} °C",
+        }
 
     if act == "normal_temp":
         t = float(value)
-        t = max(14.0, min(26.0, round(t * 2) / 2))
+        t = max(14.0, min(26.0, round(t, 0)))
+        eid = emap["normal_temp"]
         ok = await ha_client.call_service(
-            session, "number", "set_value", {"entity_id": emap["normal_temp"], "value": t}
+            session, "number", "set_value", {"entity_id": eid, "value": t}
         )
         if not ok:
             raise RuntimeError("Heizkreis-Solltemperatur konnte nicht gesetzt werden.")
-        return {"action": act, "value": t}
+        return {
+            "action": act,
+            "value": t,
+            "entity_id": eid,
+            "sync_field": "normal_temp_c",
+            "expected_value": t,
+            "sync_label": f"Normal → {int(t)} °C",
+        }
+
+    if act == "comfort_temp":
+        t = float(value)
+        t = max(14.0, min(28.0, round(t, 0)))
+        eid = emap["comfort_temp"]
+        ok = await ha_client.call_service(
+            session, "number", "set_value", {"entity_id": eid, "value": t}
+        )
+        if not ok:
+            raise RuntimeError("Komfort-Temperatur konnte nicht gesetzt werden.")
+        return {
+            "action": act,
+            "value": t,
+            "entity_id": eid,
+            "sync_field": "comfort_temp_c",
+            "expected_value": t,
+            "sync_label": f"Komfort → {int(t)} °C",
+        }
+
+    if act == "reduced_temp":
+        t = float(value)
+        t = max(10.0, min(24.0, round(t, 0)))
+        eid = emap["reduced_temp"]
+        ok = await ha_client.call_service(
+            session, "number", "set_value", {"entity_id": eid, "value": t}
+        )
+        if not ok:
+            raise RuntimeError("Reduziert-Temperatur konnte nicht gesetzt werden.")
+        return {
+            "action": act,
+            "value": t,
+            "entity_id": eid,
+            "sync_field": "reduced_temp_c",
+            "expected_value": t,
+            "sync_label": f"Reduziert → {int(t)} °C",
+        }
+
+    if act == "ww_hysteresis_on":
+        t = float(value)
+        t = max(1.0, min(10.0, round(t * 2) / 2))
+        eid = emap["ww_hysteresis_on"]
+        ok = await ha_client.call_service(
+            session, "number", "set_value", {"entity_id": eid, "value": t}
+        )
+        if not ok:
+            raise RuntimeError("Einschalt-Hysterese konnte nicht gesetzt werden.")
+        return {
+            "action": act,
+            "value": t,
+            "entity_id": eid,
+            "sync_field": "ww_hysteresis_on_k",
+            "expected_value": t,
+            "sync_label": f"Ein-Hysterese → {t:.1f} K",
+        }
+
+    if act == "ww_hysteresis_off":
+        t = float(value)
+        t = max(0.0, min(2.5, round(t * 2) / 2))
+        eid = emap["ww_hysteresis_off"]
+        ok = await ha_client.call_service(
+            session, "number", "set_value", {"entity_id": eid, "value": t}
+        )
+        if not ok:
+            raise RuntimeError("Ausschalt-Hysterese konnte nicht gesetzt werden.")
+        return {
+            "action": act,
+            "value": t,
+            "entity_id": eid,
+            "sync_field": "ww_hysteresis_off_k",
+            "expected_value": t,
+            "sync_label": f"Aus-Hysterese → {t:.1f} K",
+        }
 
     if act == "ww_boost_start":
+        eid = emap["ww_boost_start"]
         ok = await ha_client.call_service(
-            session, "button", "press", {"entity_id": emap["ww_boost_start"]}
+            session, "button", "press", {"entity_id": eid}
         )
         if not ok:
             raise RuntimeError("Warmwasser-Einmalladung konnte nicht gestartet werden.")
-        return {"action": act, "value": True}
+        return {
+            "action": act,
+            "value": True,
+            "entity_id": eid,
+            "sync_field": "ww_boost_active",
+            "expected_value": True,
+            "sync_label": "WW-Einmalladung gestartet",
+        }
 
     if act == "ww_boost_stop":
+        eid = emap["ww_boost_stop"]
         ok = await ha_client.call_service(
-            session, "button", "press", {"entity_id": emap["ww_boost_stop"]}
+            session, "button", "press", {"entity_id": eid}
         )
         if not ok:
             raise RuntimeError("Warmwasser-Einmalladung konnte nicht gestoppt werden.")
-        return {"action": act, "value": False}
+        return {
+            "action": act,
+            "value": False,
+            "entity_id": eid,
+            "sync_field": "ww_boost_active",
+            "expected_value": False,
+            "sync_label": "WW-Einmalladung gestoppt",
+        }
 
     raise ValueError(f"Unbekannte Vitocal-Aktion: {act}")
+
+
+# ── Optimistic UI & Cloud Sync-Lock ──────────────────────────────────────────
+
+def _schedule_signature(sched: dict[str, Any]) -> dict[str, list[tuple[str, str, str]]]:
+    if not isinstance(sched, dict):
+        return {}
+    sig: dict[str, list[tuple[str, str, str]]] = {}
+    for d in WEEKDAYS:
+        entries = sched.get(d) or []
+        norm_list: list[tuple[str, str, str]] = []
+        if isinstance(entries, list):
+            for e in entries:
+                if isinstance(e, dict):
+                    norm_list.append(
+                        (
+                            str(e.get("start") or ""),
+                            str(e.get("end") or ""),
+                            str(e.get("mode") or ""),
+                        )
+                    )
+        sig[d] = norm_list
+    return sig
+
+
+def _values_match(actual: Any, expected: Any) -> bool:
+    if actual is None or expected is None:
+        return False
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return bool(actual) is bool(expected)
+    if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
+        return abs(float(actual) - float(expected)) <= 0.05
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        # Handle schedule dicts & hygiene dicts cleanly
+        if any(d in expected for d in WEEKDAYS):
+            return _schedule_signature(actual) == _schedule_signature(expected)
+        for k, ev in expected.items():
+            if not _values_match(actual.get(k), ev):
+                return False
+        return True
+    if isinstance(expected, list) and isinstance(actual, list):
+        return [str(x).lower() for x in actual] == [str(x).lower() for x in expected]
+    return str(actual).strip().lower() == str(expected).strip().lower()
+
+
+class VitocalSyncLock:
+    """Short-lived optimistic lock holding pending ViCare Cloud targets until confirmed.
+
+    When provider_mode == 'open3e_mqtt' (real-time local CAN bus), locks are skipped
+    so confirmations happen immediately without any cloud hold window.
+    """
+
+    def __init__(self, ttl_seconds: float = 110.0) -> None:
+        self.ttl_seconds = max(15.0, float(ttl_seconds))
+        self._lock = threading.RLock()
+        self._entries: dict[str, dict[str, Any]] = {}
+
+    def set_pending(
+        self,
+        field: str,
+        expected: Any,
+        *,
+        provider_mode: str,
+        label: str = "",
+    ) -> None:
+        with self._lock:
+            if provider_mode == "open3e_mqtt":
+                self._entries.pop(field, None)
+                return
+            now_m = time.monotonic()
+            self._entries[field] = {
+                "expected": expected,
+                "set_at_mono": now_m,
+                "expires_at_mono": now_m + self.ttl_seconds,
+                "set_at_iso": datetime.now(timezone.utc).isoformat(),
+                "label": label or field,
+            }
+
+    def clear(self, field: str | None = None) -> None:
+        with self._lock:
+            if field is None:
+                self._entries.clear()
+            else:
+                self._entries.pop(field, None)
+
+    def reconcile(
+        self,
+        field: str,
+        actual: Any,
+        *,
+        provider_mode: str,
+    ) -> tuple[Any, dict[str, Any] | None]:
+        with self._lock:
+            if provider_mode == "open3e_mqtt":
+                self._entries.pop(field, None)
+                return (actual, None)
+            entry = self._entries.get(field)
+            if not entry:
+                return (actual, None)
+            now_m = time.monotonic()
+            if now_m >= entry["expires_at_mono"]:
+                self._entries.pop(field, None)
+                return (actual, None)
+            if _values_match(actual, entry["expected"]):
+                self._entries.pop(field, None)
+                return (actual, None)
+            return (
+                entry["expected"],
+                {
+                    "expected": entry["expected"],
+                    "since": entry["set_at_iso"],
+                    "remaining_s": max(1, int(entry["expires_at_mono"] - now_m)),
+                    "label": entry["label"],
+                },
+            )
+
+    def get_pending_map(self, *, provider_mode: str) -> dict[str, dict[str, Any]]:
+        if provider_mode == "open3e_mqtt":
+            return {}
+        with self._lock:
+            now_m = time.monotonic()
+            out: dict[str, dict[str, Any]] = {}
+            expired: list[str] = []
+            for k, entry in self._entries.items():
+                if now_m >= entry["expires_at_mono"]:
+                    expired.append(k)
+                    continue
+                out[k] = {
+                    "expected": entry["expected"],
+                    "since": entry["set_at_iso"],
+                    "remaining_s": max(1, int(entry["expires_at_mono"] - now_m)),
+                    "label": entry["label"],
+                }
+            for k in expired:
+                self._entries.pop(k, None)
+            return out
+
+    def apply_to_live_snapshot(
+        self,
+        snapshot: dict[str, Any],
+        *,
+        provider_mode: str,
+    ) -> dict[str, Any]:
+        out = dict(snapshot)
+        reconcile_fields = (
+            "operating_mode",
+            "ww_mode",
+            "ww_target_c",
+            "normal_temp_c",
+            "comfort_temp_c",
+            "reduced_temp_c",
+            "ww_hysteresis_on_k",
+            "ww_hysteresis_off_k",
+            "ww_boost_active",
+        )
+        pending: dict[str, dict[str, Any]] = {}
+        for f in reconcile_fields:
+            val, pinfo = self.reconcile(f, out.get(f), provider_mode=provider_mode)
+            out[f] = val
+            if pinfo:
+                pending[f] = pinfo
+        if "ww_mode" in out:
+            out["rod_risk_comfort"] = out["ww_mode"] == "efficient_with_min_comfort"
+        # Include any non-live pending locks (schedules / hygiene) as well
+        for k, v in self.get_pending_map(provider_mode=provider_mode).items():
+            if k not in reconcile_fields:
+                pending[k] = v
+        out["pending_sync"] = pending
+        return out
+
+
+# ── Weekly Schedules, Hygiene Program & Provider Transport ───────────────────
+
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+HYGIENE_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+VIESSMANN_IOT_BASE = "https://api.viessmann-climatesolutions.com/iot/v2"
+_TIME_RE = re.compile(r"^([01]\d|2[0-4]):([0-5]\d)$")
+
+DEFAULT_HEATING_SCHEDULE: dict[str, list[dict[str, Any]]] = {
+    d: (
+        [
+            {"start": "04:00", "end": "07:00", "mode": "normal", "position": 0},
+            {"start": "15:30", "end": "18:00", "mode": "normal", "position": 1},
+            {"start": "18:00", "end": "22:40", "mode": "comfort", "position": 2},
+        ]
+        if d in ("mon", "tue", "wed", "thu", "fri")
+        else [
+            {"start": "06:00", "end": "16:30", "mode": "normal", "position": 0},
+            {"start": "16:30", "end": "23:00", "mode": "comfort", "position": 1},
+        ]
+    )
+    for d in WEEKDAYS
+}
+
+DEFAULT_DHW_SCHEDULE: dict[str, list[dict[str, Any]]] = {
+    d: [{"start": "04:40", "end": "22:30", "mode": "on", "position": 0}]
+    for d in WEEKDAYS
+}
+
+
+def _hhmm_to_min(hhmm: str) -> int:
+    m = _TIME_RE.match(str(hhmm or "").strip())
+    if not m:
+        raise ValueError(f"Ungültige Uhrzeit '{hhmm}' (erwartet HH:MM).")
+    hh, mm = int(m.group(1)), int(m.group(2))
+    if hh == 24 and mm != 0:
+        raise ValueError(f"Ungültige Uhrzeit '{hhmm}' (nach 24:00 nicht möglich).")
+    if mm % 10 != 0:
+        raise ValueError(f"Uhrzeit '{hhmm}' muss im 10-Minuten-Raster liegen (z. B. :00, :10, :20).")
+    return hh * 60 + mm
+
+
+def _min_to_hhmm(minutes: int) -> str:
+    m = max(0, min(1440, int(minutes)))
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def validate_and_normalize_schedule(
+    raw_schedule: dict[str, Any],
+    *,
+    kind: str,
+) -> dict[str, list[dict[str, Any]]]:
+    """Validate & normalize ViCare 7-day schedule (`heating` or `dhw`), rejecting overlaps."""
+    if not isinstance(raw_schedule, dict):
+        raise ValueError("Zeitprogramm muss ein Objekt mit Wochentagen (mon..sun) sein.")
+    k = str(kind or "heating").strip().lower()
+    allowed_modes = ("normal", "comfort") if k == "heating" else ("on",)
+    default_mode = "normal" if k == "heating" else "on"
+
+    out: dict[str, list[dict[str, Any]]] = {}
+    for day in WEEKDAYS:
+        entries = raw_schedule.get(day) or []
+        if not isinstance(entries, list):
+            raise ValueError(f"Ungültige Einträge für Tag '{day}'.")
+        if len(entries) > 4:
+            raise ValueError(f"Maximal 4 Zeitfenster pro Tag erlaubt ({day} hat {len(entries)}).")
+        parsed: list[tuple[int, int, str]] = []
+        for idx, item in enumerate(entries):
+            if not isinstance(item, dict):
+                raise ValueError(f"Ungültiges Zeitfenster {idx + 1} an {day}.")
+            s_min = _hhmm_to_min(str(item.get("start") or ""))
+            e_min = _hhmm_to_min(str(item.get("end") or ""))
+            if s_min >= e_min:
+                raise ValueError(f"{day}: Startzeit ({item.get('start')}) muss vor Endzeit ({item.get('end')}) liegen.")
+            mode = str(item.get("mode") or default_mode).strip().lower()
+            if mode not in allowed_modes:
+                raise ValueError(
+                    f"{day}: Ungültiger Modus '{mode}' (erlaubt: {', '.join(allowed_modes)})."
+                )
+            parsed.append((s_min, e_min, mode))
+        parsed.sort(key=lambda t: (t[0], t[1]))
+        for i in range(1, len(parsed)):
+            if parsed[i][0] < parsed[i - 1][1]:
+                raise ValueError(
+                    f"{day}: Zeitfenster überschneiden sich ({_min_to_hhmm(parsed[i - 1][0])}–{_min_to_hhmm(parsed[i - 1][1])} und {_min_to_hhmm(parsed[i][0])}–{_min_to_hhmm(parsed[i][1])})."
+                )
+        out[day] = [
+            {
+                "start": _min_to_hhmm(s_m),
+                "end": _min_to_hhmm(e_m),
+                "mode": md,
+                "position": pos,
+            }
+            for pos, (s_m, e_m, md) in enumerate(parsed)
+        ]
+    return out
+
+
+def convert_heating_to_dhw_schedule(
+    heating_schedule: dict[str, Any],
+) -> dict[str, list[dict[str, Any]]]:
+    """Convert heating slots (normal/comfort) into merged DHW 'on' release windows (max 4/day)."""
+    norm_heat = validate_and_normalize_schedule(heating_schedule, kind="heating")
+    out: dict[str, list[dict[str, Any]]] = {}
+    for day in WEEKDAYS:
+        merged: list[list[int]] = []
+        for item in norm_heat[day]:
+            s_m = _hhmm_to_min(item["start"])
+            e_m = _hhmm_to_min(item["end"])
+            if merged and s_m <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], e_m)
+            else:
+                merged.append([s_m, e_m])
+        out[day] = [
+            {
+                "start": _min_to_hhmm(s_m),
+                "end": _min_to_hhmm(e_m),
+                "mode": "on",
+                "position": idx,
+            }
+            for idx, (s_m, e_m) in enumerate(merged[:4])
+        ]
+    return out
+
+
+def _collect_features_map(diag_payload: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    feats: dict[str, dict[str, Any]] = {}
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                _walk(item)
+        elif isinstance(node, dict):
+            fn = node.get("feature")
+            if isinstance(fn, str) and fn:
+                feats[fn] = node
+            for k in ("data", "features", "devices", "body"):
+                if k in node:
+                    _walk(node[k])
+
+    if diag_payload:
+        _walk(diag_payload)
+    return feats
+
+
+class VitocalScheduleService:
+    """Reads & writes Vitocal 250-A weekly schedules and hygiene settings (Cloud + open3e)."""
+
+    def __init__(
+        self,
+        *,
+        data_dir: Path,
+        ha_config_dir: Path | None,
+        provider: VitocalProviderConfig,
+        sync_lock: VitocalSyncLock,
+    ) -> None:
+        self.data_dir = Path(data_dir)
+        self.ha_config_dir = Path(ha_config_dir) if ha_config_dir else None
+        self.provider = provider
+        self.sync_lock = sync_lock
+        self.local_file = self.data_dir / "vitocal_schedules_local.json"
+        self._iot_target_cache: tuple[str, str, str] | None = None
+        self._circuit_feature_cache: str = "heating.circuits.1.heating.schedule"
+
+    def _read_ha_vicare_access_token(self) -> str | None:
+        """Read current ViCare OAuth2 access_token strictly in memory (never store or log)."""
+        if not self.ha_config_dir:
+            return None
+        ce = self.ha_config_dir / ".storage" / "core.config_entries"
+        if not ce.is_file():
+            return None
+        try:
+            raw = json.loads(ce.read_text(encoding="utf-8"))
+            for entry in (raw.get("data") or {}).get("entries") or []:
+                if str(entry.get("domain") or "").lower() == "vicare":
+                    tok = ((entry.get("data") or {}).get("token") or {}).get("access_token")
+                    if isinstance(tok, str) and tok.strip():
+                        return tok.strip()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Konnte ViCare config_entry nicht lesen: %s", exc)
+        return None
+
+    async def _discover_iot_target(
+        self, sess: aiohttp.ClientSession, access_token: str
+    ) -> tuple[str, str, str] | None:
+        if self._iot_target_cache is not None:
+            return self._iot_target_cache
+        headers = {"Authorization": f"Bearer {access_token}"}
+        async with sess.get(
+            f"{VIESSMANN_IOT_BASE}/equipment/installations?includeGateways=true",
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as resp:
+            if resp.status != 200:
+                return None
+            payload = await resp.json()
+        for inst in payload.get("data") or []:
+            inst_id = str(inst.get("id") or "")
+            for gw in inst.get("gateways") or []:
+                gw_serial = str(gw.get("serial") or "")
+                for dev in gw.get("devices") or []:
+                    dev_id = str(dev.get("id") or "0")
+                    if inst_id and gw_serial and dev.get("deviceType") != "gateway":
+                        self._iot_target_cache = (inst_id, gw_serial, dev_id)
+                        return self._iot_target_cache
+        return None
+
+    async def _execute_vicare_iot_command(
+        self,
+        *,
+        ha_client: Any,
+        feature: str,
+        command: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Execute a Viessmann IoT v2 feature command using HA's OAuth2 access_token."""
+        token = self._read_ha_vicare_access_token()
+        if not token:
+            raise RuntimeError(
+                "Kein aktiver ViCare-Access-Token in Home Assistant gefunden (.storage/core.config_entries)."
+            )
+
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as sess:
+            for attempt in range(2):
+                target = await self._discover_iot_target(sess, token)
+                if target is None and attempt == 0 and ha_client and ha_client.enabled:
+                    # Refresh HA ViCare token safely via HA integration poll and retry
+                    emap = self.provider.active_map()
+                    await ha_client.call_service(
+                        sess,
+                        "homeassistant",
+                        "update_entity",
+                        {"entity_id": emap["outdoor_temp"]},
+                        timeout=15.0,
+                    )
+                    await asyncio.sleep(2.5)
+                    self._iot_target_cache = None
+                    token = self._read_ha_vicare_access_token() or token
+                    target = await self._discover_iot_target(sess, token)
+                if target is None:
+                    raise RuntimeError("Viessmann Anlage/Gateway konnte über IoT v2 nicht ermittelt werden.")
+
+                inst_id, gw_serial, dev_id = target
+                url = (
+                    f"{VIESSMANN_IOT_BASE}/features/installations/{inst_id}"
+                    f"/gateways/{gw_serial}/devices/{dev_id}/features/{feature}/commands/{command}"
+                )
+                async with sess.post(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json",
+                    },
+                    json=params,
+                ) as resp:
+                    if resp.status == 401 and attempt == 0 and ha_client and ha_client.enabled:
+                        emap = self.provider.active_map()
+                        await ha_client.call_service(
+                            sess,
+                            "homeassistant",
+                            "update_entity",
+                            {"entity_id": emap["outdoor_temp"]},
+                            timeout=15.0,
+                        )
+                        await asyncio.sleep(2.5)
+                        token = self._read_ha_vicare_access_token() or token
+                        continue
+                    txt = await resp.text()
+                    if resp.status not in (200, 201, 202, 204):
+                        raise RuntimeError(
+                            f"Viessmann IoT-Befehl {feature}/{command} fehlgeschlagen (HTTP {resp.status}): {txt[:240]}"
+                        )
+                    return {"ok": True, "status": resp.status, "feature": feature, "command": command}
+
+        raise RuntimeError(f"Viessmann IoT-Befehl {feature}/{command} nach Token-Refresh fehlgeschlagen.")
+
+    def _read_local_open3e_state(self) -> dict[str, Any]:
+        if self.local_file.is_file():
+            try:
+                raw = json.loads(self.local_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return raw
+            except (OSError, json.JSONDecodeError):
+                pass
+        return {
+            "heating_schedule": DEFAULT_HEATING_SCHEDULE,
+            "dhw_schedule": DEFAULT_DHW_SCHEDULE,
+            "hygiene": {"enabled": True, "active": False, "mode": "weekly", "weekday": "Wed", "start_hour": 2, "start_minute": 30, "target_temp_c": 60},
+        }
+
+    def _write_local_open3e_state(self, data: dict[str, Any]) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.local_file.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, self.local_file)
+
+    async def get_schedules_payload(
+        self,
+        *,
+        ha_client: Any,
+        state_map: dict[str, dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Return normalized heating & DHW schedules, hygiene settings, temps, hysteresis & sync locks."""
+        pmode = self.provider.mode
+        live = extract_vitocal_live_snapshot(state_map, self.provider)
+        live = self.sync_lock.apply_to_live_snapshot(live, provider_mode=pmode)
+
+        circuit_feat = self._circuit_feature_cache
+        heating_sched: dict[str, list[dict[str, Any]]] = {d: [] for d in WEEKDAYS}
+        heating_active = True
+        dhw_sched: dict[str, list[dict[str, Any]]] = {d: [] for d in WEEKDAYS}
+        dhw_active = True
+        hygiene: dict[str, Any] = {
+            "enabled": True,
+            "active": False,
+            "mode": "weekly",
+            "weekday": "Wed",
+            "start_hour": 2,
+            "start_minute": 30,
+            "target_temp_c": 60,
+        }
+        cloud_api_ready = False
+        diag_source = "none"
+
+        if pmode == "open3e_mqtt":
+            local = self._read_local_open3e_state()
+            heating_sched = validate_and_normalize_schedule(
+                local.get("heating_schedule") or DEFAULT_HEATING_SCHEDULE, kind="heating"
+            )
+            dhw_sched = validate_and_normalize_schedule(
+                local.get("dhw_schedule") or DEFAULT_DHW_SCHEDULE, kind="dhw"
+            )
+            hygiene.update(local.get("hygiene") or {})
+            diag_source = "open3e_local"
+        else:
+            cloud_api_ready = bool(self._read_ha_vicare_access_token())
+            diag_payload: dict[str, Any] | None = None
+            if ha_client and ha_client.enabled:
+                async with aiohttp.ClientSession() as sess:
+                    diag_payload = await ha_client.fetch_vicare_diagnostics(sess, timeout=15.0)
+            feats = _collect_features_map(diag_payload)
+            if feats:
+                diag_source = "ha_diagnostics"
+                # Detect active heating circuit schedule (.1. vs .0.)
+                for cand in ("heating.circuits.1.heating.schedule", "heating.circuits.0.heating.schedule"):
+                    if cand in feats:
+                        circuit_feat = cand
+                        self._circuit_feature_cache = cand
+                        break
+                hs_props = (feats.get(circuit_feat) or {}).get("properties") or {}
+                heating_active = bool(((hs_props.get("active") or {}).get("value")) if isinstance(hs_props.get("active"), dict) else True)
+                raw_h = ((hs_props.get("entries") or {}).get("value")) or {}
+                if isinstance(raw_h, dict) and any(d in raw_h for d in WEEKDAYS):
+                    heating_sched = validate_and_normalize_schedule(raw_h, kind="heating")
+
+                ds_props = (feats.get("heating.dhw.schedule") or {}).get("properties") or {}
+                dhw_active = bool(((ds_props.get("active") or {}).get("value")) if isinstance(ds_props.get("active"), dict) else True)
+                raw_d = ((ds_props.get("entries") or {}).get("value")) or {}
+                if isinstance(raw_d, dict) and any(d in raw_d for d in WEEKDAYS):
+                    dhw_sched = validate_and_normalize_schedule(raw_d, kind="dhw")
+
+                hy_props = (feats.get("heating.dhw.hygiene") or {}).get("properties") or {}
+                tr_props = (feats.get("heating.dhw.hygiene.trigger") or {}).get("properties") or {}
+                ht_props = (feats.get("heating.dhw.temperature.hygiene") or {}).get("properties") or {}
+                if isinstance(hy_props.get("enabled"), dict):
+                    hygiene["enabled"] = bool(hy_props["enabled"].get("value"))
+                if isinstance(hy_props.get("active"), dict):
+                    hygiene["active"] = bool(hy_props["active"].get("value"))
+                wds = ((tr_props.get("weekdays") or {}).get("value")) or []
+                if isinstance(wds, list) and len(wds) == 1:
+                    hygiene["mode"] = "weekly"
+                    hygiene["weekday"] = str(wds[0])
+                elif isinstance(wds, list) and len(wds) >= 7:
+                    hygiene["mode"] = "daily"
+                if isinstance(tr_props.get("startHour"), dict) and tr_props["startHour"].get("value") is not None:
+                    hygiene["start_hour"] = int(tr_props["startHour"]["value"])
+                if isinstance(tr_props.get("startMinute"), dict) and tr_props["startMinute"].get("value") is not None:
+                    hygiene["start_minute"] = int(tr_props["startMinute"]["value"])
+                if isinstance(ht_props.get("value"), dict) and ht_props["value"].get("value") is not None:
+                    hygiene["target_temp_c"] = int(round(float(ht_props["value"]["value"])))
+
+        # Reconcile optimistic Cloud Sync-Lock values
+        heating_sched, hs_lock = self.sync_lock.reconcile("heating_schedule", heating_sched, provider_mode=pmode)
+        dhw_sched, ds_lock = self.sync_lock.reconcile("dhw_schedule", dhw_sched, provider_mode=pmode)
+        hygiene, hyg_lock = self.sync_lock.reconcile("hygiene", hygiene, provider_mode=pmode)
+
+        pending = dict(live.get("pending_sync") or {})
+        if hs_lock:
+            pending["heating_schedule"] = hs_lock
+        if ds_lock:
+            pending["dhw_schedule"] = ds_lock
+        if hyg_lock:
+            pending["hygiene"] = hyg_lock
+
+        return {
+            "provider_mode": pmode,
+            "cloud_api_ready": cloud_api_ready,
+            "diag_source": diag_source,
+            "circuit_feature": circuit_feat,
+            "heating_active": heating_active,
+            "heating_schedule": heating_sched,
+            "dhw_active": dhw_active,
+            "dhw_schedule": dhw_sched,
+            "hygiene": hygiene,
+            "temps": {
+                "reduced_temp_c": live.get("reduced_temp_c"),
+                "normal_temp_c": live.get("normal_temp_c"),
+                "comfort_temp_c": live.get("comfort_temp_c"),
+                "ww_target_c": live.get("ww_target_c"),
+                "ww_mode": live.get("ww_mode"),
+            },
+            "hysteresis": {
+                "on_k": live.get("ww_hysteresis_on_k"),
+                "off_k": live.get("ww_hysteresis_off_k"),
+            },
+            "pending_sync": pending,
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    async def apply_schedule_update(
+        self,
+        *,
+        ha_client: Any,
+        state_map: dict[str, dict[str, Any]],
+        kind: str,
+        action: str,
+        schedule: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Validate & write heating/dhw weekly schedule via active provider (Cloud IoT v2 or open3e MQTT)."""
+        k = str(kind or "").strip().lower()
+        if k not in ("heating", "dhw"):
+            raise ValueError("Ungültiger Zeitprogramm-Typ (erwartet 'heating' oder 'dhw').")
+        act = str(action or "set").strip().lower()
+        if act not in ("set", "reset", "copy_from_heating"):
+            raise ValueError("Ungültige Aktion (erlaubt: set, reset, copy_from_heating).")
+
+        pmode = self.provider.mode
+        cur_payload = await self.get_schedules_payload(ha_client=ha_client, state_map=state_map)
+        feature = cur_payload["circuit_feature"] if k == "heating" else "heating.dhw.schedule"
+        sync_field = "heating_schedule" if k == "heating" else "dhw_schedule"
+
+        if act == "reset":
+            target_sched = (
+                validate_and_normalize_schedule(DEFAULT_HEATING_SCHEDULE, kind="heating")
+                if k == "heating"
+                else validate_and_normalize_schedule(DEFAULT_DHW_SCHEDULE, kind="dhw")
+            )
+            if pmode == "open3e_mqtt":
+                local = self._read_local_open3e_state()
+                local[sync_field] = target_sched
+                self._write_local_open3e_state(local)
+                if ha_client and ha_client.enabled:
+                    async with aiohttp.ClientSession() as sess:
+                        await ha_client.call_service(
+                            sess, "mqtt", "publish",
+                            {"topic": "open3e/cmnd", "payload": json.dumps({"cmd": f"{k}_schedule_reset", "schedule": target_sched})},
+                        )
+            else:
+                await self._execute_vicare_iot_command(
+                    ha_client=ha_client,
+                    feature=feature,
+                    command="resetSchedule",
+                    params={},
+                )
+                self.sync_lock.set_pending(
+                    sync_field,
+                    target_sched,
+                    provider_mode=pmode,
+                    label=f"Zeitprogramm {'Heizung' if k == 'heating' else 'Warmwasser'} zurücksetzen",
+                )
+        else:
+            if act == "copy_from_heating":
+                if k != "dhw":
+                    raise ValueError("'copy_from_heating' ist nur für Warmwasser verfügbar.")
+                target_sched = convert_heating_to_dhw_schedule(
+                    schedule if isinstance(schedule, dict) else cur_payload["heating_schedule"]
+                )
+            else:
+                if not isinstance(schedule, dict):
+                    raise ValueError("Zeitprogramm-Daten fehlen.")
+                target_sched = validate_and_normalize_schedule(schedule, kind=k)
+
+            # Viessmann IoT expects clean {start, end, mode} or {start, end, mode, position}
+            api_sched = {
+                day: [
+                    {"start": item["start"], "end": item["end"], "mode": item["mode"], "position": item["position"]}
+                    for item in target_sched[day]
+                ]
+                for day in WEEKDAYS
+            }
+            if pmode == "open3e_mqtt":
+                local = self._read_local_open3e_state()
+                local[sync_field] = target_sched
+                self._write_local_open3e_state(local)
+                if ha_client and ha_client.enabled:
+                    async with aiohttp.ClientSession() as sess:
+                        await ha_client.call_service(
+                            sess, "mqtt", "publish",
+                            {"topic": "open3e/cmnd", "payload": json.dumps({"cmd": f"{k}_schedule_set", "schedule": api_sched})},
+                        )
+            else:
+                await self._execute_vicare_iot_command(
+                    ha_client=ha_client,
+                    feature=feature,
+                    command="setSchedule",
+                    params={"newSchedule": api_sched},
+                )
+                self.sync_lock.set_pending(
+                    sync_field,
+                    target_sched,
+                    provider_mode=pmode,
+                    label=f"Zeitprogramm {'Heizung' if k == 'heating' else 'Warmwasser'}",
+                )
+
+        return await self.get_schedules_payload(ha_client=ha_client, state_map=state_map)
+
+    async def apply_hygiene_update(
+        self,
+        *,
+        ha_client: Any,
+        state_map: dict[str, dict[str, Any]],
+        enabled: bool | None = None,
+        active: bool | None = None,
+        target_temp_c: int | None = None,
+        mode: str | None = None,
+        weekday: str | None = None,
+        start_hour: int | None = None,
+        start_minute: int | None = None,
+    ) -> dict[str, Any]:
+        """Update Vitocal DHW Hygiene (Legionella) program settings via active provider."""
+        pmode = self.provider.mode
+        cur_payload = await self.get_schedules_payload(ha_client=ha_client, state_map=state_map)
+        new_hyg = dict(cur_payload["hygiene"])
+        if enabled is not None:
+            new_hyg["enabled"] = bool(enabled)
+        if active is not None:
+            new_hyg["active"] = bool(active)
+        if target_temp_c is not None:
+            new_hyg["target_temp_c"] = max(10, min(85, int(round(float(target_temp_c)))))
+        if mode is not None:
+            m_clean = str(mode).strip().lower()
+            if m_clean not in ("weekly", "daily"):
+                raise ValueError("Hygiene-Modus muss 'weekly' oder 'daily' sein.")
+            new_hyg["mode"] = m_clean
+        if weekday is not None:
+            wd_match = next((w for w in HYGIENE_WEEKDAYS if w.lower() == str(weekday).strip().lower()), None)
+            if not wd_match:
+                raise ValueError(f"Ungültiger Wochentag '{weekday}' (erlaubt: {', '.join(HYGIENE_WEEKDAYS)}).")
+            new_hyg["weekday"] = wd_match
+        if start_hour is not None:
+            new_hyg["start_hour"] = max(0, min(23, int(start_hour)))
+        if start_minute is not None:
+            mm = max(0, min(50, int(start_minute)))
+            if mm % 10 != 0:
+                raise ValueError("Start-Minute muss im 10-Minuten-Raster liegen (0..50).")
+            new_hyg["start_minute"] = mm
+
+        if pmode == "open3e_mqtt":
+            local = self._read_local_open3e_state()
+            local["hygiene"] = new_hyg
+            self._write_local_open3e_state(local)
+            if ha_client and ha_client.enabled:
+                async with aiohttp.ClientSession() as sess:
+                    await ha_client.call_service(
+                        sess, "mqtt", "publish",
+                        {"topic": "open3e/cmnd", "payload": json.dumps({"cmd": "hygiene_set", "hygiene": new_hyg})},
+                    )
+        else:
+            if enabled is not None:
+                await self._execute_vicare_iot_command(
+                    ha_client=ha_client,
+                    feature="heating.dhw.hygiene",
+                    command="setEnabled",
+                    params={"enabled": bool(new_hyg["enabled"])},
+                )
+            if active is not None:
+                await self._execute_vicare_iot_command(
+                    ha_client=ha_client,
+                    feature="heating.dhw.hygiene",
+                    command="setActive",
+                    params={"active": bool(new_hyg["active"])},
+                )
+            if target_temp_c is not None:
+                await self._execute_vicare_iot_command(
+                    ha_client=ha_client,
+                    feature="heating.dhw.temperature.hygiene",
+                    command="setTemperature",
+                    params={"targetTemperature": int(new_hyg["target_temp_c"])},
+                )
+            if any(x is not None for x in (mode, weekday, start_hour, start_minute)):
+                if new_hyg["mode"] == "daily":
+                    await self._execute_vicare_iot_command(
+                        ha_client=ha_client,
+                        feature="heating.dhw.hygiene.trigger",
+                        command="triggerDaily",
+                        params={
+                            "startHour": int(new_hyg["start_hour"]),
+                            "startMinute": int(new_hyg["start_minute"]),
+                        },
+                    )
+                else:
+                    await self._execute_vicare_iot_command(
+                        ha_client=ha_client,
+                        feature="heating.dhw.hygiene.trigger",
+                        command="triggerOncePerWeek",
+                        params={
+                            "startHour": int(new_hyg["start_hour"]),
+                            "startMinute": int(new_hyg["start_minute"]),
+                            "weekday": str(new_hyg["weekday"]),
+                        },
+                    )
+            self.sync_lock.set_pending(
+                "hygiene",
+                new_hyg,
+                provider_mode=pmode,
+                label="Hygieneprogramm",
+            )
+
+        return await self.get_schedules_payload(ha_client=ha_client, state_map=state_map)

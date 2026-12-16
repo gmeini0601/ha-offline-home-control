@@ -143,6 +143,22 @@ class VitocalProviderRequest(BaseModel):
     open3e_overrides: dict[str, str] | None = None
 
 
+class VitocalScheduleRequest(BaseModel):
+    kind: str  # "heating" | "dhw"
+    action: str = "set"  # "set" | "reset" | "copy_from_heating"
+    schedule: dict[str, Any] | None = None
+
+
+class VitocalHygieneRequest(BaseModel):
+    enabled: bool | None = None
+    active: bool | None = None
+    target_temp_c: int | None = None
+    mode: str | None = None
+    weekday: str | None = None
+    start_hour: int | None = None
+    start_minute: int | None = None
+
+
 class SolarwebExportRequest(BaseModel):
     username: str
     password: str
@@ -728,6 +744,43 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             metric=metric,
         )
 
+    def _schedule_vicare_entity_refresh(
+        entity_id: str | None, *, sync_field: str | None = None
+    ) -> None:
+        if (
+            not entity_id
+            or not runtime.ha_client.enabled
+            or runtime.energy_portal.vitocal_provider.mode != "vicare_cloud"
+        ):
+            return
+
+        async def _refresh_job() -> None:
+            for wait_s in (8.0, 22.0, 35.0):
+                await asyncio.sleep(wait_s)
+                if sync_field and sync_field not in runtime.energy_portal.vitocal_sync.get_pending_map(
+                    provider_mode=runtime.energy_portal.vitocal_provider.mode
+                ):
+                    break
+                try:
+                    async with aiohttp.ClientSession() as sess:
+                        await runtime.ha_client.call_service(
+                            sess,
+                            "homeassistant",
+                            "update_entity",
+                            {"entity_id": entity_id},
+                            timeout=12.0,
+                        )
+                        await asyncio.sleep(1.5)
+                        raw_st = await runtime.ha_client.fetch_all_states(sess, timeout=6.0) or []
+                        if raw_st:
+                            runtime.controllers._last_ha_states = raw_st
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("ViCare Delayed Refresh für %s fehlgeschlagen: %s", entity_id, exc)
+
+        asyncio.create_task(_refresh_job(), name=f"vicare-refresh-{sync_field or 'entity'}")
+
     @application.post("/api/energy/vitocal/control")
     async def control_energy_vitocal(body: VitocalControlRequest) -> dict[str, Any]:
         if not runtime.ha_client.enabled:
@@ -741,11 +794,21 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                     action=body.action,
                     value=body.value,
                 )
+                pmode = runtime.energy_portal.vitocal_provider.mode
+                sync_field = res.get("sync_field")
+                if sync_field:
+                    runtime.energy_portal.vitocal_sync.set_pending(
+                        str(sync_field),
+                        res.get("expected_value"),
+                        provider_mode=pmode,
+                        label=str(res.get("sync_label") or body.action),
+                    )
                 # Refresh cached HA states briefly after command
                 await asyncio.sleep(0.4)
                 raw_st = await runtime.ha_client.fetch_all_states(sess, timeout=5.0) or []
                 if raw_st:
                     runtime.controllers._last_ha_states = raw_st
+            _schedule_vicare_entity_refresh(res.get("entity_id"), sync_field=sync_field)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
@@ -760,6 +823,64 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             ),
         }
 
+    @application.get("/api/energy/vitocal/schedules")
+    async def get_energy_vitocal_schedules() -> dict[str, Any]:
+        ha_states = await _ensure_ha_state_map()
+        return await runtime.energy_portal.vitocal_schedules.get_schedules_payload(
+            ha_client=runtime.ha_client,
+            state_map=ha_states,
+        )
+
+    @application.post("/api/energy/vitocal/schedules")
+    async def update_energy_vitocal_schedules(body: VitocalScheduleRequest) -> dict[str, Any]:
+        if not runtime.ha_client.enabled and runtime.energy_portal.vitocal_provider.mode == "vicare_cloud":
+            raise HTTPException(status_code=503, detail="Home Assistant Verbindung nicht aktiv.")
+        ha_states = await _ensure_ha_state_map()
+        try:
+            res = await runtime.energy_portal.vitocal_schedules.apply_schedule_update(
+                ha_client=runtime.ha_client,
+                state_map=ha_states,
+                kind=body.kind,
+                action=body.action,
+                schedule=body.schedule,
+            )
+            _schedule_vicare_entity_refresh(
+                runtime.energy_portal.vitocal_provider.active_map().get("outdoor_temp"),
+                sync_field="heating_schedule" if body.kind == "heating" else "dhw_schedule",
+            )
+            return {"status": "ok", **res}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @application.post("/api/energy/vitocal/hygiene")
+    async def update_energy_vitocal_hygiene(body: VitocalHygieneRequest) -> dict[str, Any]:
+        if not runtime.ha_client.enabled and runtime.energy_portal.vitocal_provider.mode == "vicare_cloud":
+            raise HTTPException(status_code=503, detail="Home Assistant Verbindung nicht aktiv.")
+        ha_states = await _ensure_ha_state_map()
+        try:
+            res = await runtime.energy_portal.vitocal_schedules.apply_hygiene_update(
+                ha_client=runtime.ha_client,
+                state_map=ha_states,
+                enabled=body.enabled,
+                active=body.active,
+                target_temp_c=body.target_temp_c,
+                mode=body.mode,
+                weekday=body.weekday,
+                start_hour=body.start_hour,
+                start_minute=body.start_minute,
+            )
+            _schedule_vicare_entity_refresh(
+                runtime.energy_portal.vitocal_provider.active_map().get("outdoor_temp"),
+                sync_field="hygiene",
+            )
+            return {"status": "ok", **res}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     @application.get("/api/energy/vitocal/provider")
     async def get_energy_vitocal_provider() -> dict[str, Any]:
         return {"provider": runtime.energy_portal.vitocal_provider.to_dict()}
@@ -771,6 +892,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 mode=body.mode,
                 open3e_overrides=body.open3e_overrides,
             )
+            if updated.get("mode") == "open3e_mqtt":
+                runtime.energy_portal.vitocal_sync.clear()
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"status": "ok", "provider": updated}

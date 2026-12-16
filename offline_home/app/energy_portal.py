@@ -27,7 +27,12 @@ from .energy_db import (
     lookup_tariff_for_date,
     resolve_cloud_backup_root,
 )
-from .vitocal_provider import VitocalProviderConfig, extract_vitocal_live_snapshot
+from .vitocal_provider import (
+    VitocalProviderConfig,
+    VitocalScheduleService,
+    VitocalSyncLock,
+    extract_vitocal_live_snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -253,6 +258,13 @@ class EnergyPortalManager:
         self.backup_root = resolve_cloud_backup_root(self.data_dir)
         self.db = EnergyHistoryDB(self.backup_root / "energy_history.db")
         self.vitocal_provider = VitocalProviderConfig(self.data_dir / "vitocal_provider.json")
+        self.vitocal_sync = VitocalSyncLock(ttl_seconds=110.0)
+        self.vitocal_schedules = VitocalScheduleService(
+            data_dir=self.data_dir,
+            ha_config_dir=self.ha_config_dir,
+            provider=self.vitocal_provider,
+            sync_lock=self.vitocal_sync,
+        )
         self._last_sample_slot: str | None = None
         self.migration_status: dict[str, Any] = {
             "running": False,
@@ -448,6 +460,9 @@ class EnergyPortalManager:
             rk = "month"
 
         live = extract_vitocal_live_snapshot(state_map, self.vitocal_provider)
+        live = self.vitocal_sync.apply_to_live_snapshot(
+            live, provider_mode=self.vitocal_provider.mode
+        )
 
         if rk == "day":
             d_key = (ref_date or today_str)[:10]

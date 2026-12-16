@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.37.0
+- **ViCare Wochen-Zeitprogramme, Hysterese & Hygieneprogramm (`vitocal_provider.py`, `energy_portal.js`, `main.py`, `styles.css`):** Farbig codierte 24h-Zeitleisten (Mo–So) für Heizung (*Reduziert/Normal/Komfort*) & Warmwasser (*Eco/Komfort/Aus*, Ein-/Ausschalt-Hysterese, Legionellen-Hygieneprogramm) inkl. *Tag kopieren*, *Heizkreis-Übernahme*, IoT-v2-Schreiben und `open3e`-Vorbereitung.
+- **Optimistic UI + Cloud-Sync-Lock:** Verhindert Zurückspringen während der 60–90 s ViCare-Cloud-Latenz (`⏳ Cloud-Sync läuft…` + gezielter `update_entity`-Refresh); im Modus `open3e_mqtt` wieder sofort in Echtzeit.
+
 ## 1.36.1
 - **Fix HA-Recorder Außentemperatur-Import (`cloud_migration.py`):** Korrigiert `fetch_statistics`-Signatur für `sensor.e3_vitocal_aussentemperatur` und schließt verbleibende HA-Lücken (`2025-06..2026-02`) nahtlos über Open-Meteo.
 
