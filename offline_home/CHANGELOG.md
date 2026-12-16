@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.36.1
+- **Fix HA-Recorder Außentemperatur-Import (`cloud_migration.py`):** Korrigiert `fetch_statistics`-Signatur für `sensor.e3_vitocal_aussentemperatur` und schließt verbleibende HA-Lücken (`2025-06..2026-02`) nahtlos über Open-Meteo.
+
 ## 1.36.0
 - **Solar.web BYD-Perspektiven & 5-Min-SoC (`energy_db.py`, `energy_portal.js`, `styles.css`):** Gestapelte Balken-Perspektiven (*Produktion*, *Verbrauch*, *Rentabilität €*, *Kosten €*) mit BYD Ladung/Entladung sowie eigene rechte SoC-Achse (`0–100 %`) in der 5-Minuten-Tageskurve.
 - **ViCare „Erweiterte Berichte“ & Unified Hover-/Touch-Scrubbing (`energy_db.py`, `cloud_migration.py`, `energy_portal.js`, `main.py`):** Freier Zeitraum & 5 Granularitäten (`Stündlich..Jährlich`), schattiertes Außentemperatur-Band (`Min / Ø gestrichelt / Max`), Detail-Ansicht (*Gesamter Zeitraum* vs. *Chart-Ansicht*) und schwebender Live-Cursor auf allen Charts.

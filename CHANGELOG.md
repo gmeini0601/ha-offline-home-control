@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.36.1
+- **Fix HA-Recorder Außentemperatur-Backfill (`cloud_migration.py`):** Korrigiert den Signatur-Aufruf an `HomeAssistantClient.fetch_statistics(...)` für `sensor.e3_vitocal_aussentemperatur` (Stunden- & Tageswerte ab `2025-05-31`) und füllt verbleibende HA-Aufzeichnungslücken (`2025-06` sowie `2025-09..2026-02`) lückenlos aus dem Open-Meteo-Archiv auf.
+
 ## 1.36.0
 - **Solar.web BYD-Perspektiven & 5-Minuten-SoC-Achse (`energy_db.py`, `energy_portal.js`, `styles.css`):**
   - 4 umschaltbare Analyse-Perspektiven für Monats-, Jahres- und Gesamt-Balkendiagramme mit gestapelter BYD-Speicher-Aufschlüsselung: **Produktion** (`Direkt` + `In BYD gespeichert` + `Einspeisung`), **Verbrauch** (`Direkt` + `Aus BYD bezogen` + `Netzbezug`), **Rentabilität (€)** (`Einspeise-Ertrag` + `Eigenverbrauchs-Ersparnis`) und **Kosten (€)** (`Ersparnis` + `Netzbezugskosten`).

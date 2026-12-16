@@ -2020,13 +2020,13 @@ async def backfill_outdoor_temperatures(
     3) Monthly AVG/MIN/MAX rollups into `vitocal_monthly`.
     """
     today_loc = datetime.now(BERLIN_TZ).date()
-    om_end = min(date(2025, 5, 30), today_loc).isoformat()
+    om_end = (today_loc - timedelta(days=1)).isoformat()
 
     open_meteo_hours = 0
     open_meteo_days = 0
     open_meteo_error: str | None = None
 
-    # 1) Open-Meteo Archive (2023-09-21 .. 2025-05-30)
+    # 1) Open-Meteo Archive baseline (2023-09-21 .. yesterday, overwritten below wherever HA Recorder exists)
     if start_date <= om_end:
         url = "https://archive-api.open-meteo.com/v1/archive"
         params = {
@@ -2104,31 +2104,27 @@ async def backfill_outdoor_temperatures(
     # 2) Home Assistant Recorder statistics (2025-05-31 .. now)
     ha_hours = 0
     ha_days = 0
+    ha_recorder_error: str | None = None
     if ha_client and getattr(ha_client, "enabled", False):
         ha_start = datetime(2025, 5, 31, 0, 0, tzinfo=BERLIN_TZ).astimezone(timezone.utc)
         ha_end = datetime.now(timezone.utc)
         try:
-            async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=60)
-            ) as sess:
-                stat_h = await ha_client.fetch_statistics(
-                    sess,
-                    [ha_sensor_id],
-                    start=ha_start,
-                    end=ha_end,
-                    period="hour",
-                    types=["mean", "min", "max"],
-                    timeout=30.0,
-                )
-                stat_d = await ha_client.fetch_statistics(
-                    sess,
-                    [ha_sensor_id],
-                    start=ha_start,
-                    end=ha_end,
-                    period="day",
-                    types=["mean", "min", "max"],
-                    timeout=30.0,
-                )
+            stat_h = await ha_client.fetch_statistics(
+                [ha_sensor_id],
+                start=ha_start,
+                end=ha_end,
+                period="hour",
+                types=["mean", "min", "max"],
+                timeout=35.0,
+            )
+            stat_d = await ha_client.fetch_statistics(
+                [ha_sensor_id],
+                start=ha_start,
+                end=ha_end,
+                period="day",
+                types=["mean", "min", "max"],
+                timeout=35.0,
+            )
             if isinstance(stat_h, dict) and stat_h.get(ha_sensor_id):
                 h_rows = []
                 for item in stat_h[ha_sensor_id]:
@@ -2177,6 +2173,7 @@ async def backfill_outdoor_temperatures(
                     )
                 ha_days = db.upsert_vitocal_daily(d_rows)
         except Exception as exc:  # noqa: BLE001
+            ha_recorder_error = str(exc)
             logger.warning("HA Recorder Außentemperatur-Import fehlgeschlagen: %s", exc)
 
     # 3) Rollup monthly outdoor min/avg/max from vitocal_daily (+ outdoor_hourly fallback)
@@ -2227,6 +2224,7 @@ async def backfill_outdoor_temperatures(
         "open_meteo_error": open_meteo_error,
         "ha_recorder_hours": ha_hours,
         "ha_recorder_days": ha_days,
+        "ha_recorder_error": ha_recorder_error,
         "months_updated": months_updated,
         "stats": db.stats_overview(),
     }
