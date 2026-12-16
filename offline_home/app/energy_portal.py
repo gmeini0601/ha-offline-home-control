@@ -1,0 +1,483 @@
+"""Energy & Heating Portal backend (Solar.web 100 % local clone + ViCare/Vitocal clone).
+
+Provides:
+- 5-node live energy flow payload (PV 22 kWp [GEN24 + Symo], GEN24 inverter,
+  BYD HVS 20 kWh, Public Grid, Home Load with live breakdown: Vitocal, Wattpilot 1,
+  Wattpilot 2, Rest-Haus) — 100 % local via Fronius/HA entities.
+- Seamless historical queries (`day` / `month` / `year` / `total`) combining
+  `/share/cloud-backup/energy_history.db` (imported from Solar.web & ViCare) with
+  today's live local HA counters.
+- 5-minute background sampler so high-resolution local history keeps growing
+  indefinitely without any cloud subscriptions.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from .energy_db import (
+    EnergyHistoryDB,
+    _f,
+    _f0,
+    compute_solar_revenue_eur,
+    lookup_tariff_for_date,
+    resolve_cloud_backup_root,
+)
+from .vitocal_provider import VitocalProviderConfig, extract_vitocal_live_snapshot
+
+logger = logging.getLogger(__name__)
+
+BERLIN_TZ = ZoneInfo("Europe/Berlin")
+
+
+def _st_float(state_map: dict[str, dict[str, Any]], entity_id: str, digits: int | None = None) -> float | None:
+    obj = state_map.get(entity_id)
+    if not isinstance(obj, dict):
+        return None
+    s = str(obj.get("state") or "").strip().lower()
+    if s in ("", "unknown", "unavailable", "none", "nan"):
+        return None
+    try:
+        v = float(s)
+    except ValueError:
+        return None
+    if v != v:
+        return None
+    return round(v, digits) if digits is not None else v
+
+
+def _sum_forecast_kwh(state_map: dict[str, dict[str, Any]], suffix: str) -> float | None:
+    """Sum all forecast_solar sensors matching `energy_production_<suffix>`."""
+    vals: list[float] = []
+    for eid, obj in state_map.items():
+        if not eid.startswith("sensor."):
+            continue
+        if suffix not in eid:
+            continue
+        if "energieproduktion" not in eid and "energy_production" not in eid and "pv_prognose" not in eid:
+            continue
+        # Avoid double-counting a combined "home" sensor if individual roof arrays exist
+        v = _st_float(state_map, eid, 2)
+        if v is not None and v >= 0:
+            vals.append(v)
+    if not vals:
+        return None
+    return round(sum(vals), 1)
+
+
+def extract_solar_live_flow(
+    state_map: dict[str, dict[str, Any]],
+    latest_energy: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build 5-node live Solar.web energy flow + today counters from 100 % local Fronius/HA states."""
+    le = latest_energy if isinstance(latest_energy, dict) else {}
+
+    # 1) PV Total (22 kWp: GEN24 10 kW + Symo 12 kW)
+    pv_total_w = _st_float(state_map, "sensor.solarnet_pv_leistung_gesamt_echtzeit", 0)
+    gen24_pv_w = _st_float(state_map, "sensor.solarnet_pv_leistung", 0)
+    if gen24_pv_w is None:
+        m1 = _st_float(state_map, "sensor.heizungskeller_gemeinholzer_mppt_1_dc_leistung", 0) or 0.0
+        m2 = _st_float(state_map, "sensor.heizungskeller_gemeinholzer_mppt_2_dc_leistung", 0) or 0.0
+        gen24_pv_w = round(m1 + m2, 0)
+    symo_raw = _st_float(state_map, "sensor.solarnet_pv_leistung_2", 0)
+    symo_online = symo_raw is not None
+    symo_pv_w = symo_raw if symo_raw is not None else 0.0
+    if pv_total_w is None:
+        pv_total_w = _f(le.get("pv_w"), 0)
+    if pv_total_w is None:
+        pv_total_w = round((gen24_pv_w or 0.0) + symo_pv_w, 0)
+    pv_total_w = max(0.0, float(pv_total_w))
+
+    # 2) Public Grid (+ = import from grid, - = export to grid)
+    grid_w = _st_float(state_map, "sensor.smart_meter_ts_65a_3_wirkleistung", 0)
+    if grid_w is None:
+        grid_w = _st_float(state_map, "sensor.solarnet_leistung_vom_netz", 0)
+    if grid_w is None:
+        grid_w = _f(le.get("grid_w"), 0) or 0.0
+    grid_import_w = round(max(0.0, grid_w), 0)
+    grid_export_w = round(max(0.0, -grid_w), 0)
+    grid_freq_hz = _st_float(state_map, "sensor.smart_meter_ts_65a_3_netzfrequenz", 2)
+
+    # 3) BYD HVS 20.48 kWh (+ = discharging or charging? Normalize explicitly via SolarNet charge/discharge!)
+    byd_soc = _st_float(state_map, "sensor.byd_battery_box_premium_hv_ladezustand", 1)
+    if byd_soc is None:
+        byd_soc = _f(le.get("battery_soc"), 1)
+    batt_charge_w = _st_float(state_map, "sensor.solarnet_ladeleistung", 0)
+    batt_discharge_w = _st_float(state_map, "sensor.solarnet_entladeleistung", 0)
+    if batt_charge_w is None or batt_discharge_w is None:
+        raw_p = _st_float(state_map, "sensor.solarnet_leistung_speicher", 0)
+        if raw_p is None:
+            raw_p = _f(le.get("battery_w"), 0) or 0.0
+        # Fronius SolarAPI convention: negative P_Akku = charging, positive = discharging
+        batt_charge_w = round(max(0.0, -raw_p), 0)
+        batt_discharge_w = round(max(0.0, raw_p), 0)
+    batt_charge_w = max(0.0, float(batt_charge_w or 0.0))
+    batt_discharge_w = max(0.0, float(batt_discharge_w or 0.0))
+    byd_temp_c = _st_float(state_map, "sensor.byd_battery_box_premium_hv_temperatur", 1)
+    byd_voltage_v = _st_float(state_map, "sensor.byd_battery_box_premium_hv_spannung_dc", 1)
+    byd_standby = str((state_map.get("binary_sensor.heizungskeller_solarnet_akku_standby") or {}).get("state") or "").lower() == "on"
+    backup_mode = str((state_map.get("binary_sensor.heizungskeller_solarnet_backup_modus") or {}).get("state") or "").lower() == "on"
+
+    # 4) Total Home Load
+    load_w = _st_float(state_map, "sensor.solarnet_leistung_verbrauch", 0)
+    if load_w is None:
+        raw_l = _st_float(state_map, "sensor.solarnet_leistung_last", 0)
+        if raw_l is not None:
+            load_w = abs(raw_l)
+    if load_w is None:
+        load_w = _f(le.get("load_w"), 0)
+    if load_w is None:
+        load_w = max(0.0, pv_total_w + grid_import_w + batt_discharge_w - grid_export_w - batt_charge_w)
+    load_w = round(max(0.0, float(load_w)), 0)
+
+    # 5) Live Consumer Breakdown inside Home Load
+    vitocal_w = _st_float(state_map, "sensor.e3_vitocal_16_vitocal_leistung_positiv", 0)
+    if vitocal_w is None:
+        sm2 = _st_float(state_map, "sensor.smart_meter_ts_65a_3_wirkleistung_2", 0)
+        vitocal_w = abs(sm2) if sm2 is not None else 0.0
+    vitocal_w = round(max(0.0, float(vitocal_w or 0.0)), 0)
+
+    wp1_w = _st_float(state_map, "sensor.wattpilot_1_live_leistung", 0)
+    if wp1_w is None:
+        wp1_w = _st_float(state_map, "sensor.wattpilot_33053865_wattpilot_1_charging_energy", 0) or 0.0
+    wp1_w = round(max(0.0, float(wp1_w or 0.0)), 0)
+
+    wp2_w = _st_float(state_map, "sensor.wattpilot_2_live_leistung", 0) or 0.0
+    wp2_w = round(max(0.0, float(wp2_w or 0.0)), 0)
+
+    rest_house_w = round(max(0.0, load_w - vitocal_w - wp1_w - wp2_w), 0)
+
+    # Live Autarky & Self-consumption ratios
+    autarky_live = (
+        round(max(0.0, min(100.0, (1.0 - grid_import_w / load_w) * 100.0)), 1)
+        if load_w > 5
+        else (100.0 if pv_total_w > 0 else 0.0)
+    )
+    sc_live_w = round(max(0.0, pv_total_w - grid_export_w), 0)
+    sc_live_pct = (
+        round(max(0.0, min(100.0, (sc_live_w / pv_total_w) * 100.0)), 1)
+        if pv_total_w > 5
+        else 0.0
+    )
+
+    # Today's cumulative counters (100 % local HA sensors)
+    pv_today_kwh = _st_float(state_map, "sensor.solarnet_pv_erzeugung_heute", 2)
+    imp_today_wh = _st_float(state_map, "sensor.smart_meter_netz_netzbezug_heute", 1)
+    exp_today_wh = _st_float(state_map, "sensor.smart_meter_netz_einspeisung_heute", 1)
+    imp_today_kwh = round(imp_today_wh / 1000.0, 2) if imp_today_wh is not None else None
+    exp_today_kwh = round(exp_today_wh / 1000.0, 2) if exp_today_wh is not None else None
+    batt_ch_today_kwh = _st_float(state_map, "sensor.byd_battery_p030t020z2202170549_batterie_ladung_tag", 2)
+    batt_dis_today_kwh = _st_float(state_map, "sensor.byd_battery_p030t020z2202170549_batterie_entladung_tag", 2)
+    wp1_today_kwh = _st_float(state_map, "sensor.wattpilot_33053865_wattpilot_1_energie_heute", 2) or 0.0
+    wp2_today_kwh = _st_float(state_map, "sensor.wattpilot_2_energie_heute_veredelt", 2) or 0.0
+    vitocal_today_kwh = _st_float(state_map, "sensor.e3_vitocal_16_vitocal_energie_heute", 2)
+
+    sc_today_kwh: float | None = None
+    load_today_kwh: float | None = None
+    if pv_today_kwh is not None and exp_today_kwh is not None:
+        sc_today_kwh = round(max(0.0, pv_today_kwh - exp_today_kwh), 2)
+        if imp_today_kwh is not None:
+            load_today_kwh = round(max(0.0, sc_today_kwh + imp_today_kwh), 2)
+
+    # PV Forecast (today / tomorrow from Forecast.Solar if present)
+    fc_today = _sum_forecast_kwh(state_map, "heute") or _sum_forecast_kwh(state_map, "today")
+    fc_tomorrow = _sum_forecast_kwh(state_map, "morgen") or _sum_forecast_kwh(state_map, "tomorrow")
+
+    return {
+        "ts_iso": datetime.now(BERLIN_TZ).isoformat(),
+        "backup_mode": backup_mode,
+        "pv": {
+            "total_w": pv_total_w,
+            "gen24_w": round(gen24_pv_w or 0.0, 0),
+            "symo_w": round(symo_pv_w, 0),
+            "symo_online": symo_online,
+            "peak_kwp": 22.0,
+        },
+        "battery": {
+            "soc_pct": byd_soc,
+            "capacity_kwh": 20.48,
+            "charge_w": batt_charge_w,
+            "discharge_w": batt_discharge_w,
+            "net_w": round(batt_discharge_w - batt_charge_w, 0),
+            "temp_c": byd_temp_c,
+            "voltage_v": byd_voltage_v,
+            "standby": byd_standby,
+        },
+        "grid": {
+            "net_w": round(grid_w, 0),
+            "import_w": grid_import_w,
+            "export_w": grid_export_w,
+            "freq_hz": grid_freq_hz,
+        },
+        "load": {
+            "total_w": load_w,
+            "vitocal_w": vitocal_w,
+            "wattpilot_1_w": wp1_w,
+            "wattpilot_2_w": wp2_w,
+            "rest_house_w": rest_house_w,
+        },
+        "live_ratios": {
+            "autarky_pct": autarky_live,
+            "self_consumption_pct": sc_live_pct,
+            "self_consumption_w": sc_live_w,
+        },
+        "today": {
+            "date": datetime.now(BERLIN_TZ).strftime("%Y-%m-%d"),
+            "pv_kwh": pv_today_kwh,
+            "load_kwh": load_today_kwh,
+            "self_consumption_kwh": sc_today_kwh,
+            "grid_import_kwh": imp_today_kwh,
+            "grid_export_kwh": exp_today_kwh,
+            "batt_charge_kwh": batt_ch_today_kwh,
+            "batt_discharge_kwh": batt_dis_today_kwh,
+            "ev_kwh": round(wp1_today_kwh + wp2_today_kwh, 2),
+            "wattpilot_1_kwh": wp1_today_kwh,
+            "wattpilot_2_kwh": wp2_today_kwh,
+            "vitocal_kwh": vitocal_today_kwh,
+            "forecast_today_kwh": fc_today,
+            "forecast_tomorrow_kwh": fc_tomorrow,
+        },
+    }
+
+
+class EnergyPortalManager:
+    """Coordinates SQLite archive, Vitocal provider, 5-min local sampler, and portal API payloads."""
+
+    def __init__(self, *, data_dir: Path, ha_config_dir: Path | None = None) -> None:
+        self.data_dir = Path(data_dir)
+        self.ha_config_dir = ha_config_dir
+        self.backup_root = resolve_cloud_backup_root(self.data_dir)
+        self.db = EnergyHistoryDB(self.backup_root / "energy_history.db")
+        self.vitocal_provider = VitocalProviderConfig(self.data_dir / "vitocal_provider.json")
+        self._last_sample_slot: str | None = None
+        self.migration_status: dict[str, Any] = {
+            "running": False,
+            "task": None,
+            "progress": "",
+            "last_result": None,
+            "last_error": None,
+        }
+
+    def sample_live_5min(
+        self,
+        state_map: dict[str, dict[str, Any]],
+        latest_energy: dict[str, Any] | None = None,
+    ) -> bool:
+        """Record a local 5-minute snapshot & update today's daily row (idempotent per 5-min slot)."""
+        if not state_map and not latest_energy:
+            return False
+        now_utc = datetime.now(timezone.utc)
+        # Floor to 5-minute boundary
+        slot_min = (now_utc.minute // 5) * 5
+        slot_utc = now_utc.replace(minute=slot_min, second=0, microsecond=0)
+        slot_key = slot_utc.strftime("%Y-%m-%dT%H:%M:00Z")
+        if slot_key == self._last_sample_slot:
+            return False
+        self._last_sample_slot = slot_key
+
+        loc_dt = slot_utc.astimezone(BERLIN_TZ)
+        day_local = loc_dt.strftime("%Y-%m-%d")
+
+        flow = extract_solar_live_flow(state_map, latest_energy)
+        self.db.upsert_solar_5min(
+            [
+                {
+                    "ts_utc": slot_key,
+                    "date_local": day_local,
+                    "pv_w": flow["pv"]["total_w"],
+                    "load_w": flow["load"]["total_w"],
+                    "grid_import_w": flow["grid"]["import_w"],
+                    "grid_export_w": flow["grid"]["export_w"],
+                    "batt_charge_w": flow["battery"]["charge_w"],
+                    "batt_discharge_w": flow["battery"]["discharge_w"],
+                    "batt_soc_pct": flow["battery"]["soc_pct"],
+                    "self_consumption_w": flow["live_ratios"]["self_consumption_w"],
+                    "ev_w": round(flow["load"]["wattpilot_1_w"] + flow["load"]["wattpilot_2_w"], 0),
+                    "source": "local",
+                }
+            ]
+        )
+
+        # Update today's running solar_daily row from local HA counters
+        td = flow["today"]
+        if td.get("pv_kwh") is not None or td.get("grid_import_kwh") is not None:
+            self.db.upsert_solar_daily(
+                [
+                    {
+                        "date": day_local,
+                        "pv_kwh": td.get("pv_kwh"),
+                        "load_kwh": td.get("load_kwh"),
+                        "self_consumption_kwh": td.get("self_consumption_kwh"),
+                        "grid_export_kwh": td.get("grid_export_kwh"),
+                        "grid_import_kwh": td.get("grid_import_kwh"),
+                        "batt_charge_kwh": td.get("batt_charge_kwh"),
+                        "batt_discharge_kwh": td.get("batt_discharge_kwh"),
+                        "ev_kwh": td.get("ev_kwh"),
+                        "source": "local",
+                    }
+                ]
+            )
+
+        # Record Vitocal 5-min snapshot & today's running vitocal_daily row
+        vsnap = extract_vitocal_live_snapshot(state_map, self.vitocal_provider)
+        if vsnap.get("online") or vsnap.get("elec_power_w") is not None:
+            self.db.upsert_vitocal_5min(
+                [
+                    {
+                        "ts_utc": slot_key,
+                        "date_local": day_local,
+                        "elec_w": vsnap.get("elec_power_w"),
+                        "thermal_w": vsnap.get("thermal_power_w"),
+                        "cop": vsnap.get("cop_live"),
+                        "outdoor_c": vsnap.get("outdoor_c"),
+                        "flow_c": vsnap.get("flow_c"),
+                        "return_c": vsnap.get("return_c"),
+                        "ww_c": vsnap.get("ww_temp_c"),
+                        "buffer_c": vsnap.get("buffer_c"),
+                        "compressor_on": vsnap.get("compressor_on"),
+                        "source": self.vitocal_provider.mode,
+                    }
+                ]
+            )
+            vt = vsnap.get("today") or {}
+            if vt.get("elec_total_kwh") is not None or vt.get("heat_total_kwh") is not None:
+                self.db.upsert_vitocal_daily(
+                    [
+                        {
+                            "date": day_local,
+                            "elec_heating_kwh": vt.get("elec_heating_kwh"),
+                            "elec_dhw_kwh": vt.get("elec_dhw_kwh"),
+                            "elec_total_kwh": vt.get("elec_total_kwh"),
+                            "heat_heating_kwh": vt.get("heat_heating_kwh"),
+                            "heat_dhw_kwh": vt.get("heat_dhw_kwh"),
+                            "heat_total_kwh": vt.get("heat_total_kwh"),
+                            "cop": vsnap.get("cop_day"),
+                            "comp_hours": vsnap.get("compressor_hours"),
+                            "comp_starts": vsnap.get("compressor_starts"),
+                            "source": self.vitocal_provider.mode,
+                        }
+                    ]
+                )
+        return True
+
+    def build_solar_payload(
+        self,
+        *,
+        state_map: dict[str, dict[str, Any]],
+        latest_energy: dict[str, Any] | None = None,
+        range_kind: str = "day",
+        ref_date: str | None = None,
+    ) -> dict[str, Any]:
+        today_str = datetime.now(BERLIN_TZ).strftime("%Y-%m-%d")
+        rk = (range_kind or "day").strip().lower()
+        if rk not in ("day", "month", "year", "total"):
+            rk = "day"
+
+        live = extract_solar_live_flow(state_map, latest_energy)
+        tariffs = self.db.list_tariffs()
+
+        # Enrich today's live summary with EUR revenue
+        td = live["today"]
+        imp_p, exp_p = lookup_tariff_for_date(today_str, tariffs)
+        td["revenue_eur"] = compute_solar_revenue_eur(
+            _f0(td.get("self_consumption_kwh")),
+            _f0(td.get("grid_export_kwh")),
+            imp_p,
+            exp_p,
+        )
+        if td.get("load_kwh") and td.get("grid_import_kwh") is not None and float(td["load_kwh"]) > 0:
+            td["autarky_pct"] = round(
+                max(0.0, min(100.0, (1.0 - float(td["grid_import_kwh"]) / float(td["load_kwh"])) * 100.0)),
+                1,
+            )
+        else:
+            td["autarky_pct"] = None
+        if td.get("pv_kwh") and td.get("self_consumption_kwh") is not None and float(td["pv_kwh"]) > 0:
+            td["self_consumption_pct"] = round(
+                max(0.0, min(100.0, (float(td["self_consumption_kwh"]) / float(td["pv_kwh"])) * 100.0)),
+                1,
+            )
+        else:
+            td["self_consumption_pct"] = None
+
+        if rk == "day":
+            d_key = (ref_date or today_str)[:10]
+            history = self.db.query_solar_day(d_key)
+            # Merge live today counters into summary if viewing today and live values are fresher
+            if d_key == today_str and td.get("pv_kwh") is not None:
+                if _f0(td.get("pv_kwh")) >= _f0(history["summary"].get("pv_kwh")):
+                    for k in ("pv_kwh", "load_kwh", "self_consumption_kwh", "grid_import_kwh", "grid_export_kwh", "batt_charge_kwh", "batt_discharge_kwh", "ev_kwh", "autarky_pct", "self_consumption_pct", "revenue_eur"):
+                        if td.get(k) is not None:
+                            history["summary"][k] = td[k]
+        elif rk == "month":
+            ym_key = (ref_date or today_str)[:7]
+            history = self.db.query_solar_month(ym_key)
+        elif rk == "year":
+            y_key = (ref_date or today_str)[:4]
+            history = self.db.query_solar_year(y_key)
+        else:
+            history = self.db.query_solar_total()
+
+        return {
+            "range": rk,
+            "ref_date": ref_date or today_str,
+            "live": live,
+            "history": history,
+            "tariffs": tariffs,
+            "db_stats": self.db.stats_overview(),
+        }
+
+    def build_vitocal_payload(
+        self,
+        *,
+        state_map: dict[str, dict[str, Any]],
+        vitocal_history_data: dict[str, Any] | None = None,
+        range_kind: str = "month",
+        ref_date: str | None = None,
+    ) -> dict[str, Any]:
+        today_str = datetime.now(BERLIN_TZ).strftime("%Y-%m-%d")
+        rk = (range_kind or "month").strip().lower()
+        if rk not in ("day", "month", "year", "total"):
+            rk = "month"
+
+        live = extract_vitocal_live_snapshot(state_map, self.vitocal_provider)
+
+        if rk == "day":
+            d_key = (ref_date or today_str)[:10]
+            history = self.db.query_vitocal_day(d_key)
+            if d_key == today_str and live.get("today"):
+                for k, v in live["today"].items():
+                    if v is not None:
+                        history["summary"][k] = v
+                if live.get("cop_day") is not None:
+                    history["summary"]["cop"] = live["cop_day"]
+        elif rk == "month":
+            ym_key = (ref_date or today_str)[:7]
+            history = self.db.query_vitocal_month(ym_key)
+        elif rk == "year":
+            y_key = (ref_date or today_str)[:4]
+            history = self.db.query_vitocal_year(y_key)
+        else:
+            history = self.db.query_vitocal_total()
+
+        from .vitocal_history import build_vitocal_history_payload
+
+        winter_payload = (
+            build_vitocal_history_payload(vitocal_history_data)
+            if isinstance(vitocal_history_data, dict)
+            else None
+        )
+
+        return {
+            "range": rk,
+            "ref_date": ref_date or today_str,
+            "live": live,
+            "provider": self.vitocal_provider.to_dict(),
+            "history": history,
+            "winter_comparison": (winter_payload or {}).get("winter_comparison"),
+            "db_stats": self.db.stats_overview(),
+        }

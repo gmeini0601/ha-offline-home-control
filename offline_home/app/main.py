@@ -37,6 +37,8 @@ from .caretaker import (
 )
 from .config import AppSettings, load_settings
 from .controllers import ClientWSManager, DeviceControllerManager
+from .energy_portal import EnergyPortalManager
+from .vitocal_provider import execute_vitocal_command
 from .google_assistant import (
     PLACEHOLDER_PIN,
     GoogleAssistantConfigError,
@@ -117,6 +119,43 @@ class DoorbellTestRequest(BaseModel):
 
 class DoorOpenRequest(BaseModel):
     device_id: str | None = None
+
+
+class EnergyTariffItem(BaseModel):
+    valid_from: str
+    import_eur_kwh: float
+    export_eur_kwh: float
+    label: str = ""
+
+
+class EnergyTariffsRequest(BaseModel):
+    tariffs: list[EnergyTariffItem]
+
+
+class VitocalControlRequest(BaseModel):
+    action: str
+    value: Any = None
+
+
+class VitocalProviderRequest(BaseModel):
+    mode: str | None = None
+    open3e_overrides: dict[str, str] | None = None
+
+
+class SolarwebExportRequest(BaseModel):
+    username: str
+    password: str
+    pv_system_id: str
+    date_from: str = "2022-01-01"
+    date_to: str | None = None
+    include_5min: bool = False
+    five_min_year: int | None = None
+    background: bool = False
+
+
+class HaImportExecuteRequest(BaseModel):
+    filename: str = "ohc_import/ohc_history_delta_import.tsv"
+    timezone_identifier: str = "Europe/Berlin"
 
 
 class RecordingTriggerRequest(BaseModel):
@@ -244,6 +283,12 @@ class AppRuntime:
             supervisor_api_base=settings.supervisor_api_base,
             ha_config_dir=settings.ha_config_dir,
         )
+        self.energy_portal = EnergyPortalManager(
+            data_dir=settings.data_dir,
+            ha_config_dir=settings.ha_config_dir,
+        )
+        self._energy_sampler_task: asyncio.Task | None = None
+        self._migration_task: asyncio.Task | None = None
         self.scan_lock = asyncio.Lock()
         self.scanning = False
         self.resync_lock = asyncio.Lock()
@@ -313,6 +358,27 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         except Exception as exc:  # noqa: BLE001
             logger.debug("Initialer HA-Kamera-Abgleich fehlgeschlagen: %s", exc)
 
+    async def _energy_sampler_loop() -> None:
+        # Initial brief wait so HA states & Fronius cache are warm
+        await asyncio.sleep(15)
+        while True:
+            try:
+                ha_states = state_map_from(runtime.controllers._last_ha_states)
+                if not ha_states and runtime.ha_client.enabled:
+                    async with aiohttp.ClientSession() as sess:
+                        raw_st = await runtime.ha_client.fetch_all_states(sess, timeout=6.0) or []
+                        if raw_st:
+                            runtime.controllers._last_ha_states = raw_st
+                            ha_states = state_map_from(raw_st)
+                runtime.energy_portal.sample_live_5min(
+                    ha_states, runtime.controllers.latest_energy
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Energy 5-Min Sampler Fehler: %s", exc)
+            await asyncio.sleep(60)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         _sync_bundled_lovelace_cards()
@@ -321,6 +387,9 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         await runtime.recorder.start()
         await runtime.ha_events.start()
         await runtime.ha_system.start()
+        runtime._energy_sampler_task = asyncio.create_task(
+            _energy_sampler_loop(), name="energy-5min-sampler"
+        )
         if runtime.ha_client.enabled:
             runtime._startup_camera_task = asyncio.create_task(
                 _sync_ha_cameras_background(), name="startup-ha-camera-sync"
@@ -335,12 +404,13 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         try:
             yield
         finally:
-            if runtime._startup_camera_task and not runtime._startup_camera_task.done():
-                runtime._startup_camera_task.cancel()
-                try:
-                    await runtime._startup_camera_task
-                except asyncio.CancelledError:
-                    pass
+            for t in (runtime._startup_camera_task, runtime._energy_sampler_task, runtime._migration_task):
+                if t and not t.done():
+                    t.cancel()
+                    try:
+                        await t
+                    except asyncio.CancelledError:
+                        pass
             await runtime.ha_system.stop()
             await runtime.ha_events.stop()
             await runtime.recorder.stop()
@@ -373,6 +443,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         html = html.replace(
             './static/styles.css"', f'./static/styles.css?v={__version__}"'
+        ).replace(
+            './static/energy_portal.js"', f'./static/energy_portal.js?v={__version__}"'
         ).replace(
             './static/app.js"', f'./static/app.js?v={__version__}"'
         )
@@ -535,6 +607,235 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     @application.get("/api/energy")
     async def get_energy() -> dict[str, Any]:
         return {"energy": runtime.controllers.latest_energy}
+
+    async def _ensure_ha_state_map() -> dict[str, dict[str, Any]]:
+        ha_states = state_map_from(runtime.controllers._last_ha_states)
+        if not ha_states and runtime.ha_client.enabled:
+            async with aiohttp.ClientSession() as sess:
+                raw_st = await runtime.ha_client.fetch_all_states(sess, timeout=6.0) or []
+                if raw_st:
+                    runtime.controllers._last_ha_states = raw_st
+                    ha_states = state_map_from(raw_st)
+        return ha_states
+
+    @application.get("/api/energy/solar")
+    async def get_energy_solar(
+        range: str = "day",  # noqa: A002
+        date: str | None = None,
+    ) -> dict[str, Any]:
+        ha_states = await _ensure_ha_state_map()
+        return runtime.energy_portal.build_solar_payload(
+            state_map=ha_states,
+            latest_energy=runtime.controllers.latest_energy,
+            range_kind=range,
+            ref_date=date,
+        )
+
+    @application.get("/api/energy/tariffs")
+    async def get_energy_tariffs() -> dict[str, Any]:
+        return {"tariffs": runtime.energy_portal.db.list_tariffs()}
+
+    @application.post("/api/energy/tariffs")
+    async def set_energy_tariffs(body: EnergyTariffsRequest) -> dict[str, Any]:
+        try:
+            saved = runtime.energy_portal.db.replace_tariffs(
+                [t.model_dump() for t in body.tariffs]
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": "ok", "tariffs": saved}
+
+    @application.get("/api/energy/vitocal")
+    async def get_energy_vitocal(
+        range: str = "month",  # noqa: A002
+        date: str | None = None,
+    ) -> dict[str, Any]:
+        ha_states = await _ensure_ha_state_map()
+        return runtime.energy_portal.build_vitocal_payload(
+            state_map=ha_states,
+            vitocal_history_data=runtime.controllers.vitocal_history.data,
+            range_kind=range,
+            ref_date=date,
+        )
+
+    @application.post("/api/energy/vitocal/control")
+    async def control_energy_vitocal(body: VitocalControlRequest) -> dict[str, Any]:
+        if not runtime.ha_client.enabled:
+            raise HTTPException(status_code=503, detail="Home Assistant Verbindung nicht aktiv.")
+        try:
+            async with aiohttp.ClientSession() as sess:
+                res = await execute_vitocal_command(
+                    ha_client=runtime.ha_client,
+                    session=sess,
+                    provider=runtime.energy_portal.vitocal_provider,
+                    action=body.action,
+                    value=body.value,
+                )
+                # Refresh cached HA states briefly after command
+                await asyncio.sleep(0.4)
+                raw_st = await runtime.ha_client.fetch_all_states(sess, timeout=5.0) or []
+                if raw_st:
+                    runtime.controllers._last_ha_states = raw_st
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        ha_states = state_map_from(runtime.controllers._last_ha_states)
+        return {
+            "status": "ok",
+            "command": res,
+            "vitocal": runtime.energy_portal.build_vitocal_payload(
+                state_map=ha_states,
+                vitocal_history_data=runtime.controllers.vitocal_history.data,
+            ),
+        }
+
+    @application.get("/api/energy/vitocal/provider")
+    async def get_energy_vitocal_provider() -> dict[str, Any]:
+        return {"provider": runtime.energy_portal.vitocal_provider.to_dict()}
+
+    @application.post("/api/energy/vitocal/provider")
+    async def set_energy_vitocal_provider(body: VitocalProviderRequest) -> dict[str, Any]:
+        try:
+            updated = runtime.energy_portal.vitocal_provider.update(
+                mode=body.mode,
+                open3e_overrides=body.open3e_overrides,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": "ok", "provider": updated}
+
+    @application.get("/api/energy/migration/status")
+    async def get_energy_migration_status() -> dict[str, Any]:
+        return {
+            "migration": runtime.energy_portal.migration_status,
+            "db_stats": runtime.energy_portal.db.stats_overview(),
+            "backup_root": str(runtime.energy_portal.backup_root),
+            "ha_config_dir": str(runtime.settings.ha_config_dir) if runtime.settings.ha_config_dir else None,
+        }
+
+    @application.post("/api/energy/migration/solarweb")
+    async def run_solarweb_migration_api(body: SolarwebExportRequest) -> dict[str, Any]:
+        from .cloud_migration import export_solarweb_history
+
+        ms = runtime.energy_portal.migration_status
+        if ms.get("running"):
+            raise HTTPException(status_code=409, detail=f"Migration laeuft bereits ({ms.get('task')}).")
+
+        # Keep credentials strictly in local scope (never persisted or logged)
+        user_val = body.username
+        pass_val = body.password
+        sys_val = body.pv_system_id
+
+        def _prog(msg: str) -> None:
+            ms["progress"] = msg
+
+        async def _run_job() -> dict[str, Any]:
+            ms["running"] = True
+            ms["task"] = f"solarweb ({'5min ' + str(body.five_min_year or 'all') if body.include_5min else 'daily+monthly'})"
+            ms["progress"] = "Starte Solar.web Export…"
+            ms["last_error"] = None
+            try:
+                res = await export_solarweb_history(
+                    username=user_val,
+                    password=pass_val,
+                    pv_system_id=sys_val,
+                    backup_root=runtime.energy_portal.backup_root,
+                    db=runtime.energy_portal.db,
+                    date_from=body.date_from,
+                    date_to=body.date_to,
+                    include_5min=body.include_5min,
+                    five_min_year=body.five_min_year,
+                    progress_cb=_prog,
+                )
+                ms["last_result"] = res
+                ms["progress"] = "Abgeschlossen"
+                return res
+            except Exception as exc:  # noqa: BLE001
+                ms["last_error"] = str(exc)
+                ms["progress"] = f"Fehler: {exc}"
+                raise
+            finally:
+                ms["running"] = False
+
+        if body.background:
+            runtime._migration_task = asyncio.create_task(_run_job(), name="solarweb-export")
+            return {"status": "started", "migration": ms}
+
+        try:
+            res = await _run_job()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", "result": res}
+
+    @application.post("/api/energy/migration/vicare")
+    async def run_vicare_migration_api() -> dict[str, Any]:
+        from .cloud_migration import export_vicare_history
+
+        try:
+            res = await export_vicare_history(
+                ha_client=runtime.ha_client,
+                backup_root=runtime.energy_portal.backup_root,
+                db=runtime.energy_portal.db,
+                ha_config_dir=runtime.settings.ha_config_dir,
+                vitocal_history_store=runtime.controllers.vitocal_history,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", "result": res}
+
+    @application.post("/api/energy/migration/ha-import/prepare")
+    async def prepare_ha_statistics_import_api() -> dict[str, Any]:
+        from .cloud_migration import (
+            build_ha_import_tsv_files,
+            install_import_statistics_component,
+        )
+
+        cfg_dir = runtime.settings.ha_config_dir
+        if not cfg_dir:
+            raise HTTPException(status_code=503, detail="Home Assistant Config-Ordner nicht gemountet.")
+        try:
+            comp = await install_import_statistics_component(cfg_dir)
+            tsv_report = await build_ha_import_tsv_files(
+                db=runtime.energy_portal.db,
+                ha_client=runtime.ha_client,
+                ha_config_dir=cfg_dir,
+                backup_root=runtime.energy_portal.backup_root,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", "component": comp, "tsv": tsv_report}
+
+    @application.post("/api/energy/migration/ha-import/execute")
+    async def execute_ha_statistics_import_api(body: HaImportExecuteRequest) -> dict[str, Any]:
+        if not runtime.ha_client.enabled:
+            raise HTTPException(status_code=503, detail="Home Assistant Verbindung nicht aktiv.")
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300)) as sess:
+            ok = await runtime.ha_client.call_service(
+                sess,
+                "import_statistics",
+                "import_from_file",
+                {
+                    "filename": body.filename,
+                    "delimiter": "\t",
+                    "decimal": ".",
+                    "datetime_format": "%Y-%m-%d %H:%M",
+                    "timezone_identifier": body.timezone_identifier,
+                    "counter_mode": "delta",
+                },
+                timeout=240.0,
+            )
+        if not ok:
+            raise HTTPException(
+                status_code=502,
+                detail="import_statistics.import_from_file fehlgeschlagen (ist HA nach Installation neu gestartet worden?).",
+            )
+        runtime.energy_portal.db.log_migration(
+            "ha_import_statistics",
+            "ok",
+            {"filename": body.filename, "timezone": body.timezone_identifier},
+        )
+        return {"status": "ok", "filename": body.filename}
 
     @application.get("/api/vitocal/history")
     async def get_vitocal_history() -> dict[str, Any]:

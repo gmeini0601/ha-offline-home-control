@@ -10486,3 +10486,477 @@ html[data-theme="light"] .ha-sys-pin-input {
 #mark-seen-btn:hover {
   filter: brightness(1.06);
 }
+
+/* ── Energie & Heizung Portal (Solar.web + ViCare/Vitocal Klon) ───────────── */
+.energy-portal-sheet {
+  max-width: 780px;
+}
+
+.drawer-energy-btn {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(16, 185, 129, 0.14));
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.ep-quick-link-row {
+  margin-bottom: 10px;
+}
+
+.ep-main-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.ep-main-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-2, rgba(255, 255, 255, 0.04));
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ep-main-tab.is-active {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(59, 130, 246, 0.55);
+  color: var(--text-primary);
+}
+
+.ep-tab-pill {
+  font-size: 0.68rem;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+}
+
+.ep-card {
+  margin-bottom: 12px;
+}
+
+.ep-head-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ep-loading,
+.ep-empty-chart {
+  padding: 18px 14px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.84rem;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.08);
+}
+
+/* 5-Node SVG Energy Flow */
+.ep-flow-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ep-flow-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.ep-node-box {
+  fill: var(--bg-surface-2, rgba(30, 41, 59, 0.72));
+  stroke: var(--border-subtle, rgba(148, 163, 184, 0.26));
+  stroke-width: 1.5;
+}
+.ep-node-box.is-pv { stroke: rgba(245, 158, 11, 0.75); }
+.ep-node-box.is-batt { stroke: rgba(16, 185, 129, 0.75); }
+.ep-node-box.is-export { stroke: rgba(16, 185, 129, 0.75); }
+.ep-node-box.is-import { stroke: rgba(239, 68, 68, 0.75); }
+.ep-node-box.is-load { stroke: rgba(56, 189, 248, 0.65); }
+.ep-node-box.is-hub { stroke: rgba(99, 102, 241, 0.65); }
+
+.ep-node-lbl {
+  font-size: 11px;
+  font-weight: 700;
+  fill: var(--text-secondary);
+}
+.ep-node-val {
+  font-size: 19px;
+  font-weight: 800;
+  fill: var(--text-primary);
+}
+.ep-node-sub {
+  font-size: 10px;
+  fill: var(--text-muted);
+}
+
+.ep-soc-track {
+  fill: rgba(148, 163, 184, 0.25);
+}
+.ep-soc-fill {
+  fill: #10b981;
+}
+
+.ep-flow-line {
+  fill: none;
+  stroke: rgba(148, 163, 184, 0.28);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.ep-flow-line.is-pv { stroke: rgba(245, 158, 11, 0.35); }
+.ep-flow-line.is-batt, .ep-flow-line.is-export { stroke: rgba(16, 185, 129, 0.35); }
+.ep-flow-line.is-import { stroke: rgba(239, 68, 68, 0.35); }
+.ep-flow-line.is-load { stroke: rgba(56, 189, 248, 0.35); }
+
+@keyframes epFlowDash {
+  from { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 0; }
+}
+
+.ep-flow-anim {
+  fill: none;
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  stroke-dasharray: 6 18;
+  animation: epFlowDash 1.6s linear infinite;
+}
+.ep-flow-anim.is-pv { stroke: #f59e0b; }
+.ep-flow-anim.is-batt, .ep-flow-anim.is-export { stroke: #10b981; }
+.ep-flow-anim.is-import { stroke: #ef4444; }
+.ep-flow-anim.is-load { stroke: #38bdf8; }
+
+.ep-consumers-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (min-width: 600px) {
+  .ep-consumers-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.ep-consumer-chip {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+.ep-cons-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.75rem;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+.ep-cons-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+.ep-cons-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.ep-cons-fill.is-heat { background: #f97316; }
+.ep-cons-fill.is-ev { background: #a855f7; }
+.ep-cons-fill.is-rest { background: #38bdf8; }
+
+/* KPI & Balance Grids */
+.ep-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+@media (min-width: 640px) {
+  .ep-kpi-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.ep-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+.ep-kpi-lbl {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.ep-kpi-val {
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+.ep-kpi-val small {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.ep-kpi-sub {
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+}
+
+.ep-kpi-val.is-pv, .ep-bal-item strong.is-pv { color: #f59e0b; }
+.ep-kpi-val.is-ok, .ep-bal-item strong.is-ok { color: #10b981; }
+.ep-bal-item strong.is-crit { color: #f87171; }
+.ep-bal-item strong.is-info { color: #38bdf8; }
+
+.ep-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.ep-seg {
+  display: inline-flex;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 2px;
+  gap: 2px;
+}
+.ep-seg-btn {
+  padding: 5px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ep-seg-btn.is-active {
+  background: rgba(59, 130, 246, 0.22);
+  color: var(--text-primary);
+}
+
+.ep-date-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ep-period-lbl {
+  font-size: 0.82rem;
+  font-weight: 700;
+  min-width: 88px;
+  text-align: center;
+}
+
+.ep-balance-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+@media (min-width: 560px) {
+  .ep-balance-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.ep-bal-item {
+  display: flex;
+  flex-direction: column;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+.ep-bal-item span {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+.ep-bal-item strong {
+  font-size: 0.88rem;
+}
+
+.ep-ratio-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.ep-ratio-row {
+  display: grid;
+  grid-template-columns: 132px 1fr 42px;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.74rem;
+}
+.ep-ratio-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+.ep-ratio-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.ep-ratio-fill.is-ok { background: #10b981; }
+.ep-ratio-fill.is-pv { background: #f59e0b; }
+
+/* Charts */
+.ep-chart-wrap {
+  margin-top: 6px;
+}
+.ep-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.ep-grid-line {
+  stroke: var(--border-subtle, rgba(148, 163, 184, 0.16));
+  stroke-width: 1;
+}
+.ep-axis-lbl {
+  font-size: 10px;
+  fill: var(--text-muted);
+}
+.ep-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 6px;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+.ep-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ep-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.ep-legend-hint {
+  color: var(--text-muted);
+}
+
+/* Tables & Subcards (Tariffs / Provider) */
+.ep-table-wrap {
+  overflow-x: auto;
+  margin-top: 10px;
+}
+.ep-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+.ep-table th,
+.ep-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: right;
+  white-space: nowrap;
+}
+.ep-table th:first-child,
+.ep-table td:first-child {
+  text-align: left;
+}
+.ep-table tbody tr:hover {
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.ep-subcard {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 10px;
+}
+.ep-muted-note {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin: 4px 0 8px;
+}
+.ep-tariff-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.ep-tariff-row {
+  display: grid;
+  grid-template-columns: 125px 90px 90px 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+.ep-tariff-row input {
+  padding: 5px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  min-width: 0;
+}
+.ep-tariff-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ep-ctrl-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.ep-ctrl-lbl {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+.ep-steppers-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+@media (min-width: 560px) {
+  .ep-steppers-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.ep-stepper-card {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+html[data-theme="light"] .ep-node-box {
+  fill: #f8fafc;
+  stroke: #cbd5e1;
+}
+html[data-theme="light"] .ep-tab-pill {
+  background: #d1fae5;
+  color: #047857;
+}

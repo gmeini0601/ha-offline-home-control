@@ -1134,31 +1134,31 @@
     const chips = [];
     if (e && e.pv_w !== null && e.pv_w !== undefined) {
       chips.push(
-        `<span class="energy-chip pv">☀️ PV ${escapeHtml(formatPower(e.pv_w) || "0 W")}</span>`
+        `<button type="button" class="energy-chip pv energy-chip-btn" data-open-energy-portal="solar" title="Solar.web-Klon (100 % lokal) öffnen">☀️ PV ${escapeHtml(formatPower(e.pv_w) || "0 W")}</button>`
       );
     }
     if (e && e.load_w !== null && e.load_w !== undefined) {
       chips.push(
-        `<span class="energy-chip">🏠 Haus ${escapeHtml(formatPower(e.load_w) || "0 W")}</span>`
+        `<button type="button" class="energy-chip energy-chip-btn" data-open-energy-portal="solar" title="Solar.web Live-Energiefluss öffnen">🏠 Haus ${escapeHtml(formatPower(e.load_w) || "0 W")}</button>`
       );
     }
     if (e && e.grid_w !== null && e.grid_w !== undefined) {
       const g = Number(e.grid_w);
       if (g < -5) {
         chips.push(
-          `<span class="energy-chip export">⚡ Einspeisung ${escapeHtml(formatPower(Math.abs(g)))}</span>`
+          `<button type="button" class="energy-chip export energy-chip-btn" data-open-energy-portal="solar" title="Solar.web Live-Energiefluss öffnen">⚡ Einspeisung ${escapeHtml(formatPower(Math.abs(g)))}</button>`
         );
       } else if (g > 5) {
         chips.push(
-          `<span class="energy-chip import">🔌 Netz ${escapeHtml(formatPower(g))}</span>`
+          `<button type="button" class="energy-chip import energy-chip-btn" data-open-energy-portal="solar" title="Solar.web Live-Energiefluss öffnen">🔌 Netz ${escapeHtml(formatPower(g))}</button>`
         );
       } else {
-        chips.push(`<span class="energy-chip">⚡ Netz 0 W</span>`);
+        chips.push(`<button type="button" class="energy-chip energy-chip-btn" data-open-energy-portal="solar" title="Solar.web Live-Energiefluss öffnen">⚡ Netz 0 W</button>`);
       }
     }
     if (e && e.battery_soc !== null && e.battery_soc !== undefined) {
       chips.push(
-        `<span class="energy-chip battery">🔋 Akku ${escapeHtml(String(Math.round(Number(e.battery_soc))))} %</span>`
+        `<button type="button" class="energy-chip battery energy-chip-btn" data-open-energy-portal="solar" title="Solar.web BYD-Speicher & Historie öffnen">🔋 Akku ${escapeHtml(String(Math.round(Number(e.battery_soc))))} %</button>`
       );
     }
     if (outdoor) {
@@ -4424,6 +4424,9 @@
       } else if (msg.type === "energy_update") {
         state.energy = msg.energy || null;
         renderEnergyBar();
+        if (typeof window.onEnergyPortalWsTick === "function") {
+          window.onEnergyPortalWsTick(state.energy);
+        }
       } else if (msg.type === "scan_status") {
         state.scanning = Boolean(msg.scanning);
         updateScanUi();
@@ -6770,6 +6773,9 @@
       const battCls = battCharge ? "is-charge" : battDischarge ? "is-discharge" : "";
 
       sections.push(`
+        <div class="ep-quick-link-row">
+          <button type="button" class="detail-pill active" data-open-energy-portal="solar" style="width:100%">☀️ Solar.web-Ansicht (Live-Fluss, Kurven &amp; Historie ab 2022) öffnen ↗</button>
+        </div>
         <div class="fronius-flow-grid" aria-label="Live-Energiefluss">
           <div class="fronius-flow-node node-pv ${pvActive ? "is-active" : ""}">
             <div class="fronius-flow-head"><span class="fronius-flow-ico">☀</span><span>PV-Anlage</span></div>
@@ -8188,6 +8194,13 @@
       }
 
       // 4.6 ViCare Monats-, Jahres- & Wintervergleich (dauerhaft archiviert)
+      if (isVitocal) {
+        sections.push(`
+          <div class="ep-quick-link-row">
+            <button type="button" class="detail-pill active" data-open-energy-portal="vitocal" style="width:100%">🔥 ViCare / Vitocal Vollansicht (Kältekreis, COP &amp; Historie) öffnen ↗</button>
+          </div>
+        `);
+      }
       const vh = extra.vitocal_history;
       if (isVitocal && vh && ((Array.isArray(vh.months) && vh.months.length) || (Array.isArray(vh.years) && vh.years.length))) {
         const fmtKwh = (v, dec = 0) =>
@@ -11142,12 +11155,36 @@
 
   if (elEnergyBar) {
     elEnergyBar.addEventListener("click", (event) => {
+      const portalBtn = event.target.closest("[data-open-energy-portal]");
+      if (portalBtn && typeof window.openEnergyPortal === "function") {
+        hapticTap();
+        window.openEnergyPortal(portalBtn.dataset.openEnergyPortal || "solar");
+        return;
+      }
       const btn = event.target.closest("[data-outdoor-device-id]");
       if (!btn) return;
       const dev = state.devices.find((d) => d.id === btn.dataset.outdoorDeviceId);
       if (dev) {
         hapticTap();
         openDetailModal(dev);
+      }
+    });
+  }
+
+  // Global bridge helpers for energy_portal.js
+  window.__ohcShowToast = showToast;
+  window.__ohcCloseDrawer = closeNavDrawer;
+  window.__ohcRenderModalHelp = (modalKey) =>
+    renderHelpPanelHtml(getModalHelpContent(modalKey), modalKey);
+
+  if (elDetailBody) {
+    elDetailBody.addEventListener("click", (event) => {
+      const portalBtn = event.target.closest("[data-open-energy-portal]");
+      if (portalBtn && typeof window.openEnergyPortal === "function") {
+        event.stopPropagation();
+        hapticTap();
+        closeDetailModal();
+        window.openEnergyPortal(portalBtn.dataset.openEnergyPortal || "solar");
       }
     });
   }

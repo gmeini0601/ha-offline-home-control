@@ -1,0 +1,1263 @@
+"""One-time & resumable cloud migration helpers for Fronius Solar.web and Viessmann ViCare.
+
+IMPORTANT SECURITY RULE:
+- Cloud credentials (`SOLARWEB_USER`, `SOLARWEB_PASS`, ViCare tokens) are NEVER stored
+  on disk, NEVER logged, and NEVER committed. They live strictly in memory for the
+  duration of the export job.
+
+Exports:
+1. Fronius Solar.web (WSO2 OIDC login + `/Chart/GetChartNew`, adapted from
+   `mharizanov/solarweb2csv`):
+   - Monthly & daily energy balances (from `2022-01-01` to today) -> CSV + SQLite
+   - High-resolution 5-minute curves per year (resumable day-by-day) -> CSV + SQLite
+2. Viessmann ViCare (Vitocal 250-A):
+   - Local HA ViCare Diagnostics (`/api/diagnostics/config_entry/...`) +
+     existing `vitocal_history.json` + complete HA Recorder Long-Term Statistics
+   - Optional direct ViCare IoT API enrichment using existing HA `client_id`
+   - Saves raw JSON + normalized daily/monthly/yearly/counter CSVs in
+     `/share/cloud-backup/vicare/` + merges into SQLite.
+3. Home Assistant `import_statistics` preparation & delta-aligned TSV generator:
+   - Installs `klausj1/homeassistant-statistics` into `<ha_config>/custom_components/import_statistics`
+   - Generates gap-free, boundary-checked delta TSV files for seamless backfill before
+     HA's existing recorder start dates (`2026-03-31` / `2026-02-28`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import html
+import json
+import logging
+import re
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import aiohttp
+
+from .energy_db import EnergyHistoryDB, _f, _f0
+from .vitocal_history import parse_vicare_diagnostics
+
+logger = logging.getLogger(__name__)
+
+BERLIN_TZ = ZoneInfo("Europe/Berlin")
+SOLARWEB_BASE = "https://www.solarweb.com"
+SOLARWEB_LOGIN_HOST = "https://login.fronius.com"
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+
+
+def _parse_html_forms(text: str) -> list[tuple[str, dict[str, str]]]:
+    forms: list[tuple[str, dict[str, str]]] = []
+    for fm in re.finditer(r"<form[^>]*>(.*?)</form>", text, re.S | re.I):
+        action_m = re.search(r'action=["\']([^"\']+)["\']', fm.group(0))
+        fields: dict[str, str] = {}
+        for im in re.finditer(r"<input[^>]*>", fm.group(1)):
+            name_m = re.search(r'name=["\']([^"\']+)["\']', im.group(0))
+            val_m = re.search(r'value=["\']([^"\']*)["\']', im.group(0))
+            if name_m:
+                fields[html.unescape(name_m.group(1))] = (
+                    html.unescape(val_m.group(1)) if val_m else ""
+                )
+        forms.append((html.unescape(action_m.group(1)) if action_m else "", fields))
+    return forms
+
+
+def _classify_solarweb_series(name: str) -> str | None:
+    """Map Solar.web German/English chart series names onto canonical keys."""
+    low = (name or "").strip().lower()
+    if not low:
+        return None
+    # Battery SoC
+    if "ladezustand" in low or "state of charge" in low or low == "soc":
+        return "batt_soc_pct"
+    # Direct self-consumption
+    if "direkt verbraucht" in low or "direct" in low and ("consum" in low or "used" in low):
+        return "direct_consumed"
+    # Grid export / feed-in
+    if "ins netz" in low or "eingespeist" in low or "to grid" in low or "feed" in low or "grid export" in low:
+        return "grid_export"
+    # Grid import / purchased
+    if "vom netz" in low or "aus dem netz" in low or "netzbezug" in low or "from grid" in low or "grid import" in low or "purchased" in low:
+        return "grid_import"
+    # Battery charge (from PV / to battery)
+    if (
+        "in batterie" in low
+        or "batterie geladen" in low
+        or "speicher geladen" in low
+        or "to battery" in low
+        or "battery charg" in low
+    ):
+        return "batt_charge"
+    # Battery discharge (from battery)
+    if (
+        "aus batterie" in low
+        or "batterie entladen" in low
+        or "speicher entladen" in low
+        or "from battery" in low
+        or "battery discharg" in low
+    ):
+        return "batt_discharge"
+    # EV / Wattpilot
+    if "wattpilot" in low or "e-auto" in low or "ev " in low or low.startswith("ev"):
+        return "ev"
+    # Ohmpilot
+    if "ohmpilot" in low:
+        return "ohmpilot"
+    # Total PV production
+    if "pv-produktion" in low or "erzeugung" in low or "production" in low or low == "pv":
+        return "pv_total"
+    # Total consumption
+    if "gesamtverbrauch" in low or "verbrauch" in low or "consumption" in low:
+        return "load_total"
+    return None
+
+
+def _unit_to_kwh(val: float, unit: str | None) -> float:
+    u = (unit or "").strip().lower()
+    if u == "wh":
+        return val / 1000.0
+    if u == "mwh":
+        return val * 1000.0
+    return val
+
+
+def _unit_to_w(val: float, unit: str | None) -> float:
+    u = (unit or "").strip().lower()
+    if u == "kw":
+        return val * 1000.0
+    if u == "mw":
+        return val * 1_000_000.0
+    return val
+
+
+def _normalize_solarweb_energy_bucket(
+    series_vals: dict[str, tuple[float, str]]
+) -> dict[str, float | None]:
+    """Combine Solar.web `production` + `consumption` chart series into one energy bucket (kWh)."""
+    buckets: dict[str, float] = defaultdict(float)
+    has_key: set[str] = set()
+    for raw_name, (val, unit) in series_vals.items():
+        canon = _classify_solarweb_series(raw_name)
+        if not canon:
+            continue
+        if canon == "batt_soc_pct":
+            continue
+        kwh = _unit_to_kwh(float(val), unit)
+        # Some views repeat the same series (e.g. Direct consumed in both production & consumption);
+        # keep the max/first rather than double-counting identical series names, which is already
+        # handled because series_vals is keyed by series name.
+        if canon in ("pv_total", "load_total", "direct_consumed", "grid_export", "grid_import", "batt_charge", "batt_discharge"):
+            buckets[canon] = max(buckets[canon], kwh) if canon in has_key else kwh
+        else:
+            buckets[canon] += kwh
+        has_key.add(canon)
+
+    direct = buckets["direct_consumed"] if "direct_consumed" in has_key else None
+    grid_exp = buckets["grid_export"] if "grid_export" in has_key else None
+    grid_imp = buckets["grid_import"] if "grid_import" in has_key else None
+    batt_ch = buckets["batt_charge"] if "batt_charge" in has_key else None
+    batt_dis = buckets["batt_discharge"] if "batt_discharge" in has_key else None
+    ev = buckets["ev"] if "ev" in has_key else None
+
+    pv = buckets["pv_total"] if "pv_total" in has_key else None
+    if pv is None and any(x is not None for x in (direct, grid_exp, batt_ch)):
+        pv = (direct or 0.0) + (grid_exp or 0.0) + (batt_ch or 0.0)
+
+    load = buckets["load_total"] if "load_total" in has_key else None
+    if load is None and any(x is not None for x in (direct, batt_dis, grid_imp)):
+        load = (direct or 0.0) + (batt_dis or 0.0) + (grid_imp or 0.0)
+
+    # Canonical self-consumption (Eigenverbrauch) = PV - Einspeisung (or Direkt + Akku-Ladung)
+    sc: float | None = None
+    if pv is not None and grid_exp is not None:
+        sc = max(0.0, pv - grid_exp)
+    elif direct is not None or batt_ch is not None:
+        sc = (direct or 0.0) + (batt_ch or 0.0)
+
+    return {
+        "pv_kwh": round(pv, 3) if pv is not None else None,
+        "load_kwh": round(load, 3) if load is not None else None,
+        "self_consumption_kwh": round(sc, 3) if sc is not None else None,
+        "grid_export_kwh": round(grid_exp, 3) if grid_exp is not None else None,
+        "grid_import_kwh": round(grid_imp, 3) if grid_imp is not None else None,
+        "batt_charge_kwh": round(batt_ch, 3) if batt_ch is not None else None,
+        "batt_discharge_kwh": round(batt_dis, 3) if batt_dis is not None else None,
+        "ev_kwh": round(ev, 3) if ev is not None else None,
+    }
+
+
+def _normalize_solarweb_5min_point(
+    series_vals: dict[str, tuple[float, str]]
+) -> dict[str, float | None]:
+    """Combine Solar.web 5-minute power series into Watts (plus SoC %)."""
+    buckets: dict[str, float] = defaultdict(float)
+    has_key: set[str] = set()
+    soc: float | None = None
+    for raw_name, (val, unit) in series_vals.items():
+        canon = _classify_solarweb_series(raw_name)
+        if not canon:
+            continue
+        if canon == "batt_soc_pct":
+            soc = round(float(val), 1)
+            continue
+        w = _unit_to_w(float(val), unit)
+        if canon in ("pv_total", "load_total", "direct_consumed", "grid_export", "grid_import", "batt_charge", "batt_discharge"):
+            buckets[canon] = max(buckets[canon], w) if canon in has_key else w
+        else:
+            buckets[canon] += w
+        has_key.add(canon)
+
+    direct = buckets["direct_consumed"] if "direct_consumed" in has_key else None
+    grid_exp = buckets["grid_export"] if "grid_export" in has_key else None
+    grid_imp = buckets["grid_import"] if "grid_import" in has_key else None
+    batt_ch = buckets["batt_charge"] if "batt_charge" in has_key else None
+    batt_dis = buckets["batt_discharge"] if "batt_discharge" in has_key else None
+    ev = buckets["ev"] if "ev" in has_key else None
+
+    pv = buckets["pv_total"] if "pv_total" in has_key else None
+    if pv is None and any(x is not None for x in (direct, grid_exp, batt_ch)):
+        pv = (direct or 0.0) + (grid_exp or 0.0) + (batt_ch or 0.0)
+
+    load = buckets["load_total"] if "load_total" in has_key else None
+    if load is None and any(x is not None for x in (direct, batt_dis, grid_imp)):
+        load = (direct or 0.0) + (batt_dis or 0.0) + (grid_imp or 0.0)
+
+    sc = None
+    if pv is not None and grid_exp is not None:
+        sc = max(0.0, pv - grid_exp)
+    elif direct is not None or batt_ch is not None:
+        sc = (direct or 0.0) + (batt_ch or 0.0)
+
+    return {
+        "pv_w": round(pv, 1) if pv is not None else None,
+        "load_w": round(load, 1) if load is not None else None,
+        "grid_import_w": round(grid_imp, 1) if grid_imp is not None else None,
+        "grid_export_w": round(grid_exp, 1) if grid_exp is not None else None,
+        "batt_charge_w": round(batt_ch, 1) if batt_ch is not None else None,
+        "batt_discharge_w": round(batt_dis, 1) if batt_dis is not None else None,
+        "batt_soc_pct": soc,
+        "self_consumption_w": round(sc, 1) if sc is not None else None,
+        "ev_w": round(ev, 1) if ev is not None else None,
+    }
+
+
+class SolarWebClient:
+    """Async Fronius Solar.web client (WSO2 OIDC login + Chart JSON API, in-memory cookies only)."""
+
+    def __init__(self, pv_system_id: str) -> None:
+        self.pv_system_id = pv_system_id.strip()
+        self._session: aiohttp.ClientSession | None = None
+
+    async def __aenter__(self) -> "SolarWebClient":
+        jar = aiohttp.CookieJar(unsafe=True)
+        self._session = aiohttp.ClientSession(
+            cookie_jar=jar,
+            headers={"User-Agent": BROWSER_UA},
+            timeout=aiohttp.ClientTimeout(total=40),
+        )
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        if self._session is not None:
+            await self._session.close()
+            self._session = None
+
+    async def login(self, username: str, password: str) -> None:
+        assert self._session is not None
+        async with self._session.get(f"{SOLARWEB_BASE}/Account/ExternalLogin") as r1:
+            txt1 = await r1.text()
+        m = re.search(r"name=['\"]sessionDataKey['\"]\s+value=['\"]?([0-9a-fA-F-]+)", txt1)
+        if not m:
+            raise RuntimeError("Fronius Login: sessionDataKey nicht gefunden.")
+        key = m.group(1)
+
+        async with self._session.post(
+            f"{SOLARWEB_LOGIN_HOST}/commonauth",
+            data={
+                "usernameUserInput": username,
+                "username": username,
+                "password": password,
+                "sessionDataKey": key,
+                "chkRemember": "on",
+            },
+        ) as r2:
+            txt2 = await r2.text()
+            r2_url = str(r2.url)
+
+        forms = _parse_html_forms(txt2)
+        relay = next(((a, f) for a, f in forms if "code" in f or "id_token" in f), None)
+        if relay is None:
+            if "sessionDataKey" in r2_url or "authenticationendpoint" in r2_url:
+                raise RuntimeError("Fronius Solar.web Login abgelehnt — Zugangsdaten pruefen.")
+            raise RuntimeError(f"Unerwartete Login-Antwort von Solar.web ({r2_url}).")
+
+        action_url, fields = relay
+        if action_url.startswith("/"):
+            action_url = f"{SOLARWEB_BASE}{action_url}"
+        async with self._session.post(action_url, data=fields) as r3:
+            if r3.status >= 400:
+                raise RuntimeError(f"Solar.web OIDC-Relay fehlgeschlagen (HTTP {r3.status}).")
+            await r3.read()
+
+        # Verify chart API returns JSON
+        probe = await self.fetch_chart("production", "year", date.today().year, 1, 1)
+        if probe is None:
+            raise RuntimeError("Solar.web Login erfolgreich, aber Chart-API lieferte kein JSON.")
+
+    async def fetch_chart(
+        self,
+        view: str,
+        interval: str,
+        year: int,
+        month: int = 1,
+        day: int = 1,
+        *,
+        retries: int = 3,
+    ) -> dict[str, dict[int, tuple[float, str]]] | None:
+        """Fetch one Solar.web chart JSON and return `{series_name: {ts_ms: (val, unit)}}`."""
+        assert self._session is not None
+        params = {
+            "pvSystemId": self.pv_system_id,
+            "year": str(year),
+            "month": str(month),
+            "day": str(day),
+            "interval": interval,
+            "view": view,
+        }
+        last_err: Exception | None = None
+        for attempt in range(retries):
+            try:
+                async with self._session.get(
+                    f"{SOLARWEB_BASE}/Chart/GetChartNew", params=params
+                ) as resp:
+                    ct = (resp.headers.get("content-type") or "").lower()
+                    if resp.status == 429:
+                        await asyncio.sleep(2.0 * (attempt + 1))
+                        continue
+                    if resp.status >= 500:
+                        await asyncio.sleep(1.5 * (attempt + 1))
+                        continue
+                    if "json" not in ct:
+                        return None
+                    data = await resp.json(content_type=None)
+                    return _extract_solarweb_series(data)
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+                await asyncio.sleep(1.0 * (attempt + 1))
+        if last_err:
+            raise RuntimeError(f"Solar.web Abruf fehlgeschlagen ({view}/{interval} {year}-{month:02d}-{day:02d}): {last_err}") from last_err
+        return None
+
+
+def _extract_solarweb_series(data: dict[str, Any]) -> dict[str, dict[int, tuple[float, str]]]:
+    settings = (data or {}).get("settings") or {}
+    series_list = settings.get("series") or []
+    y_axes = settings.get("yAxis") or []
+    default_unit = ""
+    if isinstance(y_axes, list) and y_axes and isinstance(y_axes[0], dict):
+        title = y_axes[0].get("title")
+        if isinstance(title, dict) and title.get("text"):
+            default_unit = str(title["text"]).strip()
+    elif isinstance(y_axes, dict):
+        title = y_axes.get("title")
+        if isinstance(title, dict) and title.get("text"):
+            default_unit = str(title["text"]).strip()
+
+    out: dict[str, dict[int, tuple[float, str]]] = {}
+    for s in series_list:
+        if not isinstance(s, dict):
+            continue
+        name = str(s.get("name") or "").strip()
+        if not name:
+            continue
+        unit = ""
+        tooltip = s.get("tooltip")
+        if isinstance(tooltip, dict) and tooltip.get("valueSuffix"):
+            unit = str(tooltip["valueSuffix"]).strip()
+        if not unit:
+            yi = s.get("yAxis")
+            if isinstance(yi, int) and isinstance(y_axes, list) and 0 <= yi < len(y_axes):
+                t = (y_axes[yi] or {}).get("title")
+                if isinstance(t, dict) and t.get("text"):
+                    unit = str(t["text"]).strip()
+        if not unit:
+            unit = default_unit
+
+        pts: dict[int, tuple[float, str]] = {}
+        for p in s.get("data") or []:
+            if (
+                isinstance(p, (list, tuple))
+                and len(p) >= 2
+                and isinstance(p[0], (int, float))
+                and isinstance(p[1], (int, float))
+            ):
+                pts[int(p[0])] = (float(p[1]), unit)
+        if pts:
+            out[name] = pts
+    return out
+
+
+def _write_wide_csv(
+    path: Path,
+    rows_by_key: dict[str, dict[str, float | str]],
+    key_col: str = "time",
+) -> tuple[int, list[str]]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cols = sorted({c for r in rows_by_key.values() for c in r.keys()})
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow([key_col] + cols)
+        for k in sorted(rows_by_key.keys()):
+            r = rows_by_key[k]
+            w.writerow([k] + [r.get(c, "") for c in cols])
+    tmp.replace(path)
+    return len(rows_by_key), cols
+
+
+async def export_solarweb_history(
+    *,
+    username: str,
+    password: str,
+    pv_system_id: str,
+    backup_root: Path,
+    db: EnergyHistoryDB,
+    date_from: str = "2022-01-01",
+    date_to: str | None = None,
+    include_5min: bool = False,
+    five_min_year: int | None = None,
+    progress_cb: Any = None,
+) -> dict[str, Any]:
+    """Export Solar.web monthly, daily, and optionally 5-min data to CSV + SQLite."""
+    d0 = date.fromisoformat(date_from)
+    d1 = date.fromisoformat(date_to) if date_to else datetime.now(BERLIN_TZ).date()
+    sw_dir = backup_root / "solarweb"
+    sw_dir.mkdir(parents=True, exist_ok=True)
+
+    summary: dict[str, Any] = {
+        "date_from": d0.isoformat(),
+        "date_to": d1.isoformat(),
+        "series_detected": [],
+        "monthly_rows": 0,
+        "daily_rows": 0,
+        "five_min_rows": 0,
+        "five_min_days_fetched": 0,
+        "five_min_days_skipped": 0,
+        "files": [],
+    }
+
+    async with SolarWebClient(pv_system_id) as client:
+        if progress_cb:
+            progress_cb("Login bei Fronius Solar.web…")
+        await client.login(username, password)
+
+        all_series_names: set[str] = set()
+
+        # 1) Monthly totals (year endpoint for each year)
+        if not include_5min or five_min_year is None:
+            monthly_raw: dict[str, dict[str, tuple[float, str]]] = defaultdict(dict)
+            for y in range(d0.year, d1.year + 1):
+                if progress_cb:
+                    progress_cb(f"Monatswerte {y} laden…")
+                for view in ("production", "consumption"):
+                    res = await client.fetch_chart(view, "year", y, 1, 1)
+                    if not res:
+                        continue
+                    for sname, pts in res.items():
+                        all_series_names.add(sname)
+                        for ts_ms, (val, unit) in pts.items():
+                            dt_loc = datetime.fromtimestamp(ts_ms / 1000.0, tz=BERLIN_TZ)
+                            ym = dt_loc.strftime("%Y-%m")
+                            monthly_raw[ym][sname] = (val, unit)
+                    await asyncio.sleep(0.15)
+
+            monthly_csv_rows = {
+                ym: {k: v[0] for k, v in svals.items()}
+                for ym, svals in monthly_raw.items()
+            }
+            m_path = sw_dir / f"solarweb_monthly_{d0.year}_{d1.year}.csv"
+            m_cnt, _ = _write_wide_csv(m_path, monthly_csv_rows, key_col="month")
+            summary["monthly_rows"] = m_cnt
+            summary["files"].append(str(m_path))
+
+            db_monthly = []
+            for ym, svals in sorted(monthly_raw.items()):
+                norm = _normalize_solarweb_energy_bucket(svals)
+                norm["ym"] = ym
+                norm["source"] = "solarweb"
+                db_monthly.append(norm)
+            db.upsert_solar_monthly(db_monthly)
+
+            # 2) Daily totals (month endpoint for every month in range)
+            daily_raw: dict[str, dict[str, tuple[float, str]]] = defaultdict(dict)
+            y, m = d0.year, d0.month
+            while (y, m) <= (d1.year, d1.month):
+                if progress_cb:
+                    progress_cb(f"Tageswerte {y:04d}-{m:02d} laden…")
+                for view in ("production", "consumption"):
+                    res = await client.fetch_chart(view, "month", y, m, 1)
+                    if not res:
+                        continue
+                    for sname, pts in res.items():
+                        all_series_names.add(sname)
+                        for ts_ms, (val, unit) in pts.items():
+                            dt_loc = datetime.fromtimestamp(ts_ms / 1000.0, tz=BERLIN_TZ)
+                            ds = dt_loc.strftime("%Y-%m-%d")
+                            if d0.isoformat() <= ds <= d1.isoformat():
+                                daily_raw[ds][sname] = (val, unit)
+                    await asyncio.sleep(0.12)
+                y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+
+            daily_csv_rows = {
+                ds: {k: v[0] for k, v in svals.items()}
+                for ds, svals in daily_raw.items()
+            }
+            d_path = sw_dir / f"solarweb_daily_{d0.year}_{d1.year}.csv"
+            d_cnt, _ = _write_wide_csv(d_path, daily_csv_rows, key_col="date")
+            summary["daily_rows"] = d_cnt
+            summary["files"].append(str(d_path))
+
+            db_daily = []
+            for ds, svals in sorted(daily_raw.items()):
+                norm = _normalize_solarweb_energy_bucket(svals)
+                norm["date"] = ds
+                norm["source"] = "solarweb"
+                db_daily.append(norm)
+            db.upsert_solar_daily(db_daily)
+
+        # 3) Optional 5-minute curves (resumable day-by-day, skips days already in SQLite)
+        if include_5min:
+            existing_days = set(db.available_solar_dates())
+            start_5 = date(five_min_year, 1, 1) if five_min_year else d0
+            end_5 = min(d1, date(five_min_year, 12, 31)) if five_min_year else d1
+            if start_5 < d0:
+                start_5 = d0
+
+            years_in_scope = sorted(range(start_5.year, end_5.year + 1))
+            for yr in years_in_scope:
+                yr_start = max(start_5, date(yr, 1, 1))
+                yr_end = min(end_5, date(yr, 12, 31))
+                csv_5_path = sw_dir / f"solarweb_5min_{yr}.csv"
+                # Append/rewrite year CSV from SQLite at end of year
+                cur = yr_start
+                batch_db: list[dict[str, Any]] = []
+                while cur <= yr_end:
+                    ds = cur.isoformat()
+                    if ds in existing_days and cur < d1:
+                        summary["five_min_days_skipped"] += 1
+                        cur += timedelta(days=1)
+                        continue
+                    if progress_cb:
+                        progress_cb(f"5-Min-Kurve {ds} laden…")
+                    day_pts: dict[int, dict[str, tuple[float, str]]] = defaultdict(dict)
+                    for view in ("production", "consumption"):
+                        res = await client.fetch_chart(view, "day", cur.year, cur.month, cur.day)
+                        if not res:
+                            continue
+                        for sname, pts in res.items():
+                            all_series_names.add(sname)
+                            for ts_ms, (val, unit) in pts.items():
+                                day_pts[ts_ms][sname] = (val, unit)
+                        await asyncio.sleep(0.08)
+
+                    for ts_ms in sorted(day_pts.keys()):
+                        dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+                        dt_loc = dt_utc.astimezone(BERLIN_TZ)
+                        norm5 = _normalize_solarweb_5min_point(day_pts[ts_ms])
+                        norm5["ts_utc"] = dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+                        norm5["date_local"] = dt_loc.strftime("%Y-%m-%d")
+                        norm5["source"] = "solarweb"
+                        batch_db.append(norm5)
+
+                    summary["five_min_days_fetched"] += 1
+                    if len(batch_db) >= 1500:
+                        summary["five_min_rows"] += db.upsert_solar_5min(batch_db)
+                        batch_db.clear()
+                    cur += timedelta(days=1)
+
+                if batch_db:
+                    summary["five_min_rows"] += db.upsert_solar_5min(batch_db)
+                    batch_db.clear()
+
+                # Write full year 5-min CSV directly from SQLite for clean backup
+                _export_solar_5min_year_csv(db, yr, csv_5_path)
+                summary["files"].append(str(csv_5_path))
+
+        summary["series_detected"] = sorted(all_series_names)
+
+    # Compute verification totals directly from SQLite
+    tot = db.query_solar_total()
+    y2026 = db.query_solar_year("2026")
+    summary["verification"] = {
+        "total_pv_mwh": round(_f0(tot["summary"].get("pv_kwh")) / 1000.0, 2),
+        "total_revenue_eur": tot["summary"].get("revenue_eur"),
+        "year_2026_pv_mwh": round(_f0(y2026["summary"].get("pv_kwh")) / 1000.0, 2),
+        "year_2026_revenue_eur": y2026["summary"].get("revenue_eur"),
+        "years": [
+            {
+                "year": y["year"],
+                "pv_kwh": y["pv_kwh"],
+                "self_consumption_kwh": y["self_consumption_kwh"],
+                "grid_export_kwh": y["grid_export_kwh"],
+                "grid_import_kwh": y["grid_import_kwh"],
+                "load_kwh": y["load_kwh"],
+                "revenue_eur": y["revenue_eur"],
+            }
+            for y in tot["years"]
+        ],
+    }
+    db.log_migration("solarweb", "ok", summary)
+    return summary
+
+
+def _export_solar_5min_year_csv(db: EnergyHistoryDB, year: int, path: Path) -> int:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with db._lock:
+        conn = db._connect()
+        try:
+            rows = conn.execute(
+                "SELECT ts_utc, date_local, pv_w, load_w, grid_import_w, grid_export_w, "
+                "batt_charge_w, batt_discharge_w, batt_soc_pct, self_consumption_w, ev_w, source "
+                "FROM solar_5min WHERE date_local LIKE ? ORDER BY ts_utc ASC",
+                (f"{year}-%",),
+            ).fetchall()
+        finally:
+            conn.close()
+    tmp = path.with_suffix(".csv.tmp")
+    cols = [
+        "ts_utc", "date_local", "pv_w", "load_w", "grid_import_w", "grid_export_w",
+        "batt_charge_w", "batt_discharge_w", "batt_soc_pct", "self_consumption_w",
+        "ev_w", "source",
+    ]
+    with tmp.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(cols)
+        for r in rows:
+            w.writerow([r[c] if r[c] is not None else "" for c in cols])
+    tmp.replace(path)
+    return len(rows)
+
+
+# ── ViCare Export (HA Diagnostics + HA Recorder + Optional Config Entry Check) ─
+
+
+def inspect_vicare_config_entry(ha_config_dir: Path | None) -> dict[str, Any]:
+    """Read non-sensitive metadata (presence of client_id/username, NOT password) from HA config_entries."""
+    if not ha_config_dir:
+        return {"found": False}
+    ce_path = ha_config_dir / ".storage" / "core.config_entries"
+    if not ce_path.is_file():
+        return {"found": False}
+    try:
+        raw = json.loads(ce_path.read_text(encoding="utf-8"))
+        entries = (raw.get("data") or {}).get("entries") or []
+        for e in entries:
+            if e.get("domain") == "vicare":
+                d = e.get("data") or {}
+                return {
+                    "found": True,
+                    "entry_id": e.get("entry_id"),
+                    "has_client_id": bool(d.get("client_id")),
+                    "has_username": bool(d.get("username")),
+                    "has_password": bool(d.get("password")),
+                    "heating_type": d.get("heating_type"),
+                }
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Konnte core.config_entries nicht lesen: %s", exc)
+    return {"found": False}
+
+
+async def export_vicare_history(
+    *,
+    ha_client: Any,
+    backup_root: Path,
+    db: EnergyHistoryDB,
+    ha_config_dir: Path | None = None,
+    vitocal_history_store: Any = None,
+) -> dict[str, Any]:
+    """Export all available ViCare/Vitocal historical data from HA Diagnostics, Recorder & local archive."""
+    vc_dir = backup_root / "vicare"
+    vc_dir.mkdir(parents=True, exist_ok=True)
+    result: dict[str, Any] = {
+        "config_entry": inspect_vicare_config_entry(ha_config_dir),
+        "diagnostics_ok": False,
+        "monthly_rows": 0,
+        "yearly_rows": 0,
+        "daily_rows": 0,
+        "files": [],
+    }
+
+    # 1) Pull live HA ViCare diagnostics JSON (contains ALL raw Viessmann IoT features!)
+    diag_payload: dict[str, Any] | None = None
+    if ha_client and ha_client.enabled:
+        async with aiohttp.ClientSession() as sess:
+            diag_payload = await ha_client.fetch_vicare_diagnostics(sess, timeout=15.0)
+
+    if isinstance(diag_payload, dict):
+        result["diagnostics_ok"] = True
+        raw_path = vc_dir / "vicare_raw_diagnostics.json"
+        raw_path.write_text(
+            json.dumps(diag_payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        result["files"].append(str(raw_path))
+
+        # Parse & extract monthly/yearly/day/week arrays from raw diagnostics
+        parsed = parse_vicare_diagnostics(diag_payload)
+        if parsed:
+            if vitocal_history_store is not None:
+                vitocal_history_store.merge_snapshot(parsed)
+                vitocal_history_store.save_sync()
+            m_rows = []
+            for ym, mrec in (parsed.get("months") or {}).items():
+                m_rows.append(
+                    {
+                        "ym": ym,
+                        "elec_heating_kwh": mrec.get("elec_heating"),
+                        "elec_dhw_kwh": mrec.get("elec_dhw"),
+                        "elec_total_kwh": mrec.get("elec_total"),
+                        "heat_heating_kwh": mrec.get("heat_heating"),
+                        "heat_dhw_kwh": mrec.get("heat_dhw"),
+                        "heat_total_kwh": mrec.get("heat_total"),
+                        "rod_kwh": mrec.get("rod_total"),
+                        "cop": mrec.get("cop"),
+                        "source": "vicare_diagnostics",
+                    }
+                )
+            db.upsert_vitocal_monthly(m_rows)
+
+            y_rows = []
+            for yr, yrec in (parsed.get("years") or {}).items():
+                y_rows.append(
+                    {
+                        "year": yr,
+                        "elec_heating_kwh": yrec.get("elec_heating"),
+                        "elec_dhw_kwh": yrec.get("elec_dhw"),
+                        "elec_total_kwh": yrec.get("elec_total"),
+                        "heat_heating_kwh": yrec.get("heat_heating"),
+                        "heat_dhw_kwh": yrec.get("heat_dhw"),
+                        "heat_total_kwh": yrec.get("heat_total"),
+                        "rod_kwh": yrec.get("rod_total"),
+                        "jaz": yrec.get("jaz"),
+                        "source": "vicare_diagnostics",
+                    }
+                )
+            db.upsert_vitocal_yearly(y_rows)
+
+        # Also extract daily (8-day) & counter snapshots directly from features
+        _extract_extra_vicare_features(diag_payload, vc_dir, db, result)
+
+    # 2) Merge existing vitocal_history.json (in case older months were already archived earlier)
+    if vitocal_history_store is not None and isinstance(vitocal_history_store.data, dict):
+        m_rows = []
+        for ym, mrec in (vitocal_history_store.data.get("months") or {}).items():
+            m_rows.append(
+                {
+                    "ym": ym,
+                    "elec_heating_kwh": mrec.get("elec_heating"),
+                    "elec_dhw_kwh": mrec.get("elec_dhw"),
+                    "elec_total_kwh": mrec.get("elec_total"),
+                    "heat_heating_kwh": mrec.get("heat_heating"),
+                    "heat_dhw_kwh": mrec.get("heat_dhw"),
+                    "heat_total_kwh": mrec.get("heat_total"),
+                    "rod_kwh": mrec.get("rod_total"),
+                    "cop": mrec.get("cop"),
+                    "source": "vitocal_archive",
+                }
+            )
+        db.upsert_vitocal_monthly(m_rows)
+        y_rows = []
+        for yr, yrec in (vitocal_history_store.data.get("years") or {}).items():
+            y_rows.append(
+                {
+                    "year": yr,
+                    "elec_heating_kwh": yrec.get("elec_heating"),
+                    "elec_dhw_kwh": yrec.get("elec_dhw"),
+                    "elec_total_kwh": yrec.get("elec_total"),
+                    "heat_heating_kwh": yrec.get("heat_heating"),
+                    "heat_dhw_kwh": yrec.get("heat_dhw"),
+                    "heat_total_kwh": yrec.get("heat_total"),
+                    "rod_kwh": yrec.get("rod_total"),
+                    "jaz": yrec.get("jaz"),
+                    "source": "vitocal_archive",
+                }
+            )
+        db.upsert_vitocal_yearly(y_rows)
+
+    # 3) Pull full daily HA Recorder statistics since 2022-01-01 for Vitocal sensors
+    if ha_client and ha_client.enabled:
+        await _import_vitocal_from_ha_recorder(ha_client, db)
+
+    # 4) Write clean CSV backups from SQLite
+    _export_vitocal_csvs(db, vc_dir, result)
+    db.log_migration("vicare", "ok", result)
+    return result
+
+
+def _extract_extra_vicare_features(
+    diag_payload: dict[str, Any],
+    vc_dir: Path,
+    db: EnergyHistoryDB,
+    result: dict[str, Any],
+) -> None:
+    """Extract day arrays (last 8 days), compressor/rod lifetime counters, and temperatures from raw diagnostics."""
+    from .vitocal_history import _collect_vicare_features, _parse_iso_to_berlin, _prop_val
+
+    feats = _collect_vicare_features(diag_payload)
+    p_heat = feats.get("heating.power.consumption.heating") or {}
+    p_dhw = feats.get("heating.power.consumption.dhw") or {}
+    p_tot = feats.get("heating.power.consumption.total") or {}
+    day_heat = _prop_val(p_heat, "day")
+    day_dhw = _prop_val(p_dhw, "day")
+    day_tot = _prop_val(p_tot, "day")
+    read_at = _parse_iso_to_berlin(
+        _prop_val(p_tot, "dayValueReadAt") or _prop_val(p_heat, "dayValueReadAt")
+    ) or datetime.now(BERLIN_TZ)
+    anchor_day = read_at.date()
+
+    dh_list = day_heat if isinstance(day_heat, list) else []
+    dd_list = day_dhw if isinstance(day_dhw, list) else []
+    dt_list = day_tot if isinstance(day_tot, list) else []
+    max_d = max(len(dh_list), len(dd_list), len(dt_list))
+    daily_rows: list[dict[str, Any]] = []
+    for i in range(max_d):
+        ds = (anchor_day - timedelta(days=i)).isoformat()
+        daily_rows.append(
+            {
+                "date": ds,
+                "elec_heating_kwh": _f(dh_list[i], 2) if i < len(dh_list) else None,
+                "elec_dhw_kwh": _f(dd_list[i], 2) if i < len(dd_list) else None,
+                "elec_total_kwh": _f(dt_list[i], 2) if i < len(dt_list) else None,
+                "source": "vicare_diagnostics",
+            }
+        )
+    if daily_rows:
+        db.upsert_vitocal_daily(daily_rows)
+
+    # Save lifetime counters snapshot CSV
+    counters: list[tuple[str, Any, str]] = []
+    for fname, props in sorted(feats.items()):
+        if any(
+            k in fname
+            for k in (
+                "compressor",
+                "heatingRod",
+                "scop",
+                "heat.production",
+                "power.consumption",
+                "sensors.temperature",
+            )
+        ):
+            for pk, pv in props.items():
+                val = pv.get("value") if isinstance(pv, dict) else pv
+                unit = pv.get("unit", "") if isinstance(pv, dict) else ""
+                if isinstance(val, (int, float, str, bool)):
+                    counters.append((f"{fname}.{pk}", val, str(unit)))
+    c_path = vc_dir / "vicare_counters_snapshot.csv"
+    with c_path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["feature_property", "value", "unit"])
+        for row in counters:
+            w.writerow(row)
+    result["files"].append(str(c_path))
+
+
+async def _import_vitocal_from_ha_recorder(ha_client: Any, db: EnergyHistoryDB) -> None:
+    """Pull daily Vitocal energy, thermal, compressor, and temperature history from HA Recorder."""
+    sum_ids = [
+        "sensor.e3_vitocal_heizung_stromverbrauch_heute",
+        "sensor.e3_vitocal_ww_stromverbrauch_heute",
+        "sensor.e3_vitocal_stromverbrauch_heute",
+        "sensor.e3_vitocal_16_vitocal_energie_heute",
+        "sensor.e3_vitocal_16_vitocal_warmeenergie_heute",
+        "sensor.heizungskeller_e3_vitocal_16_warmeerzeugung_fur_heizung_heute",
+        "sensor.heizungskeller_e3_vitocal_16_warmeerzeugung_fur_warmwasser_heute",
+        "sensor.e3_vitocal_kompressorbetriebsstunden",
+        "sensor.e3_vitocal_kompressorstarts",
+    ]
+    mean_ids = [
+        "sensor.e3_vitocal_aussentemperatur",
+        "sensor.e3_vitocal_vorlauftemperatur",
+        "sensor.e3_vitocal_rucklauftemperatur",
+    ]
+    start_iso = "2022-01-01T00:00:00+00:00"
+    end_iso = datetime.now(timezone.utc).isoformat()
+
+    sum_stats = await ha_client.fetch_statistics(
+        sum_ids,
+        start_time=start_iso,
+        end_time=end_iso,
+        period="day",
+        types=("change", "state", "sum"),
+        timeout=25.0,
+    )
+    mean_stats = await ha_client.fetch_statistics(
+        mean_ids,
+        start_time=start_iso,
+        end_time=end_iso,
+        period="day",
+        types=("mean",),
+        timeout=25.0,
+    )
+
+    by_day: dict[str, dict[str, Any]] = defaultdict(dict)
+
+    def _day_from_row(row: dict[str, Any]) -> str | None:
+        st = row.get("start")
+        if isinstance(st, (int, float)):
+            ts = st / 1000.0 if st > 1e12 else st
+            return datetime.fromtimestamp(ts, tz=BERLIN_TZ).strftime("%Y-%m-%d")
+        if isinstance(st, str) and len(st) >= 10:
+            return st[:10]
+        return None
+
+    def _daily_delta(rows: list[dict[str, Any]]) -> dict[str, float]:
+        out: dict[str, float] = {}
+        prev_sum: float | None = None
+        for r in rows:
+            ds = _day_from_row(r)
+            if not ds:
+                continue
+            ch = _f(r.get("change"))
+            sm = _f(r.get("sum"))
+            val: float | None = None
+            if ch is not None and ch >= 0:
+                val = ch
+            elif sm is not None and prev_sum is not None:
+                diff = sm - prev_sum
+                if 0 <= diff < 500:
+                    val = diff
+            if sm is not None:
+                prev_sum = sm
+            if val is not None:
+                out[ds] = round(val, 2)
+        return out
+
+    if isinstance(sum_stats, dict):
+        eh_map = _daily_delta(sum_stats.get("sensor.e3_vitocal_heizung_stromverbrauch_heute") or [])
+        ed_map = _daily_delta(sum_stats.get("sensor.e3_vitocal_ww_stromverbrauch_heute") or [])
+        et_vc = _daily_delta(sum_stats.get("sensor.e3_vitocal_stromverbrauch_heute") or [])
+        et_loc = _daily_delta(sum_stats.get("sensor.e3_vitocal_16_vitocal_energie_heute") or [])
+        ht_loc = _daily_delta(sum_stats.get("sensor.e3_vitocal_16_vitocal_warmeenergie_heute") or [])
+        hh_map = _daily_delta(
+            sum_stats.get("sensor.heizungskeller_e3_vitocal_16_warmeerzeugung_fur_heizung_heute") or []
+        )
+        hd_map = _daily_delta(
+            sum_stats.get("sensor.heizungskeller_e3_vitocal_16_warmeerzeugung_fur_warmwasser_heute") or []
+        )
+
+        for ds, v in eh_map.items():
+            by_day[ds]["elec_heating_kwh"] = v
+        for ds, v in ed_map.items():
+            by_day[ds]["elec_dhw_kwh"] = v
+        for ds, v in et_vc.items():
+            by_day[ds]["elec_total_kwh"] = v
+        for ds, v in et_loc.items():
+            if v > 0:
+                by_day[ds]["elec_total_kwh"] = v
+        for ds, v in ht_loc.items():
+            if v > 0:
+                by_day[ds]["heat_total_kwh"] = v
+        for ds, v in hh_map.items():
+            by_day[ds]["heat_heating_kwh"] = v
+        for ds, v in hd_map.items():
+            by_day[ds]["heat_dhw_kwh"] = v
+
+        for r in sum_stats.get("sensor.e3_vitocal_kompressorbetriebsstunden") or []:
+            ds = _day_from_row(r)
+            sv = _f(r.get("state"), 1)
+            if ds and sv is not None:
+                by_day[ds]["comp_hours"] = sv
+        for r in sum_stats.get("sensor.e3_vitocal_kompressorstarts") or []:
+            ds = _day_from_row(r)
+            sv = _f(r.get("state"))
+            if ds and sv is not None:
+                by_day[ds]["comp_starts"] = int(round(sv))
+
+    if isinstance(mean_stats, dict):
+        for sid, field in (
+            ("sensor.e3_vitocal_aussentemperatur", "outdoor_avg_c"),
+            ("sensor.e3_vitocal_vorlauftemperatur", "flow_avg_c"),
+            ("sensor.e3_vitocal_rucklauftemperatur", "return_avg_c"),
+        ):
+            for r in mean_stats.get(sid) or []:
+                ds = _day_from_row(r)
+                mv = _f(r.get("mean"), 1)
+                if ds and mv is not None:
+                    by_day[ds][field] = mv
+
+    rows = []
+    for ds, rec in sorted(by_day.items()):
+        rec["date"] = ds
+        rec["source"] = "ha_recorder"
+        rows.append(rec)
+    if rows:
+        db.upsert_vitocal_daily(rows)
+
+    # Also backfill monthly thermal totals from daily HA recorder where ViCare diagnostics has None
+    monthly_from_daily: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    monthly_temps: dict[str, list[float]] = defaultdict(list)
+    for r in rows:
+        ym = r["date"][:7]
+        if r.get("heat_total_kwh"):
+            monthly_from_daily[ym]["heat_total_kwh"] += float(r["heat_total_kwh"])
+        if r.get("heat_heating_kwh"):
+            monthly_from_daily[ym]["heat_heating_kwh"] += float(r["heat_heating_kwh"])
+        if r.get("heat_dhw_kwh"):
+            monthly_from_daily[ym]["heat_dhw_kwh"] += float(r["heat_dhw_kwh"])
+        if r.get("outdoor_avg_c") is not None:
+            monthly_temps[ym].append(float(r["outdoor_avg_c"]))
+
+    m_backfill = []
+    for ym in sorted(set(monthly_from_daily.keys()) | set(monthly_temps.keys())):
+        rec: dict[str, Any] = {"ym": ym, "source": "ha_recorder"}
+        d = monthly_from_daily.get(ym) or {}
+        if d.get("heat_total_kwh", 0) > 5:
+            rec["heat_total_kwh"] = round(d["heat_total_kwh"], 1)
+        if d.get("heat_heating_kwh", 0) > 1:
+            rec["heat_heating_kwh"] = round(d["heat_heating_kwh"], 1)
+        if d.get("heat_dhw_kwh", 0) > 1:
+            rec["heat_dhw_kwh"] = round(d["heat_dhw_kwh"], 1)
+        if monthly_temps.get(ym):
+            rec["outdoor_avg_c"] = round(sum(monthly_temps[ym]) / len(monthly_temps[ym]), 1)
+        if len(rec) > 2:
+            m_backfill.append(rec)
+    if m_backfill:
+        db.upsert_vitocal_monthly(m_backfill)
+
+
+def _export_vitocal_csvs(
+    db: EnergyHistoryDB, vc_dir: Path, result: dict[str, Any]
+) -> None:
+    with db._lock:
+        conn = db._connect()
+        try:
+            for tbl, fname, key in (
+                ("vitocal_daily", "vicare_daily.csv", "daily_rows"),
+                ("vitocal_monthly", "vicare_monthly.csv", "monthly_rows"),
+                ("vitocal_yearly", "vicare_yearly.csv", "yearly_rows"),
+            ):
+                rows = conn.execute(f"SELECT * FROM {tbl} ORDER BY 1 ASC").fetchall()
+                p = vc_dir / fname
+                cols = list(rows[0].keys()) if rows else []
+                with p.open("w", newline="", encoding="utf-8") as fh:
+                    w = csv.writer(fh)
+                    if cols:
+                        w.writerow(cols)
+                    for r in rows:
+                        w.writerow([r[c] if r[c] is not None else "" for c in cols])
+                result[key] = len(rows)
+                result["files"].append(str(p))
+        finally:
+            conn.close()
+
+
+# ── Home Assistant `import_statistics` Preparation (M2) ───────────────────────
+
+
+async def install_import_statistics_component(ha_config_dir: Path) -> dict[str, Any]:
+    """Download klausj1/homeassistant-statistics into <ha_config>/custom_components/import_statistics."""
+    target_dir = ha_config_dir / "custom_components" / "import_statistics"
+    already = (target_dir / "manifest.json").is_file()
+    if already:
+        manifest = json.loads((target_dir / "manifest.json").read_text(encoding="utf-8"))
+        return {
+            "status": "already_installed",
+            "path": str(target_dir),
+            "version": manifest.get("version"),
+            "config_yaml_updated": _ensure_import_statistics_in_config_yaml(ha_config_dir),
+        }
+
+    api_url = "https://api.github.com/repos/klausj1/homeassistant-statistics/contents/custom_components/import_statistics"
+    downloaded: list[str] = []
+
+    async def _download_dir(session: aiohttp.ClientSession, url: str, dest: Path) -> None:
+        dest.mkdir(parents=True, exist_ok=True)
+        async with session.get(url, headers={"User-Agent": "OfflineHomeControl"}) as resp:
+            resp.raise_for_status()
+            items = await resp.json()
+        for item in items:
+            itype = item.get("type")
+            name = item.get("name")
+            if itype == "file" and item.get("download_url"):
+                async with session.get(item["download_url"]) as fresp:
+                    fresp.raise_for_status()
+                    content = await fresp.read()
+                (dest / name).write_bytes(content)
+                downloaded.append(str(dest / name))
+            elif itype == "dir" and item.get("url"):
+                await _download_dir(session, item["url"], dest / name)
+
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as sess:
+        await _download_dir(sess, api_url, target_dir)
+
+    manifest = json.loads((target_dir / "manifest.json").read_text(encoding="utf-8"))
+    cfg_updated = _ensure_import_statistics_in_config_yaml(ha_config_dir)
+    return {
+        "status": "installed",
+        "path": str(target_dir),
+        "version": manifest.get("version"),
+        "files_count": len(downloaded),
+        "config_yaml_updated": cfg_updated,
+        "restart_required": True,
+    }
+
+
+def _ensure_import_statistics_in_config_yaml(ha_config_dir: Path) -> bool:
+    cfg = ha_config_dir / "configuration.yaml"
+    if not cfg.is_file():
+        return False
+    text = cfg.read_text(encoding="utf-8")
+    if re.search(r"^\s*import_statistics\s*:", text, re.M):
+        return False
+    # Backup configuration.yaml first
+    bak = ha_config_dir / "configuration.yaml.bak_before_import_statistics"
+    if not bak.exists():
+        bak.write_text(text, encoding="utf-8")
+    addition = "\n# Historische Langzeitstatistik-Import (klausj1/homeassistant-statistics)\nimport_statistics:\n"
+    cfg.write_text(text.rstrip() + "\n" + addition, encoding="utf-8")
+    return True
+
+
+async def build_ha_import_tsv_files(
+    *,
+    db: EnergyHistoryDB,
+    ha_client: Any,
+    ha_config_dir: Path,
+    backup_root: Path,
+) -> dict[str, Any]:
+    """Generate boundary-safe delta TSV files for `import_statistics.import_from_file`.
+
+    Queries HA's exact earliest statistic timestamp for each target sensor so imported
+    deltas strictly precede the existing HA recorder data without any overlap or jump.
+    Writes copies to both `/share/cloud-backup/ha_import/` and `<ha_config>/ohc_import/`.
+    """
+    targets = [
+        # (statistic_id, unit, scale_from_kwh, db_table, db_col)
+        ("sensor.solarnet_pv_energie_gesamt_riemann", "kWh", 1.0, "solar_daily", "pv_kwh"),
+        ("sensor.smart_meter_netz_netzbezug_heute", "Wh", 1000.0, "solar_daily", "grid_import_kwh"),
+        ("sensor.smart_meter_netz_einspeisung_heute", "Wh", 1000.0, "solar_daily", "grid_export_kwh"),
+        ("sensor.byd_charge_total", "kWh", 1.0, "solar_daily", "batt_charge_kwh"),
+        ("sensor.byd_discharge_total", "kWh", 1.0, "solar_daily", "batt_discharge_kwh"),
+        ("sensor.e3_vitocal_16_vitocal_energie_heute", "kWh", 1.0, "vitocal_daily", "elec_total_kwh"),
+        ("sensor.e3_vitocal_16_vitocal_warmeenergie_heute", "kWh", 1.0, "vitocal_daily", "heat_total_kwh"),
+    ]
+
+    # Query exact first hourly timestamp in HA recorder for each target
+    sids = [t[0] for t in targets]
+    existing_first_hour: dict[str, datetime] = {}
+    existing_backup_rows: dict[str, Any] = {}
+    if ha_client and ha_client.enabled:
+        stats = await ha_client.fetch_statistics(
+            sids,
+            start_time="2022-01-01T00:00:00+00:00",
+            end_time=datetime.now(timezone.utc).isoformat(),
+            period="hour",
+            types=("sum", "state"),
+            timeout=30.0,
+        )
+        if isinstance(stats, dict):
+            for sid, rows in stats.items():
+                if not rows:
+                    continue
+                existing_backup_rows[sid] = {
+                    "count": len(rows),
+                    "first": rows[0],
+                    "last": rows[-1],
+                }
+                st = rows[0].get("start")
+                if isinstance(st, (int, float)):
+                    ts = st / 1000.0 if st > 1e12 else st
+                    existing_first_hour[sid] = datetime.fromtimestamp(ts, tz=BERLIN_TZ)
+
+    # Save backup of current recorder boundary metadata
+    b_dir = backup_root / "ha_stats_backup"
+    b_dir.mkdir(parents=True, exist_ok=True)
+    (b_dir / "recorder_boundaries_before_import.json").write_text(
+        json.dumps(existing_backup_rows, indent=2, default=str), encoding="utf-8"
+    )
+
+    tsv_rows: list[tuple[str, str, str, str]] = []
+    report: dict[str, Any] = {"sensors": {}}
+
+    with db._lock:
+        conn = db._connect()
+        try:
+            for sid, unit, scale, tbl, col in targets:
+                cutoff_dt = existing_first_hour.get(sid)
+                if cutoff_dt is None:
+                    report["sensors"][sid] = {"skipped": "Keine bestehende HA-Statistik als Referenzpunkt gefunden"}
+                    continue
+                # Stop strictly before cutoff day so no hourly overlap occurs
+                cutoff_date = (cutoff_dt.date() - timedelta(days=1)).isoformat()
+                rows = conn.execute(
+                    f"SELECT date, {col} AS val FROM {tbl} "
+                    f"WHERE date <= ? AND {col} IS NOT NULL AND {col} >= 0 ORDER BY date ASC",
+                    (cutoff_date,),
+                ).fetchall()
+
+                # For Vitocal before ha_recorder daily data starts, distribute monthly totals across days
+                day_vals: dict[str, float] = {str(r["date"]): float(r["val"]) for r in rows}
+                if tbl == "vitocal_daily":
+                    m_rows = conn.execute(
+                        f"SELECT ym, {col} AS val FROM vitocal_monthly "
+                        f"WHERE {col} IS NOT NULL AND {col} > 0 ORDER BY ym ASC"
+                    ).fetchall()
+                    for mr in m_rows:
+                        ym = str(mr["ym"])
+                        if any(k.startswith(ym + "-") for k in day_vals):
+                            continue
+                        y_i, m_i = int(ym[:4]), int(ym[5:7])
+                        # Put monthly delta on the 15th (or last valid day before cutoff)
+                        d_target = date(y_i, m_i, 15)
+                        if d_target.isoformat() <= cutoff_date:
+                            day_vals[d_target.isoformat()] = float(mr["val"])
+
+                total_added = 0.0
+                count_rows = 0
+                for ds in sorted(day_vals.keys()):
+                    val = round(day_vals[ds] * scale, 3)
+                    if val <= 0:
+                        continue
+                    # Use 12:00 local time (avoids DST 02:00/03:00 edge cases!)
+                    stamp = f"{ds} 12:00"
+                    tsv_rows.append((sid, unit, stamp, f"{val:.3f}"))
+                    total_added += val
+                    count_rows += 1
+
+                report["sensors"][sid] = {
+                    "unit": unit,
+                    "ha_first_hour": cutoff_dt.isoformat(),
+                    "import_until_date": cutoff_date,
+                    "rows": count_rows,
+                    "total_imported": round(total_added, 2),
+                }
+        finally:
+            conn.close()
+
+    # Write TSV to both /share/cloud-backup/ha_import/ and <ha_config>/ohc_import/
+    share_imp = backup_root / "ha_import"
+    share_imp.mkdir(parents=True, exist_ok=True)
+    cfg_imp = ha_config_dir / "ohc_import"
+    cfg_imp.mkdir(parents=True, exist_ok=True)
+
+    rel_name = "ohc_import/ohc_history_delta_import.tsv"
+    for dest in (share_imp / "ohc_history_delta_import.tsv", cfg_imp / "ohc_history_delta_import.tsv"):
+        with dest.open("w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh, delimiter="\t")
+            w.writerow(["statistic_id", "unit", "start", "delta"])
+            for r in tsv_rows:
+                w.writerow(r)
+
+    report["total_rows"] = len(tsv_rows)
+    report["ha_relative_filename"] = rel_name
+    report["share_file"] = str(share_imp / "ohc_history_delta_import.tsv")
+    (share_imp / "import_plan_report.json").write_text(
+        json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return report

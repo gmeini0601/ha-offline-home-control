@@ -10761,6 +10761,74 @@ def test_caretaker_tile_exposes_notstrom_override_mode() -> None:
     assert "Standby" in dev_standby.extra["notstrom_override_label"]
 
 
+def test_energy_db_tariffs_and_portal_payloads(tmp_path: Path) -> None:
+    from app.energy_db import EnergyHistoryDB, compute_solar_revenue_eur
+    from app.energy_portal import EnergyPortalManager
+
+    db = EnergyHistoryDB(tmp_path / "energy_history.db")
+    tariffs = db.replace_tariffs(
+        [
+            {"valid_from": "2022-01-01", "import_eur_kwh": 0.30, "export_eur_kwh": 0.10, "label": "Alt"},
+            {"valid_from": "2026-01-01", "import_eur_kwh": 0.2551, "export_eur_kwh": 0.1115, "label": "2026"},
+        ]
+    )
+    assert len(tariffs) == 2
+    assert compute_solar_revenue_eur(10.0, 20.0, 0.2551, 0.1115) == round(2.551 + 2.23, 2)
+
+    db.upsert_solar_daily(
+        [
+            {
+                "date": "2025-06-01",
+                "pv_kwh": 80.0,
+                "grid_export_kwh": 50.0,
+                "grid_import_kwh": 2.0,
+                "source": "solarweb",
+            },
+            {
+                "date": "2026-06-01",
+                "pv_kwh": 100.0,
+                "grid_export_kwh": 60.0,
+                "grid_import_kwh": 5.0,
+                "source": "solarweb",
+            },
+        ]
+    )
+    tot = db.query_solar_total()
+    assert len(tot["years"]) == 2
+    assert tot["summary"]["pv_kwh"] == 180.0
+    # 2025: 30*0.30 + 50*0.10 = 14.00; 2026: 40*0.2551 + 60*0.1115 = 16.89
+    assert abs(tot["years"][0]["revenue_eur"] - 14.0) < 0.05
+    assert abs(tot["years"][1]["revenue_eur"] - 16.89) < 0.05
+
+    portal = EnergyPortalManager(data_dir=tmp_path)
+    sample_states = {
+        "sensor.solarnet_pv_leistung_gesamt_echtzeit": {"state": "6500"},
+        "sensor.solarnet_pv_leistung": {"state": "4000"},
+        "sensor.solarnet_pv_leistung_2": {"state": "2500"},
+        "sensor.byd_battery_box_premium_hv_ladezustand": {"state": "72.0"},
+        "sensor.solarnet_ladeleistung": {"state": "2000"},
+        "sensor.solarnet_entladeleistung": {"state": "0"},
+        "sensor.smart_meter_ts_65a_3_wirkleistung": {"state": "-1500"},
+        "sensor.solarnet_leistung_verbrauch": {"state": "3000"},
+        "sensor.e3_vitocal_16_vitocal_leistung_positiv": {"state": "1100"},
+        "sensor.wattpilot_1_live_leistung": {"state": "0"},
+        "sensor.wattpilot_2_live_leistung": {"state": "0"},
+        "sensor.e3_vitocal_vorlauftemperatur": {"state": "41.5"},
+        "sensor.e3_vitocal_rucklauftemperatur": {"state": "37.0"},
+        "sensor.e3_vitocal_16_vitocal_thermische_leistung": {"state": "3850"},
+    }
+    sp = portal.build_solar_payload(state_map=sample_states, range_kind="day")
+    assert sp["live"]["pv"]["total_w"] == 6500
+    assert sp["live"]["load"]["rest_house_w"] == 1900
+
+    vp = portal.build_vitocal_payload(state_map=sample_states, range_kind="month")
+    assert vp["live"]["spread_k"] == 4.5
+    assert vp["live"]["cop_live"] == 3.5
+    portal.vitocal_provider.update(mode="open3e_mqtt")
+    assert portal.vitocal_provider.mode == "open3e_mqtt"
+
+
+
 
 
 

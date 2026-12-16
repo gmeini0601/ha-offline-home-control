@@ -336,6 +336,56 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
             "und die gewünschte <em>Ruhezeit ohne Bewegung</em> anpassen."
         ),
     },
+    "energy_portal": {
+        "title": "⚡ Energie & Heizung (Solar.web & ViCare Klon)",
+        "intro": (
+            "Ersetzt Fronius Solar.web Premium (100 % lokal) und Viessmann ViCare (aktuell Cloud, "
+            "per 1-Klick bereit für lokalen USB-CAN / open3e) direkt in Offline Home Control — "
+            "inklusive Langzeit-Historie ab 2022 und lokaler 5-Minuten-Aufzeichnung in "
+            "<code>/share/cloud-backup/energy_history.db</code>."
+        ),
+        "keywords": [
+            "solarweb",
+            "solar.web",
+            "energieportal",
+            "energiefluss",
+            "ertrag",
+            "autarkie",
+            "eigenverbrauch",
+            "tarif",
+            "stromtarif",
+            "vicare",
+            "vitocal",
+            "open3e",
+            "can-bus",
+            "kältekreis",
+            "cop",
+            "jaz",
+        ],
+        "sections": [
+            {
+                "heading": "☀️ Tab 1: Solar.web (100 % lokal)",
+                "items": [
+                    "<strong>5-Knoten-Live-Energiefluss:</strong> Animierte Echtzeit-Darstellung zwischen PV-Anlage (22 kWp = GEN24 + Symo), GEN24 Wechselrichter, BYD HVS 20 kWh Speicher (inkl. SoC %), öffentlichem Stromnetz und Hausverbrauch (mit Live-Aufschlüsselung für Vitocal, Wattpilot 1, Wattpilot 2 und Rest-Haus).",
+                    "<strong>Historie (Tag · Monat · Jahr · Gesamt):</strong> Kombiniert die aus Solar.web importierten Daten ab 2022 nahtlos mit deinen lokalen HA-/Fronius-Sensoren und zeichnet laufend alle 5 Minuten lokal weiter auf. Balken in Monat/Jahr/Gesamt lassen sich zum Reinzoomen antippen.",
+                    "<strong>Ertragsformel (EUR) &amp; Tarife:</strong> Berechnet <code>(Eigenverbrauch × Bezugspreis) + (Einspeisung × Vergütung)</code> anhand konfigurierbarer Tarif-Zeiträume (im Bearbeitungsmodus über <em>💶 Tarife</em> pflegbar).",
+                ],
+            },
+            {
+                "heading": "🔥 Tab 2: Vitocal / ViCare (Cloud → open3e bereit)",
+                "items": [
+                    "<strong>Live-Status &amp; Kältekreis:</strong> Verdichterstatus/-stunden, elektrische &amp; thermische Leistung, Live-/Tages-COP, SCOP/JAZ, Vorlauf/Rücklauf/ΔT/Puffer/Warmwasser, Volumenstrom, Druck, Pumpenmodulation, Heizstab-Status sowie einklappbare Kältekreis-Diagnose (Heißgas, Sauggas, Verdampfer, Inverter).",
+                    "<strong>Schnellsteuerung (Bearbeitungsmodus):</strong> Betriebsmodus, Heizkreis-Soll, Warmwasser-Soll, Warmwasser-Betriebsart (Standard <em>Eco</em> – Heizstab aus) und Einmalige Warmwasser-Aufladung (Boost Start/Stopp).",
+                    "<strong>Nahtloser CAN-Bus-Wechsel (open3e):</strong> Über <em>⚙️ Quelle</em> kann nach Einbau des USB-CAN-Adapters von <em>ViCare Cloud</em> auf <em>Lokal CAN (open3e / MQTT)</em> umgestellt werden, ohne Charts oder Historie zu verlieren.",
+                ],
+            },
+        ],
+        "warning": (
+            "<strong>💾 Lokales Backup:</strong> Alle exportierten CSVs (<code>/share/cloud-backup/solarweb</code> "
+            "&amp; <code>/share/cloud-backup/vicare</code>) sowie die SQLite-Datenbank "
+            "(<code>/share/cloud-backup/energy_history.db</code>) liegen persistent auf der SSD des Pi 5 und sind direkt per Samba erreichbar."
+        ),
+    },
     "shelly_fw": {
         "title": "Shelly-Firmware-Center",
         "intro": (

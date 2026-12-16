@@ -255,6 +255,15 @@
         <div class="drawer-caretaker-wrap">
           <button
             type="button"
+            id="energy-portal-open-btn"
+            class="drawer-app-btn drawer-energy-btn"
+            title="Solar.web (100 % lokal) &amp; ViCare/Vitocal Live-Fluss, Kältekreis &amp; Historie ab 2022"
+          >
+            <span aria-hidden="true">⚡</span>
+            <span>Energie &amp; Heizung</span>
+          </button>
+          <button
+            type="button"
             id="caretaker-open-btn"
             class="drawer-app-btn drawer-caretaker-btn"
             title="Smartphone-Hausmeister: Live-Checks, Berichte &amp; Wächter-Einstellungen"
@@ -1078,6 +1087,39 @@
     </div>
   </div>
 
+  <!-- Energie & Heizung 2-Tab Zentrale (Solar.web Klon + ViCare/Vitocal Klon) -->
+  <div class="modal-backdrop hidden" id="energy-portal-backdrop" role="dialog" aria-modal="true" aria-labelledby="energy-portal-title">
+    <div class="modal-sheet detail-sheet energy-portal-sheet">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <div>
+          <h2 id="energy-portal-title">⚡ Energie &amp; Heizung</h2>
+          <p class="modal-subtitle" id="energy-portal-subtitle">Solar.web (100 % lokal) · Vitocal 250-A (ViCare / open3e)</p>
+        </div>
+        <div class="modal-header-actions">
+          <button
+            type="button"
+            class="icon-close-btn modal-help-btn"
+            id="energy-portal-help-btn"
+            aria-expanded="false"
+            aria-controls="energy-portal-help-panel"
+            aria-label="Hilfe zu Energie &amp; Heizung"
+            title="Hilfe &amp; Anleitung"
+          >
+            ?
+          </button>
+          <button type="button" class="icon-close-btn" id="energy-portal-close-btn" aria-label="Schließen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <section class="detail-help-panel hidden" id="energy-portal-help-panel" aria-label="Hilfe zu Energie &amp; Heizung"></section>
+      <div class="detail-modal-body energy-portal-body" id="energy-portal-body"></div>
+    </div>
+  </div>
+
   <!-- Smartphone-Hausmeister 3-Tab Zentrale -->
   <div class="modal-backdrop hidden" id="caretaker-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="caretaker-modal-title">
     <div class="modal-sheet detail-sheet caretaker-sheet">
@@ -1143,6 +1185,7 @@
   <!-- Toast Notification Container -->
   <div class="toast-container" id="toast-container" aria-live="polite" aria-atomic="true"></div>
 
+  <script src="./static/energy_portal.js" defer></script>
   <script src="./static/app.js" defer></script>
 </body>
 </html>

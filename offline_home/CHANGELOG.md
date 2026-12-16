@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.35.0
+- **⚡ Energie & Heizung — Solar.web-Klon (100 % lokal) & ViCare/Vitocal-Klon (`energy_db.py`, `cloud_migration.py`, `vitocal_provider.py`, `energy_portal.py`, `energy_portal.js`):**
+  - 5-Knoten-Live-Energiefluss (PV 22 kWp, GEN24, BYD 20 kWh, Stromnetz, Haus mit Vitocal & Wattpilot 1/2), historische Charts (`Tag` / `Monat` / `Jahr` / `Gesamt`), konfigurierbare Stromtarif-Zeiträume (EUR-Ertrag) und automatische lokale 5-Minuten-Aufzeichnung in `/share/cloud-backup/energy_history.db`.
+  - ViCare-Klon mit Kältekreis-Diagnose, COP/JAZ-Statistik, Schnellsteuerung und 1-Klick-Provider-Abstraktion für den späteren Wechsel auf lokalen USB-CAN (`open3e` / MQTT).
+  - Eingebaute Export- & Migrations-APIs für Solar.web-CSVs, ViCare-Backups und `import_statistics` (HA-Langzeitstatistik).
+
 ## 1.34.2
 - **Notstrom-Steuermodus auch in der Familienansicht & auf der Hausmeister-Kachel sichtbar (`caretaker.py`, `app.js`, `styles.css`, `help_registry.py`):** In der Familienansicht bleibt der aktuell gewählte Steuermodus (`🤖 Automatik`, `▶️ Normal (erzwungen)`, `🛑 Not-Standby (erzwungen)`) inkl. Erklärung in der Notstrom-Karte als schreibgeschütztes Badge sichtbar; zusätzlich zeigt die Hausmeister-Kachel auf der Startseite den aktiven Steuermodus (`⚡ 🤖 Auto` / `⚡ ▶️ Normal` / `⚡ 🛑 Not-Standby`) direkt neben dem Status-Badge an.
 

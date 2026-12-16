@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.35.0
+- **Solar.web- & ViCare-Klon in Offline Home Control („⚡ Energie & Heizung“) inkl. Cloud-Migration & `open3e`-CAN-Vorbereitung (`energy_db.py`, `cloud_migration.py`, `vitocal_provider.py`, `energy_portal.py`, `energy_portal.js`, `main.py`, `index.html`, `app.js`, `styles.css`, `help_registry.py`):**
+  - **Neues persistentes SQLite-Langzeitarchiv (`/share/cloud-backup/energy_history.db`):** Speichert 5-Minuten-Kurven, Tages-, Monats- und Jahresbilanzen für PV/Solar.web und Vitocal/ViCare sowie konfigurierbare Stromtarif-Zeiträume — inklusive automatischem lokalen 5-Minuten-Hintergrund-Sampler.
+  - **Resumable Cloud-Export- & HA-Import-Pipeline (`cloud_migration.py`):**
+    - Fronius Solar.web Export (WSO2 OIDC + Chart-API, ohne gespeicherte Zugangsdaten) für Monats-, Tages- und jahresweise 5-Minuten-Daten ab `2022-01-01` nach `/share/cloud-backup/solarweb/` + SQLite.
+    - Viessmann ViCare Export (HA Diagnostics + `vitocal_history.json` + komplette HA-Recorder-Langzeitstatistik) nach `/share/cloud-backup/vicare/` + SQLite.
+    - Vorbereiter & Auslöser für `klausj1/homeassistant-statistics` (`import_statistics`) mit exakter Übergangs-Prüfung vor den bestehenden HA-Statistik-Starts (`2026-03-31` / `2026-02-28`).
+  - **Solar.web-Klon (100 % lokal, Tab 1):** Animierter 5-Knoten-Live-Energiefluss (PV 22 kWp [GEN24 + Symo], GEN24 Hub, BYD HVS 20 kWh + SoC %, Stromnetz, Hausverbrauch mit Live-Aufschlüsselung für Vitocal, Wattpilot 1, Wattpilot 2 & Rest-Haus), interaktive Offline-SVG-Charts (`Tag` / `Monat` / `Jahr` / `Gesamt` mit Reinzoomen) sowie konfigurierbare Tarif-Zeiträume für die Ertragsformel `(Eigenverbrauch × Bezugspreis) + (Einspeisung × Vergütung)`.
+  - **ViCare / Vitocal-Klon (Tab 2, bereit für `open3e` CAN-Bus):** Live-Status, Kältekreis- & Inverter-Diagnose, Live-/Tages-COP & SCOP/JAZ, Schnellsteuerung (Betriebsmodus, Heizkreis-/WW-Soll, WW-Betriebsart, Einmalladung), historische Strom-vs.-Wärme-Charts (`Tag` / `Monat` / `Jahr` / `Gesamt`) sowie gekapselter `VitocalProviderConfig`-Umschalter (`☁️ ViCare Cloud` ↔ `🔌 Lokal CAN / open3e MQTT`).
+  - **Navigation & Hilfe:** Erreichbar über Menü-Drawer (*⚡ Energie & Heizung*), direkten Klick auf die obere Live-PV-Leiste sowie Schnelllinks in den Fronius- und Vitocal-Detailansichten; vollständige `?`-Hilfe in `help_registry.py` und Unit-Tests ergänzt.
+
 ## 1.34.2
 - **Notstrom-Steuermodus jederzeit sichtbar — auch in der Familienansicht & direkt auf der Hausmeister-Kachel (`caretaker.py`, `app.js`, `styles.css`, `help_registry.py`):**
   - **Hausmeister-Notstrom-Karte (Familienansicht):** Die Zeile *„Steuer-Modus (im Notstrom)“* wird außerhalb des Bearbeitungsmodus nicht mehr ausgeblendet, sondern zeigt den aktuell eingestellten Modus als farblich hervorgehobenes Status-Badge (`🤖 Automatik`, `▶️ Normal (erzwungen)` oder `🛑 Not-Standby (erzwungen)`) inklusive Live-Erklärung (schreibgeschützt, änderbar im Bearbeitungsmodus).
