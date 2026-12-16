@@ -65,6 +65,10 @@ _HA_SYSTEM_QUERY_RE = re.compile(
     re.IGNORECASE,
 )
 _CARETAKER_QUERY_RE = re.compile(r"\b(hausmeister|anwesenheit|warnungen|befunde)\b", re.IGNORECASE)
+_NOTSTROM_QUERY_RE = re.compile(
+    r"\b(notstrom\w*|ersatzstrom\w*|stromausfall|blackout|backup[\s-]?mode)\b",
+    re.IGNORECASE,
+)
 _SWITCH_IMPERATIVE_RE = re.compile(
     r"\b((?:ö|oe)ffne\w*|aufmachen|schlie(?:ß|ss)e\w*|zumachen|schalte\w*|mach\w*\s+.*\s+(?:an|aus|auf|zu)|einschalten|ausschalten|starte\w*|stopp\w*)\b",
     re.IGNORECASE,
@@ -508,6 +512,51 @@ def _answer_ha_system_query(devices: list[Device]) -> VoicePlan | None:
     return VoicePlan(intent="query", source="offline", reply=" · ".join(parts))
 
 
+def _answer_notstrom_query(
+    devices: list[Device],
+    energy: dict[str, Any] | None = None,
+) -> VoicePlan:
+    ct = next((d for d in devices if d.type == "ha_caretaker"), None)
+    ex = (ct.extra or {}) if ct else {}
+    ns_state = str(ex.get("notstrom_state") or "NORMAL")
+    ns_stage = ex.get("notstrom_stage")
+    ns_label = str(ex.get("notstrom_stage_label") or "").strip()
+    backup_flag = bool((energy or {}).get("backup_mode"))
+    soc = (energy or {}).get("battery_soc")
+    soc_part = f" · BYD-Akku {int(round(float(soc)))} %" if isinstance(soc, (int, float)) else ""
+
+    if ns_state == "NOTSTROM_AKTIV" or backup_flag:
+        stage_part = f" (Stufe {ns_stage}: {ns_label})" if ns_stage is not None and ns_label else ""
+        return VoicePlan(
+            intent="query",
+            source="offline",
+            reply=f"Achtung: Notstrom ist AKTIV{stage_part}{soc_part}.",
+        )
+    if ns_state == "UMSCHALTUNG":
+        return VoicePlan(
+            intent="query",
+            source="offline",
+            reply=f"Achtung: Netzausfall erkannt — GEN24 schaltet gerade auf Ersatzstrom um{soc_part}.",
+        )
+    if ns_state == "RUECKKEHR_HYSTERESE":
+        return VoicePlan(
+            intent="query",
+            source="offline",
+            reply=f"Netz ist wieder da — Notstrom-Prozedur prüft 5 Min. Stabilität vor dem Rücksetzen{soc_part}.",
+        )
+    if ns_state == "WIEDERHERSTELLUNG":
+        return VoicePlan(
+            intent="query",
+            source="offline",
+            reply=f"Netz wieder stabil — Vitocal wird gerade auf Normalbetrieb zurückgesetzt{soc_part}.",
+        )
+    return VoicePlan(
+        intent="query",
+        source="offline",
+        reply=f"Kein Notstrom aktiv — normaler Netzbetrieb{soc_part}.",
+    )
+
+
 def _answer_caretaker_query(devices: list[Device]) -> VoicePlan | None:
     ct = next((d for d in devices if d.type == "ha_caretaker"), None)
     if ct is None:
@@ -521,16 +570,18 @@ def _answer_caretaker_query(devices: list[Device]) -> VoicePlan | None:
         )
     summary = str(ex.get("summary") or "").strip()
     sev = str(ex.get("overall_severity") or "ok")
+    ns_state = str(ex.get("notstrom_state") or "NORMAL")
+    ns_note = f" · Notstrom: {ns_state}" if ns_state != "NORMAL" else ""
     if summary:
         return VoicePlan(
             intent="query",
             source="offline",
-            reply=f"Hausmeister ({sev}): {summary}",
+            reply=f"Hausmeister ({sev}): {summary}{ns_note}",
         )
     return VoicePlan(
         intent="query",
         source="offline",
-        reply="Hausmeister ist aktiv, aktuell keine offenen Warnungen.",
+        reply=f"Hausmeister ist aktiv, aktuell keine offenen Warnungen{ns_note}.",
     )
 
 
@@ -859,6 +910,10 @@ def parse_voice_command_offline(
         if ha_plan is not None:
             return ha_plan
 
+    # 1D-0) Notstrom status queries ("Ist Notstrom aktiv?", "Wie ist der Notstrom-Status?")
+    if _NOTSTROM_QUERY_RE.search(raw) and not _SWITCH_IMPERATIVE_RE.search(raw) and _detect_action(raw) is None:
+        return _answer_notstrom_query(devices, energy)
+
     # 1D) Caretaker status queries ("Was meldet der Hausmeister?")
     if _CARETAKER_QUERY_RE.search(raw) and not _SWITCH_IMPERATIVE_RE.search(raw) and _detect_action(raw) is None:
         ct_plan = _answer_caretaker_query(devices)
@@ -1163,6 +1218,9 @@ _GEMINI_EXTRA_KEYS: tuple[str, ...] = (
     "printer_status",
     "discharge_blocked",
     "reserve_pct",
+    "notstrom_state",
+    "notstrom_stage",
+    "notstrom_stage_label",
 )
 
 
@@ -1366,8 +1424,8 @@ async def parse_voice_command_gemini(
         "- Achte genau auf Nummern (Garagentor 1 vs. Garagentor2, Wattpilot 1 vs. 2, Licht 1 vs. 2)!\n"
         "- Schalte NIEMALS Geräte mit safety_mode='readonly' (erkläre das freundlich in 'reply').\n"
         "- Kritische Server-Aktionen (Home Assistant Neustart, Host-Reboot, Add-on-Stopp) werden NICHT per Sprache ausgeführt — verweise bei solchen Wünschen per intent='query' freundlich auf die Home-Assistant-Kachel (mit Admin-PIN).\n"
-        "- Bei Fragen zu Temperaturen (outdoor_temp, sensor_temp_c, current_temp, ww_current_temp), Luftfeuchte, PV/Akku, Garagentor-Status (door_open), Rauchmeldern (ha_smoke), Home-Assistant-Server (ha_system), Hausmeister (ha_caretaker) oder 3D-Drucker nutze intent='query' und antworte knapp auf Deutsch mit den konkreten Live-Werten.\n"
-        "- Bei Fragen zur App-Bedienung, Funktionen oder Abläufen (z. B. Garagentor-Automatik, BLU Garage, Hausmeister, Schaltschutz, BYD-Kalibrierung, Google Home Freigaben) nutze intent='query' und erkläre es kurz und präzise auf Deutsch anhand des App-Handbuchs unten.\n"
+        "- Bei Fragen zu Temperaturen (outdoor_temp, sensor_temp_c, current_temp, ww_current_temp), Luftfeuchte, PV/Akku, Garagentor-Status (door_open), Rauchmeldern (ha_smoke), Home-Assistant-Server (ha_system), Hausmeister & Notstrom-Status (ha_caretaker, notstrom_state, notstrom_stage_label) oder 3D-Drucker nutze intent='query' und antworte knapp auf Deutsch mit den konkreten Live-Werten.\n"
+        "- Bei Fragen zur App-Bedienung, Funktionen oder Abläufen (z. B. Notstrom-Prozedur, Heizstab-Schutz, Trockentest, Garagentor-Automatik, BLU Garage, Hausmeister, Schaltschutz, BYD-Kalibrierung, Google Home Freigaben) nutze intent='query' und erkläre es kurz und präzise auf Deutsch anhand des App-Handbuchs unten.\n"
         "- Bei 'öffne' / 'aufmachen' für Tor/Tür nutze on=true.\n"
         "- Wenn wirklich nichts passt, nutze intent='unknown'.\n\n"
         f"{build_ai_help_index()}\n\n"

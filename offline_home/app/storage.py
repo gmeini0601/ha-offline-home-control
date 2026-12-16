@@ -37,6 +37,11 @@ DeviceType = Literal[
 ]
 SafetyMode = Literal["normal", "confirm", "readonly"]
 
+# Built-in virtual tiles & auto-discovered HA safety/button tiles must never pollute "Neu gefunden".
+AUTO_SEEN_DEVICE_TYPES: frozenset[str] = frozenset(
+    {"ha_caretaker", "ha_smoke", "ha_system", "shelly_button"}
+)
+
 _DEFAULT_NAME_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^shelly\b", re.IGNORECASE),
     re.compile(r"^govee\b", re.IGNORECASE),
@@ -187,6 +192,17 @@ class DeviceStore:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Überspringe ungültigen Geräteeintrag: %s", exc)
         self._devices = loaded
+        cleaned_stale = 0
+        for dev in self._devices.values():
+            if dev.is_new and dev.type in AUTO_SEEN_DEVICE_TYPES:
+                dev.is_new = False
+                cleaned_stale += 1
+        if cleaned_stale > 0:
+            self._write_atomic_sync()
+            logger.info(
+                "%d veraltete NEU-Markierungen auf System-/Button-Kacheln bereinigt.",
+                cleaned_stale,
+            )
         logger.info("%d Geräte aus %s geladen.", len(self._devices), self.path)
 
     def _write_atomic_sync(self) -> None:
@@ -329,6 +345,12 @@ class DeviceStore:
                     patch.name is not None
                     or patch.room is not None
                     or patch.visible is not None
+                    or patch.favorite is not None
+                    or patch.category is not None
+                    or patch.safety_mode is not None
+                    or patch.ac_safety_mode is not None
+                    or patch.dc_safety_mode is not None
+                    or patch.web_url is not None
                 ):
                     dev.is_new = False
 
@@ -355,6 +377,17 @@ class DeviceStore:
             if changed:
                 self._write_atomic_sync()
             return [dev.model_copy(deep=True) for dev in self._sorted_devices_unlocked()]
+
+    async def mark_device_seen(self, device_id: str) -> Device | None:
+        """Clear `is_new` for a single device (e.g. when the user opens its detail modal)."""
+        async with self._lock:
+            dev = self._devices.get(device_id)
+            if dev is None:
+                return None
+            if dev.is_new:
+                dev.is_new = False
+                self._write_atomic_sync()
+            return dev.model_copy(deep=True)
 
     async def update_runtime_state(
         self,
@@ -474,11 +507,12 @@ class DeviceStore:
             return all_devices, updated_count
 
     async def merge_scan_results(
-        self, discovered: list[Device]
+        self, discovered: list[Device], *, mark_new: bool = True
     ) -> tuple[list[Device], int, int]:
         """Merge scanned devices into store without overwriting user edits.
 
         Returns (all_devices, discovered_count, new_count).
+        Built-in virtual/auto-managed types (`AUTO_SEEN_DEVICE_TYPES`) are never marked `is_new`.
         """
         async with self._lock:
             now = utc_now_iso()
@@ -511,14 +545,18 @@ class DeviceStore:
                         matched_id = by_ip[candidate.ip]
 
                 if matched_id is None:
-                    candidate.is_new = True
+                    should_mark_new = bool(mark_new) and (
+                        candidate.type not in AUTO_SEEN_DEVICE_TYPES
+                    )
+                    candidate.is_new = should_mark_new
                     candidate.visible = True
                     self._devices[candidate.id] = candidate
                     if cand_mac:
                         by_mac[cand_mac] = candidate.id
                     if candidate.ip:
                         by_ip[candidate.ip] = candidate.id
-                    new_count += 1
+                    if should_mark_new:
+                        new_count += 1
                     continue
 
                 existing = self._devices[matched_id]
@@ -530,6 +568,9 @@ class DeviceStore:
 
                 if existing.type == "http_web" and candidate.type != "http_web":
                     existing.type = candidate.type
+                elif existing.type == "shelly_button" and candidate.type == "shelly_gen1":
+                    # Protect sleeping Shelly Button1 from being downgraded during brief wakeups
+                    pass
                 elif candidate.type in (
                     "shelly_gen1",
                     "shelly_gen2",

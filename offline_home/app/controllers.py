@@ -144,6 +144,10 @@ def extract_fronius_energy(
     autonomy_pct = _opt_float(site.get("rel_Autonomy"))
     e_day = _opt_float(site.get("E_Day"))
     e_total = _opt_float(site.get("E_Total"))
+    backup_mode_raw = site.get("BackupMode")
+    backup_mode: bool | None = (
+        bool(backup_mode_raw) if isinstance(backup_mode_raw, (bool, int)) else None
+    )
 
     battery_soc: float | None = None
     inverters = data_block.get("Inverters")
@@ -167,6 +171,7 @@ def extract_fronius_energy(
         "autonomy_pct": round(autonomy_pct, 0) if autonomy_pct is not None else None,
         "day_kwh": round(e_day / 1000.0, 2) if e_day is not None else None,
         "total_kwh": round(e_total / 1000.0, 1) if e_total is not None else None,
+        "backup_mode": backup_mode,
         "source_ip": source_ip,
         "source_name": source_name,
         "updated_at": utc_now_iso(),
@@ -1581,6 +1586,7 @@ class DeviceControllerManager:
                         or prev.get("load_w") != energy.get("load_w")
                         or prev.get("grid_w") != energy.get("grid_w")
                         or prev.get("battery_soc") != energy.get("battery_soc")
+                        or prev.get("backup_mode") != energy.get("backup_mode")
                     )
                     self.latest_energy = energy
                     if energy_changed:
@@ -1597,6 +1603,7 @@ class DeviceControllerManager:
                         "autonomy_pct": energy.get("autonomy_pct"),
                         "day_kwh": energy.get("day_kwh"),
                         "total_kwh": energy.get("total_kwh"),
+                        "backup_mode": energy.get("backup_mode"),
                     }
 
                     # Optional local inverter & storage diagnostics (short timeout, fault-tolerant)
@@ -1859,17 +1866,18 @@ class DeviceControllerManager:
                             {"type": "device_update", "device": updated.model_dump(mode="json")}
                         )
                 if missing_safety:
-                    all_devs, _, new_cnt = await self.store.merge_scan_results(missing_safety)
-                    if new_cnt > 0:
-                        rooms = await self.store.list_rooms()
-                        await self.ws_bridge.broadcast(
-                            {
-                                "type": "devices_sync",
-                                "devices": [d.model_dump(mode="json") for d in all_devs],
-                                "rooms": rooms,
-                                "new_count": new_cnt,
-                            }
-                        )
+                    all_devs, _, new_cnt = await self.store.merge_scan_results(
+                        missing_safety, mark_new=False
+                    )
+                    rooms = await self.store.list_rooms()
+                    await self.ws_bridge.broadcast(
+                        {
+                            "type": "devices_sync",
+                            "devices": [d.model_dump(mode="json") for d in all_devs],
+                            "rooms": rooms,
+                            "new_count": new_cnt,
+                        }
+                    )
 
             # Enrich existing web devices (Epson ink levels, FRITZ!Box Guest Wi-Fi & Mesh)
             current_devices = await self.store.list_devices()
@@ -4426,8 +4434,11 @@ class DeviceControllerManager:
                 raise
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Hausmeister-Loop Fehler: %s", exc)
-            interval_s = int(
-                (self.caretaker.persistence.config or {}).get("check_interval_s", 60)
-            )
-            await asyncio.sleep(max(30, min(600, interval_s)))
+            if self.caretaker.is_notstrom_fast_poll():
+                await asyncio.sleep(20)
+            else:
+                interval_s = int(
+                    (self.caretaker.persistence.config or {}).get("check_interval_s", 60)
+                )
+                await asyncio.sleep(max(30, min(600, interval_s)))
 

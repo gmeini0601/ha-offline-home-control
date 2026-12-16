@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.34.0
+- **Wetter- & jahreszeitabhängige Notstrom-Prozedur (GEN24 Full-Backup + Vitocal 250-A) (`notstrom.py`, `caretaker.py`, `controllers.py`, `main.py`, `app.js`, `styles.css`):** Lokale Doppel-Erkennung (`BackupMode` + Smart Meter), 20-Sek.-Enforcement-Loop, 3 dynamische Stufen mit +10 % SoC-Hysterese, Praxis-Heizstab-Sperre ab Stufe 0 (Warmwasser `Komfort` → `Effizient`), 4.500-W-Hochlast-Alarm, Cloud-Offline-Fallback inkl. optionalem Shelly-EVU-Kontakt, 5-Min.-Netz-Rückkehr-Hysterese, Override-Steuerung und gefahrloser **Trockentest / Simulation** im Hausmeister.
+- **Dauerhafter Fix für „Neu gefunden“-Geräte (`storage.py`, `main.py`, `app.js`, `styles.css`):** System-Kacheln (`Hausmeister`, `Rauchmelder`, `Home Assistant`, `Shelly Button`) werden nicht mehr fälschlich als `NEU` markiert und beim Start bereinigt; Öffnen oder Bearbeiten markiert Geräte sofort als gesehen (`POST /api/devices/{id}/seen`); *„Alle als gesehen markieren“* ist im Filter *„Neu gefunden“* immer sichtbar.
+- **Hilfe, KI & Doku (`help_registry.py`, `voice.py`, `DOCS.md`, `test_offline_home.py`):** Alle Hilfetexte, Offline-/Gemini-KI (inkl. *„Ist Notstrom aktiv?“*) und Unit-Tests auf Stand **v1.34.0** aktualisiert.
+
 ## 1.33.0
 - **Smarte Garagen-Aufnahmen (`recorder.py`, `app.js`, `styles.css`):** 25-Sek.-Tor-Nachweis bleibt erhalten und verlängert sich bei **BLU Garage**-Bewegung (bzw. Tor-Öffnung während BLU-Clip) dynamisch um **+20 Sek. bis max. 60 Sek.**; automatische Archiv-Hochstufung auf **`🚪🏃 Tor + Bewegung`** (`garage_door_motion`); `blu_motion` wird nach einem leeren Tor-Clip nie mehr vom 30-Sek.-Cooldown blockiert.
 - **Hausmeister Garagentor-Sicherheit (`caretaker.py`):** Live-**BLU Garage**-Prüfung direkt nach der TTS-Vorwarnung bricht das automatische Schließen bei Betreten sofort (< 1 s) ab; reine leere `garage_door`-Clips werden nicht mehr als Bewegung gewertet.

@@ -147,6 +147,22 @@ class CaretakerSuppressRequest(BaseModel):
     hours: int = 24
 
 
+class NotstromOverrideRequest(BaseModel):
+    mode: str
+
+
+class NotstromSimulateRequest(BaseModel):
+    soc_pct: float = 45.0
+    outdoor_c: float = -2.0
+    pv_w: float = 0.0
+    forecast_kwh: float = 3.0
+    load_w: float | None = None
+    vitocal_live_w: float = 2400.0
+    vicare_online: bool = True
+    ww_betriebsart: str = "efficient_with_min_comfort"
+    override_mode: str | None = None
+
+
 class GoogleAssistantSaveRequest(BaseModel):
     pin: str | None = None
     exposed_entity_ids: list[str] = Field(default_factory=list)
@@ -684,6 +700,27 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 or bool((d.extra or {}).get("door_sensor_present"))
             )
         ]
+        candidate_evu_shellys = sorted(
+            [
+                {
+                    "id": d.id,
+                    "name": d.name,
+                    "room": d.room or "",
+                    "ip": d.ip,
+                    "online": bool(d.online),
+                }
+                for d in devices
+                if d.visible
+                and d.type in ("shelly_gen1", "shelly_gen2")
+                and (d.safety_mode or "normal") != "readonly"
+                and not bool((d.extra or {}).get("door_sensor_present"))
+                and not any(
+                    bad in (d.name or "").lower()
+                    for bad in ("garagentor", "haustür", "haustur", "gefrier", "truhe", "gateway")
+                )
+            ],
+            key=lambda x: (x["room"].lower(), x["name"].lower()),
+        )
         now_local = datetime.now(ZoneInfo("Europe/Berlin"))
         in_quiet = bool(
             cfg.get("quiet_hours_enabled", True)
@@ -702,6 +739,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "domain_labels": DOMAIN_LABELS,
             "eval": eval_res,
             "presence": pres_eval,
+            "notstrom": eval_res.get("notstrom") or {},
             "findings": eval_res.get("findings") or [],
             "suppressed_findings": eval_res.get("suppressed_findings") or [],
             "summary": eval_res.get("summary") or {},
@@ -723,6 +761,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "candidate_trackers": candidate_trackers,
             "candidate_lights": candidate_lights,
             "garage_doors": garage_doors,
+            "candidate_evu_shellys": candidate_evu_shellys,
         }
 
     def _baseline_payload(engine: Any) -> dict[str, Any]:
@@ -921,6 +960,30 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return await _build_caretaker_payload()
 
+    @application.post("/api/caretaker/notstrom/override")
+    async def set_caretaker_notstrom_override_api(
+        body: NotstromOverrideRequest,
+    ) -> dict[str, Any]:
+        engine = runtime.controllers.caretaker
+        try:
+            await engine.set_notstrom_override(
+                body.mode,
+                ha_states=runtime.controllers._last_ha_states or None,
+                shelly_firmware=runtime.controllers.latest_shelly_firmware,
+                energy=runtime.controllers.latest_energy,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return await _build_caretaker_payload()
+
+    @application.post("/api/caretaker/notstrom/simulate")
+    async def simulate_caretaker_notstrom_api(
+        body: NotstromSimulateRequest = Body(default_factory=NotstromSimulateRequest),
+    ) -> dict[str, Any]:
+        engine = runtime.controllers.caretaker
+        result = engine.simulate_notstrom(body.model_dump())
+        return {"status": "ok", "simulation": result}
+
     async def _build_google_assistant_payload(
         sess: aiohttp.ClientSession | None = None,
     ) -> dict[str, Any]:
@@ -1115,6 +1178,17 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             {"type": "devices_sync", "devices": serialized, "rooms": rooms}
         )
         return {"devices": serialized, "rooms": rooms}
+
+    @application.post("/api/devices/{device_id}/seen")
+    async def mark_device_seen_api(device_id: str) -> dict[str, Any]:
+        updated = await runtime.store.mark_device_seen(device_id)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Gerät nicht gefunden.")
+        payload = updated.model_dump(mode="json")
+        await runtime.ws_bridge.broadcast(
+            {"type": "device_update", "device": payload}
+        )
+        return {"device": payload}
 
     @application.post("/api/devices/resync-names")
     async def resync_names() -> dict[str, Any]:

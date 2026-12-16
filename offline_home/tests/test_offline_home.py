@@ -7059,7 +7059,7 @@ async def test_caretaker_all_watchers_byd_120mv_quiet_hours_and_report(tmp_path:
         ha_states=ha_base,
         now_utc=datetime(2026, 12, 14, 23, 0, tzinfo=timezone.utc),
     )
-    assert len(res_12mv["findings"]) == len(WATCHER_CATALOG) == 18
+    assert len(res_12mv["findings"]) == len(WATCHER_CATALOG) == 19
     byd_ok = next(f for f in res_12mv["findings"] if f["watcher_id"] == "byd_health")
     assert byd_ok["severity"] == "ok"
 
@@ -7177,7 +7177,7 @@ async def test_caretaker_api_and_admin_only_ui_markers(tmp_path: Path) -> None:
         assert r_get.status_code == 200
         body = r_get.json()
         assert body["status"] == "ok"
-        assert len(body["findings"]) == 18
+        assert len(body["findings"]) == 19
         assert body["config"]["watchers"]["byd_health"]["params"]["max_cell_delta_mv"] == 120
         assert any(m["entity_id"] == "media_player.nestmini6152" for m in body["media_players"])
         tracker_ids = [t["entity_id"] for t in body["candidate_trackers"]]
@@ -10300,6 +10300,438 @@ async def test_caretaker_ignores_empty_garage_door_clip_and_aborts_close_on_blu_
     )
     assert controlled == []
     assert any("BLU Garage" in str(p.get("message") or "") for p in pushes)
+
+
+# ---------------------------------------------------------------------------------------
+# v1.34.0 – Wetter- & jahreszeitabhängige Notstrom-Prozedur + Neu-gefunden-Fix
+# ---------------------------------------------------------------------------------------
+
+
+def test_notstrom_state_machine_full_lifecycle() -> None:
+    """v1.34.0: NORMAL -> UMSCHALTUNG -> NOTSTROM_AKTIV -> RUECKKEHR_HYSTERESE -> WIEDERHERSTELLUNG -> NORMAL."""
+    from datetime import datetime, timedelta, timezone
+    from app.notstrom import (
+        HA_BYD_SOC_ENTITY,
+        HA_GEN24_BACKUP_ENTITY,
+        HA_SM_GRID_FREQ_ENTITY,
+        HA_SM_GRID_POWER_ENTITY,
+        HA_SM_HEAT_POWER_ENTITY,
+        HA_VITOCAL_CLIMATE_ENTITY,
+        HA_VITOCAL_MODE_ENTITY,
+        HA_VITOCAL_OUTDOOR_ENTITY,
+        HA_VITOCAL_WW_MODE_ENTITY,
+        default_notstrom_config,
+        default_notstrom_runtime,
+        extract_notstrom_snapshot,
+        step_notstrom_state_machine,
+    )
+
+    cfg = default_notstrom_config()
+    rt = default_notstrom_runtime()
+    t0 = datetime(2026, 12, 16, 10, 0, 0, tzinfo=timezone.utc)
+
+    def _step(cur_rt: dict, ha: dict, dt: datetime, energy: dict | None = None) -> dict:
+        snap = extract_notstrom_snapshot(state_map=ha, energy=energy, now_local=dt)
+        return step_notstrom_state_machine(
+            cfg=cfg,
+            rt_in=cur_rt,
+            snapshot=snap,
+            now_ts=dt.timestamp(),
+            now_iso=dt.isoformat(timespec="seconds"),
+        )
+
+    base_ha: dict[str, dict] = {
+        HA_GEN24_BACKUP_ENTITY: {"entity_id": HA_GEN24_BACKUP_ENTITY, "state": "off"},
+        HA_SM_GRID_FREQ_ENTITY: {"entity_id": HA_SM_GRID_FREQ_ENTITY, "state": "50.0"},
+        HA_SM_GRID_POWER_ENTITY: {"entity_id": HA_SM_GRID_POWER_ENTITY, "state": "450.0"},
+        HA_SM_HEAT_POWER_ENTITY: {"entity_id": HA_SM_HEAT_POWER_ENTITY, "state": "-1200.0"},
+        HA_BYD_SOC_ENTITY: {"entity_id": HA_BYD_SOC_ENTITY, "state": "45"},
+        HA_VITOCAL_OUTDOOR_ENTITY: {"entity_id": HA_VITOCAL_OUTDOOR_ENTITY, "state": "2.0"},
+        "sensor.energy_production_today_remaining": {"entity_id": "sensor.energy_production_today_remaining", "state": "1.5"},
+        "sensor.energy_production_tomorrow": {"entity_id": "sensor.energy_production_tomorrow", "state": "2.0"},
+        HA_VITOCAL_CLIMATE_ENTITY: {"entity_id": HA_VITOCAL_CLIMATE_ENTITY, "state": "auto", "attributes": {"preset_mode": "comfort"}},
+        HA_VITOCAL_MODE_ENTITY: {"entity_id": HA_VITOCAL_MODE_ENTITY, "state": "heating"},
+        HA_VITOCAL_WW_MODE_ENTITY: {"entity_id": HA_VITOCAL_WW_MODE_ENTITY, "state": "efficient"},
+    }
+
+    # 1) Normal grid -> stays NORMAL and normalizes negative Smart Meter Heizung via abs()
+    snap0 = extract_notstrom_snapshot(state_map=base_ha, now_local=t0)
+    assert snap0["vitocal_live_w"] == 1200.0
+    r0 = _step(rt, base_ha, t0)
+    assert r0["status"]["state"] == "NORMAL"
+    assert r0["commands"] == []
+
+    # 2) Grid drops to 0 Hz for > 30s without BackupMode yet -> UMSCHALTUNG
+    ha_drop = dict(base_ha)
+    ha_drop[HA_SM_GRID_FREQ_ENTITY] = {"entity_id": HA_SM_GRID_FREQ_ENTITY, "state": "0.0"}
+    ha_drop[HA_SM_GRID_POWER_ENTITY] = {"entity_id": HA_SM_GRID_POWER_ENTITY, "state": "0.0"}
+    r_drop1 = _step(r0["next_runtime"], ha_drop, t0 + timedelta(seconds=10))
+    assert r_drop1["status"]["state"] == "NORMAL"
+    r_drop2 = _step(r_drop1["next_runtime"], ha_drop, t0 + timedelta(seconds=50))
+    assert r_drop2["status"]["state"] == "UMSCHALTUNG"
+
+    # 3) GEN24 BackupMode ON + grid 0W/0Hz -> debounce 15s -> NOTSTROM_AKTIV (Stage 1)
+    ha_bk = dict(ha_drop)
+    ha_bk[HA_GEN24_BACKUP_ENTITY] = {"entity_id": HA_GEN24_BACKUP_ENTITY, "state": "on"}
+    r_bk1 = _step(r_drop2["next_runtime"], ha_bk, t0 + timedelta(seconds=90))
+    r_bk2 = _step(r_bk1["next_runtime"], ha_bk, t0 + timedelta(seconds=110))
+    assert r_bk2["status"]["state"] == "NOTSTROM_AKTIV"
+    assert r_bk2["status"]["stage"] == 1
+    assert r_bk2["next_runtime"]["saved_vitocal"] == {
+        "betriebsart": "heating",
+        "preset_mode": "comfort",
+        "ww_betriebsart": "efficient",
+    }
+    assert any(c["kind"] == "vitocal_preset" and c["preset_mode"] == "sleep" for c in r_bk2["commands"])
+    assert any(c["kind"] == "vitocal_select" and c["entity_id"] == HA_VITOCAL_WW_MODE_ENTITY and c["option"] == "off" for c in r_bk2["commands"])
+
+    # 4) Grid returns -> enters RUECKKEHR_HYSTERESE (waits 5 min = 300s)
+    ha_ret = dict(base_ha)
+    ha_ret[HA_VITOCAL_CLIMATE_ENTITY] = {"entity_id": HA_VITOCAL_CLIMATE_ENTITY, "state": "auto", "attributes": {"preset_mode": "sleep"}}
+    ha_ret[HA_VITOCAL_WW_MODE_ENTITY] = {"entity_id": HA_VITOCAL_WW_MODE_ENTITY, "state": "off"}
+    r_ret1 = _step(r_bk2["next_runtime"], ha_ret, t0 + timedelta(minutes=10))
+    assert r_ret1["status"]["state"] == "RUECKKEHR_HYSTERESE"
+    r_ret2 = _step(r_ret1["next_runtime"], ha_ret, t0 + timedelta(minutes=13))
+    assert r_ret2["status"]["state"] == "RUECKKEHR_HYSTERESE"
+
+    # 5) After 5 min stable grid -> WIEDERHERSTELLUNG sends restore commands
+    r_rest = _step(r_ret2["next_runtime"], ha_ret, t0 + timedelta(minutes=16))
+    assert r_rest["status"]["state"] == "WIEDERHERSTELLUNG"
+    assert any(c["kind"] == "vitocal_preset" and c["preset_mode"] == "comfort" for c in r_rest["commands"])
+    assert any(c["kind"] == "vitocal_select" and c["entity_id"] == HA_VITOCAL_WW_MODE_ENTITY and c["option"] == "efficient" for c in r_rest["commands"])
+
+    # 6) Once Vitocal confirms original state -> NORMAL
+    r_done = _step(r_rest["next_runtime"], base_ha, t0 + timedelta(minutes=16, seconds=30))
+    assert r_done["status"]["state"] == "NORMAL"
+    assert r_done["commands"] == []
+
+
+def test_notstrom_weather_and_soc_stages_with_hysteresis() -> None:
+    """v1.34.0: Stage 0 Heizstab-Komfort-Lock, Stage 1/2 triggers, and +10% SoC hysteresis."""
+    from datetime import datetime, timedelta, timezone
+    from app.notstrom import (
+        HA_BYD_SOC_ENTITY,
+        HA_GEN24_BACKUP_ENTITY,
+        HA_SM_GRID_FREQ_ENTITY,
+        HA_SM_GRID_POWER_ENTITY,
+        HA_SM_HEAT_POWER_ENTITY,
+        HA_VITOCAL_CLIMATE_ENTITY,
+        HA_VITOCAL_MODE_ENTITY,
+        HA_VITOCAL_OUTDOOR_ENTITY,
+        HA_VITOCAL_WW_MODE_ENTITY,
+        default_notstrom_config,
+        default_notstrom_runtime,
+        extract_notstrom_snapshot,
+        step_notstrom_state_machine,
+    )
+
+    cfg = default_notstrom_config()
+    rt = default_notstrom_runtime()
+    rt["state"] = "NOTSTROM_AKTIV"
+    rt["stage"] = 0
+    t0 = datetime(2026, 7, 15, 11, 0, 0, tzinfo=timezone.utc)
+
+    def _ha(soc: float, outdoor: float, fc: float, ww_mode: str = "efficient") -> dict[str, dict]:
+        return {
+            HA_GEN24_BACKUP_ENTITY: {"entity_id": HA_GEN24_BACKUP_ENTITY, "state": "on"},
+            HA_SM_GRID_FREQ_ENTITY: {"entity_id": HA_SM_GRID_FREQ_ENTITY, "state": "0.0"},
+            HA_SM_GRID_POWER_ENTITY: {"entity_id": HA_SM_GRID_POWER_ENTITY, "state": "0.0"},
+            HA_SM_HEAT_POWER_ENTITY: {"entity_id": HA_SM_HEAT_POWER_ENTITY, "state": "-500.0"},
+            HA_BYD_SOC_ENTITY: {"entity_id": HA_BYD_SOC_ENTITY, "state": str(soc)},
+            HA_VITOCAL_OUTDOOR_ENTITY: {"entity_id": HA_VITOCAL_OUTDOOR_ENTITY, "state": str(outdoor)},
+            "sensor.energy_production_today_remaining": {"entity_id": "sensor.energy_production_today_remaining", "state": str(fc)},
+            "sensor.energy_production_tomorrow": {"entity_id": "sensor.energy_production_tomorrow", "state": str(fc)},
+            HA_VITOCAL_CLIMATE_ENTITY: {"entity_id": HA_VITOCAL_CLIMATE_ENTITY, "state": "auto", "attributes": {"preset_mode": "comfort"}},
+            HA_VITOCAL_MODE_ENTITY: {"entity_id": HA_VITOCAL_MODE_ENTITY, "state": "heating"},
+            HA_VITOCAL_WW_MODE_ENTITY: {"entity_id": HA_VITOCAL_WW_MODE_ENTITY, "state": ww_mode},
+        }
+
+    # 1) Sunny summer (SoC 80%, PV 5000W) -> Stage 0, BUT DHW Komfort is downgraded to efficient (Heizstab lock!)
+    snap_sun = extract_notstrom_snapshot(
+        state_map=_ha(80, 22, 25, ww_mode="efficient_with_min_comfort"),
+        energy={"pv_w": 5000, "battery_soc": 80, "backup_mode": True},
+        now_local=t0,
+    )
+    r_sun = step_notstrom_state_machine(cfg=cfg, rt_in=rt, snapshot=snap_sun, now_ts=t0.timestamp(), now_iso=t0.isoformat())
+    assert r_sun["status"]["stage"] == 0
+    assert any(
+        c["kind"] == "vitocal_select" and c["entity_id"] == HA_VITOCAL_WW_MODE_ENTITY and c["option"] == "efficient"
+        for c in r_sun["commands"]
+    )
+
+    # 2) Frost night (SoC 45%, -5°C, low forecast 2 kWh) -> escalates immediately to Stage 2
+    t1 = t0 + timedelta(minutes=1)
+    snap_frost = extract_notstrom_snapshot(
+        state_map=_ha(45, -5, 2),
+        energy={"pv_w": 0, "battery_soc": 45, "backup_mode": True},
+        now_local=t1,
+    )
+    r_frost = step_notstrom_state_machine(cfg=cfg, rt_in=r_sun["next_runtime"], snapshot=snap_frost, now_ts=t1.timestamp(), now_iso=t1.isoformat())
+    assert r_frost["status"]["stage"] == 2
+    assert any(c["kind"] == "vitocal_select" and c["entity_id"] == HA_VITOCAL_MODE_ENTITY and c["option"] == "standby" for c in r_frost["commands"])
+
+    # 3) Hysteresis check: SoC rises to 40% (above 35%, below 35+10=45%) with mild temp -> stays Stage 2!
+    t2 = t0 + timedelta(minutes=2)
+    snap_hold = extract_notstrom_snapshot(
+        state_map=_ha(40, 8, 5),
+        energy={"pv_w": 200, "battery_soc": 40, "backup_mode": True},
+        now_local=t2,
+    )
+    r_hold = step_notstrom_state_machine(cfg=cfg, rt_in=r_frost["next_runtime"], snapshot=snap_hold, now_ts=t2.timestamp(), now_iso=t2.isoformat())
+    assert r_hold["status"]["stage"] == 2
+
+    # 4) Once SoC reaches 46% (>= 35+10) with mild temp -> drops down to Stage 1
+    t3 = t0 + timedelta(minutes=3)
+    snap_drop = extract_notstrom_snapshot(
+        state_map=_ha(46, 8, 5),
+        energy={"pv_w": 200, "battery_soc": 46, "backup_mode": True},
+        now_local=t3,
+    )
+    r_drop = step_notstrom_state_machine(cfg=cfg, rt_in=r_hold["next_runtime"], snapshot=snap_drop, now_ts=t3.timestamp(), now_iso=t3.isoformat())
+    assert r_drop["status"]["stage"] == 1
+
+
+def test_notstrom_enforcement_loop_cloud_fallback_and_shelly_evu() -> None:
+    """v1.34.0: ViCare unavailable + Smart Meter > 400W triggers cloud-offline push, 4500W high-load alert & optional Shelly EVU."""
+    from datetime import datetime, timedelta, timezone
+    from app.notstrom import (
+        HA_BYD_SOC_ENTITY,
+        HA_GEN24_BACKUP_ENTITY,
+        HA_SM_GRID_FREQ_ENTITY,
+        HA_SM_GRID_POWER_ENTITY,
+        HA_SM_HEAT_POWER_ENTITY,
+        HA_VITOCAL_CLIMATE_ENTITY,
+        HA_VITOCAL_MODE_ENTITY,
+        HA_VITOCAL_OUTDOOR_ENTITY,
+        HA_VITOCAL_WW_MODE_ENTITY,
+        default_notstrom_config,
+        default_notstrom_runtime,
+        extract_notstrom_snapshot,
+        step_notstrom_state_machine,
+    )
+
+    cfg = default_notstrom_config()
+    cfg["evu_shelly_device_id"] = "shelly-evu-1"
+    rt = default_notstrom_runtime()
+    t0 = datetime(2026, 12, 16, 20, 0, 0, tzinfo=timezone.utc)
+    rt["state"] = "NOTSTROM_AKTIV"
+    rt["stage"] = 2
+    rt["enforce_unmet_since_ts"] = (t0 - timedelta(seconds=240)).timestamp()
+
+    # ViCare cloud unavailable, local Smart Meter Heizung reports -5200 W (Heizstab / high load!)
+    ha_offline = {
+        HA_GEN24_BACKUP_ENTITY: {"entity_id": HA_GEN24_BACKUP_ENTITY, "state": "on"},
+        HA_SM_GRID_FREQ_ENTITY: {"entity_id": HA_SM_GRID_FREQ_ENTITY, "state": "0.0"},
+        HA_SM_GRID_POWER_ENTITY: {"entity_id": HA_SM_GRID_POWER_ENTITY, "state": "0.0"},
+        HA_SM_HEAT_POWER_ENTITY: {"entity_id": HA_SM_HEAT_POWER_ENTITY, "state": "-5200.0"},
+        HA_BYD_SOC_ENTITY: {"entity_id": HA_BYD_SOC_ENTITY, "state": "30"},
+        HA_VITOCAL_OUTDOOR_ENTITY: {"entity_id": HA_VITOCAL_OUTDOOR_ENTITY, "state": "-3.0"},
+        HA_VITOCAL_CLIMATE_ENTITY: {"entity_id": HA_VITOCAL_CLIMATE_ENTITY, "state": "unavailable"},
+        HA_VITOCAL_MODE_ENTITY: {"entity_id": HA_VITOCAL_MODE_ENTITY, "state": "unavailable"},
+        HA_VITOCAL_WW_MODE_ENTITY: {"entity_id": HA_VITOCAL_WW_MODE_ENTITY, "state": "unavailable"},
+        "sensor.fronius_wattpilot_ladeleistung": {"entity_id": "sensor.fronius_wattpilot_ladeleistung", "state": "3500"},
+    }
+    snap = extract_notstrom_snapshot(
+        state_map=ha_offline,
+        energy={"pv_w": 0, "battery_soc": 30, "backup_mode": True},
+        now_local=t0,
+    )
+    assert snap["vitocal"]["vicare_online"] is False
+    assert snap["vitocal_live_w"] == 5200.0
+    assert len(snap["wattpilot_active"]) == 1
+
+    res = step_notstrom_state_machine(cfg=cfg, rt_in=rt, snapshot=snap, now_ts=t0.timestamp(), now_iso=t0.isoformat())
+    assert res["status"]["cloud_fallback_active"] is True
+    assert res["status"]["high_load_active"] is True
+    assert any(c["kind"] == "evu_shelly" and c["device_id"] == "shelly-evu-1" and c["lock"] is True for c in res["commands"])
+    assert any(p["event_id"] == "notstrom_cloud_fallback" for p in res["push_events"])
+    assert any(p["event_id"] == "notstrom_high_load" for p in res["push_events"])
+    assert any(p["event_id"] == "notstrom_wattpilot_hint" for p in res["push_events"])
+
+
+def test_notstrom_priority_over_presence_heating_and_simulation_dry_run() -> None:
+    """v1.34.0: Active Notstrom pauses presence_heating; dry-run simulation & voice queries work cleanly."""
+    from datetime import datetime, timedelta, timezone
+    from app.caretaker import (
+        default_caretaker_config,
+        default_caretaker_runtime,
+        evaluate_caretaker_snapshot,
+    )
+    from app.notstrom import (
+        HA_BYD_SOC_ENTITY,
+        HA_GEN24_BACKUP_ENTITY,
+        HA_SM_GRID_FREQ_ENTITY,
+        HA_SM_GRID_POWER_ENTITY,
+        HA_SM_HEAT_POWER_ENTITY,
+        HA_VITOCAL_CLIMATE_ENTITY,
+        HA_VITOCAL_MODE_ENTITY,
+        HA_VITOCAL_OUTDOOR_ENTITY,
+        HA_VITOCAL_WW_MODE_ENTITY,
+        default_notstrom_config,
+        simulate_notstrom_scenario,
+    )
+    from app.voice import parse_voice_command_offline
+
+    cfg = default_caretaker_config()
+    cfg["presence"]["heating_action_mode"] = "push_and_act"
+    cfg["presence"]["heating_away_minutes"] = 5
+    rt = default_caretaker_runtime()
+    t0 = datetime(2026, 12, 16, 12, 0, 0, tzinfo=timezone.utc)
+    rt["notstrom"]["state"] = "NOTSTROM_AKTIV"
+    rt["notstrom"]["stage"] = 2
+    rt["condition_since"]["all_away"] = (t0 - timedelta(minutes=60)).isoformat()
+
+    ha_states = {
+        "device_tracker.galaxy_z_fold8": {"entity_id": "device_tracker.galaxy_z_fold8", "state": "not_home"},
+        "device_tracker.s23_von_ivonne": {"entity_id": "device_tracker.s23_von_ivonne", "state": "not_home"},
+        "device_tracker.galaxy_s24": {"entity_id": "device_tracker.galaxy_s24", "state": "not_home"},
+        HA_GEN24_BACKUP_ENTITY: {"entity_id": HA_GEN24_BACKUP_ENTITY, "state": "on"},
+        HA_SM_GRID_FREQ_ENTITY: {"entity_id": HA_SM_GRID_FREQ_ENTITY, "state": "0.0"},
+        HA_SM_GRID_POWER_ENTITY: {"entity_id": HA_SM_GRID_POWER_ENTITY, "state": "0.0"},
+        HA_SM_HEAT_POWER_ENTITY: {"entity_id": HA_SM_HEAT_POWER_ENTITY, "state": "-150.0"},
+        HA_BYD_SOC_ENTITY: {"entity_id": HA_BYD_SOC_ENTITY, "state": "30"},
+        HA_VITOCAL_OUTDOOR_ENTITY: {"entity_id": HA_VITOCAL_OUTDOOR_ENTITY, "state": "-2.0"},
+        HA_VITOCAL_CLIMATE_ENTITY: {"entity_id": HA_VITOCAL_CLIMATE_ENTITY, "state": "auto", "attributes": {"preset_mode": "comfort"}},
+        HA_VITOCAL_MODE_ENTITY: {"entity_id": HA_VITOCAL_MODE_ENTITY, "state": "heating"},
+        HA_VITOCAL_WW_MODE_ENTITY: {"entity_id": HA_VITOCAL_WW_MODE_ENTITY, "state": "efficient"},
+    }
+    res = evaluate_caretaker_snapshot(
+        config=cfg,
+        runtime_state=rt,
+        devices=[],
+        ha_states=ha_states,
+        now_utc=t0,
+    )
+    # presence_heating MUST be paused during Notstrom!
+    assert res["pending_actions"]["setback_heating"] is False
+    assert res["notstrom"]["state"] == "NOTSTROM_AKTIV"
+    assert any(f["id"] == "notstrom_guard" and f["severity"] == "critical" for f in res["findings"])
+
+    # Dry-run simulation tests
+    sim_sun = simulate_notstrom_scenario(
+        cfg=default_notstrom_config(),
+        soc_pct=82,
+        outdoor_c=22,
+        pv_w=4800,
+        forecast_kwh=28,
+        vitocal_live_w=1200,
+        vicare_online=True,
+        ww_betriebsart="efficient_with_min_comfort",
+    )
+    assert sim_sun["dry_run"] is True
+    assert sim_sun["stage"] == 0
+    assert any("Heizstab-Schutz" in w for w in sim_sun["warnings"])
+
+    sim_blackout = simulate_notstrom_scenario(
+        cfg=default_notstrom_config(),
+        soc_pct=28,
+        outdoor_c=-4,
+        pv_w=0,
+        forecast_kwh=2,
+        vitocal_live_w=2800,
+        vicare_online=False,
+    )
+    assert sim_blackout["dry_run"] is True
+    assert sim_blackout["stage"] == 2
+    assert sim_blackout["cloud_fallback_active"] is True
+
+    # Offline voice queries: status + help
+    ct_dev = Device(
+        id="ha_caretaker:main",
+        ip="127.0.0.1",
+        type="ha_caretaker",
+        name="Hausmeister",
+        room="Haus",
+        visible=True,
+        online=True,
+        extra={
+            "enabled": True,
+            "overall_severity": "critical",
+            "summary": "Notstrom aktiv",
+            "notstrom_state": "NOTSTROM_AKTIV",
+            "notstrom_stage": 2,
+            "notstrom_stage_label": "Stufe 2 · Not-Standby (Kompressor Aus · Frostschutz aktiv)",
+        },
+    )
+    q_status = parse_voice_command_offline("Ist Notstrom aktiv?", [ct_dev], energy={"battery_soc": 30, "backup_mode": True})
+    assert q_status.intent == "query"
+    assert "Notstrom ist AKTIV" in q_status.reply
+    assert "Stufe 2" in q_status.reply
+
+    q_help = parse_voice_command_offline("Wie funktioniert die Notstrom-Prozedur?", [ct_dev])
+    assert q_help.intent == "query"
+    assert "Notstrom" in q_help.reply or "Heizstab" in q_help.reply
+
+
+@pytest.mark.asyncio
+async def test_system_tiles_never_marked_new_and_interaction_clears_is_new(tmp_path: Path) -> None:
+    """v1.34.0: Built-in system tiles & shelly_button are never marked is_new; startup cleans stale flags; /seen clears is_new."""
+    from app.config import AppSettings
+    from app.main import create_app
+    from app.storage import DeviceUpdate
+
+    store_file = tmp_path / "devices.json"
+    store = DeviceStore(store_file)
+    store.load_sync()
+
+    # 1) Auto-seen types merged directly must NOT get is_new=True
+    sys_devs = [
+        Device(id="ha_caretaker:main", ip="", type="ha_caretaker", name="Hausmeister", room="Haus"),
+        Device(id="ha_smoke:all", ip="", type="ha_smoke", name="Rauchmelder", room="Haus"),
+        Device(id="ha_system:home_assistant", ip="", type="ha_system", name="Home Assistant", room="Heizungskeller"),
+        Device(id="btn-1", ip="192.168.178.77", type="shelly_button", name="Shelly Button Schwarz", room="Garage"),
+        Device(id="real-new-1", ip="192.168.178.88", type="shelly_gen2", name="Neue Steckdose", room="Flur"),
+    ]
+    await store.merge_scan_results(sys_devs)
+    for sid in ("ha_caretaker:main", "ha_smoke:all", "ha_system:home_assistant", "btn-1"):
+        d = await store.get_device(sid)
+        assert d is not None and d.is_new is False
+    real_new = await store.get_device("real-new-1")
+    assert real_new is not None and real_new.is_new is True
+
+    # 2) shelly_button is NOT downgraded to shelly_gen1 on subsequent LAN scans
+    await store.merge_scan_results(
+        [Device(id="btn-1", ip="192.168.178.77", type="shelly_gen1", name="Shelly Button1", room="")]
+    )
+    btn_after = await store.get_device("btn-1")
+    assert btn_after is not None and btn_after.type == "shelly_button" and btn_after.is_new is False
+
+    # 3) Editing favorite/category/safety_mode clears is_new automatically
+    updated = await store.update_device("real-new-1", DeviceUpdate(favorite=True))
+    assert updated is not None and updated.is_new is False
+
+    # 4) Startup cleanup clears persisted stale is_new=True on system tiles
+    raw_data = store_file.read_text(encoding="utf-8")
+    raw_data = raw_data.replace('"is_new": false', '"is_new": true')
+    store_file.write_text(raw_data, encoding="utf-8")
+    store2 = DeviceStore(store_file)
+    store2.load_sync()
+    for sid in ("ha_caretaker:main", "ha_smoke:all", "ha_system:home_assistant", "btn-1"):
+        d2 = await store2.get_device(sid)
+        assert d2 is not None and d2.is_new is False
+    # Real user device keeps is_new=True until seen via API
+    d_real2 = await store2.get_device("real-new-1")
+    assert d_real2 is not None and d_real2.is_new is True
+
+    # 5) POST /api/devices/{id}/seen marks device seen
+    settings = AppSettings(
+        data_dir=tmp_path,
+        devices_file=store_file,
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        supervisor_token=None,
+        supervisor_api_base="http://127.0.0.1:1/api",
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    app.state.runtime.store.load_sync()
+    with TestClient(app) as client:
+        r_seen = client.post("/api/devices/real-new-1/seen")
+        assert r_seen.status_code == 200
+        assert r_seen.json()["device"]["is_new"] is False
+
 
 
 

@@ -49,6 +49,20 @@ from .ai_judge import (
     parse_ai_verdict,
     prune_ai_judgments,
 )
+from .notstrom import (
+    HA_VITOCAL_CLIMATE_ENTITY,
+    HA_VITOCAL_MODE_ENTITY,
+    HA_VITOCAL_WW_CANCEL_BUTTON,
+    HA_VITOCAL_WW_MODE_ENTITY,
+    OVERRIDE_MODES,
+    STATE_NORMAL,
+    default_notstrom_config,
+    default_notstrom_runtime,
+    extract_notstrom_snapshot,
+    sanitize_notstrom_config,
+    simulate_notstrom_scenario,
+    step_notstrom_state_machine,
+)
 from .shelly_blu import is_blu_gateway_device, is_blu_trv_device
 from .storage import Device, DeviceControlRequest, DeviceStore, utc_now_iso
 from .voice import _gemini_generate_content
@@ -393,6 +407,20 @@ WATCHER_CATALOG: dict[str, dict[str, Any]] = {
             "watch_schuhtrockner": True,
             "watch_raeucherkammer": True,
         },
+    },
+    "notstrom_guard": {
+        "domain": "energy",
+        "title": "Notstrom-Prozedur (GEN24 & Vitocal)",
+        "description": (
+            "Erkennt Fronius GEN24 Full-Backup (LAN + Smart Meter), schont den 20 kWh BYD-Speicher "
+            "wetter- & SoC-abhängig über 3 Stufen (inkl. Heizstab-Schutz & Smart-Meter-Fallback) "
+            "und stellt die Vitocal nach 5 Min. stabilem Netz sauber wieder her."
+        ),
+        "enabled": True,
+        "notify": "push",
+        "emergency": True,
+        "cooldown_min": 15,
+        "params": {},
     },
 }
 
@@ -1141,6 +1169,7 @@ def default_caretaker_config() -> dict[str, Any]:
             "tts_message": "Achtung! {door} schließt in wenigen Sekunden. Bitte Torbereich freihalten.",
             "verify_delay_s": 60,
         },
+        "notstrom": default_notstrom_config(),
         "watchers": {wid: deepcopy(meta) for wid, meta in WATCHER_CATALOG.items()},
     }
 
@@ -1169,6 +1198,7 @@ def sanitize_caretaker_config(
                     migrated_ps[owner].append(sid)
         cfg_pr["person_signals"] = migrated_ps
     if not isinstance(raw, dict):
+        cfg["notstrom"] = sanitize_notstrom_config(None, base=cfg.get("notstrom"))
         return cfg
 
     if "enabled" in raw:
@@ -1453,6 +1483,10 @@ def sanitize_caretaker_config(
             cfg["garage"]["evening_check_time"] = final_eve
             gd_p["evening_check_time"] = final_eve
 
+    cfg["notstrom"] = sanitize_notstrom_config(
+        raw.get("notstrom") if isinstance(raw.get("notstrom"), dict) else None,
+        base=cfg.get("notstrom"),
+    )
     return cfg
 
 
@@ -1589,6 +1623,7 @@ def default_caretaker_runtime() -> dict[str, Any]:
         "outdoor_day_avg": {},
         "ai_judgments": [],
         "ai_judge_usage": {},
+        "notstrom": default_notstrom_runtime(),
         "last_check_at": None,
     }
 
@@ -1646,6 +1681,8 @@ class CaretakerStore:
                 rt["ai_judgments"] = prune_ai_judgments(rt["ai_judgments"])
                 if not isinstance(rt["ai_judge_usage"], dict):
                     rt["ai_judge_usage"] = {}
+                if not isinstance(rt.get("notstrom"), dict):
+                    rt["notstrom"] = default_notstrom_runtime()
                 self.runtime = rt
             if isinstance(raw.get("event_log"), list):
                 self.event_log = prune_event_log(raw["event_log"])
@@ -2508,6 +2545,8 @@ def evaluate_caretaker_snapshot(
         "setback_heating": False,
         "restore_heating": False,
         "close_garage_doors": [],
+        "notstrom_commands": [],
+        "notstrom_pushes": [],
     }
 
     def _add(
@@ -2544,6 +2583,40 @@ def evaluate_caretaker_snapshot(
         base = dict((WATCHER_CATALOG.get(wid) or {}).get("params") or {})
         base.update((watchers_cfg.get(wid) or {}).get("params") or {})
         return base
+
+    # ------------------------------------------------------------------
+    # 0. notstrom_guard — GEN24 Full-Backup & Vitocal 250-A Notstrom-Prozedur
+    # (Evaluated FIRST because Notstrom has strict priority over presence_heating)
+    # ------------------------------------------------------------------
+    ns_cfg = sanitize_notstrom_config(
+        config.get("notstrom") if isinstance(config.get("notstrom"), dict) else None
+    )
+    ns_snapshot = extract_notstrom_snapshot(
+        state_map=state_map,
+        energy=energy,
+        devices=devices,
+        now_local=now_local,
+    )
+    ns_res = step_notstrom_state_machine(
+        cfg=ns_cfg,
+        rt_in=rt.get("notstrom") if isinstance(rt.get("notstrom"), dict) else None,
+        snapshot=ns_snapshot,
+        now_ts=now_ts,
+        now_iso=now_iso,
+    )
+    rt["notstrom"] = ns_res["next_runtime"]
+    notstrom_status = ns_res["status"]
+    notstrom_blocks_heating = bool(ns_res["block_presence_heating"])
+    pending_actions["notstrom_commands"] = ns_res["commands"]
+    pending_actions["notstrom_pushes"] = ns_res["push_events"]
+    if _is_enabled("notstrom_guard"):
+        ns_f = ns_res["finding"]
+        _add(
+            "notstrom_guard",
+            severity=str(ns_f.get("severity") or "ok"),
+            message=str(ns_f.get("message") or "Netzbetrieb normal"),
+            detail=str(ns_f.get("detail") or ""),
+        )
 
     # ------------------------------------------------------------------
     # Presence Evaluation (WLAN + devolo + GPS + variable Lebenszeichen)
@@ -2638,7 +2711,7 @@ def evaluate_caretaker_snapshot(
     heat_grace = int(pr_cfg.get("heating_away_minutes", 60))
     heat_mode = str(pr_cfg.get("heating_action_mode") or "push_and_act")
 
-    if any_home and rt.get("heating_away_acted"):
+    if any_home and rt.get("heating_away_acted") and not notstrom_blocks_heating:
         if pr_cfg.get("heating_restore_on_return", True) and heat_mode == "push_and_act":
             pending_actions["restore_heating"] = True
         else:
@@ -2647,7 +2720,14 @@ def evaluate_caretaker_snapshot(
     if _is_enabled("presence_heating"):
         red_lbl = _vitocal_preset_label("sleep", state_map)
         cur_lbl = _vitocal_preset_label(cur_preset, state_map)
-        if all_away:
+        if notstrom_blocks_heating:
+            _add(
+                "presence_heating",
+                severity="info",
+                message=f"Pausiert – Notstrom-Prozedur hat Vorrang ({notstrom_status.get('state_label')})",
+                device_id=vitocal_dev.id if vitocal_dev else None,
+            )
+        elif all_away:
             if away_minutes >= heat_grace:
                 if not rt.get("heating_away_acted"):
                     if heat_mode == "push_and_act":
@@ -3713,6 +3793,7 @@ def evaluate_caretaker_snapshot(
         "checked_at": now_iso,
         "local_time": now_local.isoformat(timespec="seconds"),
         "presence": presence_summary,
+        "notstrom": notstrom_status,
         "findings": findings,
         "suppressed_findings": suppressed_views,
         "summary": {
@@ -3840,6 +3921,7 @@ def build_caretaker_device(
     """Build or update the virtual Favorite tile for Smartphone-Hausmeister."""
     summary = eval_res.get("summary") or {}
     pres = eval_res.get("presence") or {}
+    ns = eval_res.get("notstrom") or {}
     enabled = bool(config.get("enabled", True))
     overall = summary.get("overall_severity", "ok") if enabled else "paused"
     headline = summary.get("headline", "Bereit") if enabled else "Pausiert"
@@ -3868,6 +3950,9 @@ def build_caretaker_device(
             "presence_total_count": int(pres.get("total_enabled") or 0),
             "all_away": bool(pres.get("all_away")),
             "heating_setback_active": bool(pres.get("heating_setback_active")),
+            "notstrom_state": str(ns.get("state") or STATE_NORMAL),
+            "notstrom_stage": ns.get("stage"),
+            "notstrom_stage_label": ns.get("stage_label"),
             "last_check_at": eval_res.get("checked_at"),
             "last_report_at": (latest_report or {}).get("created_at"),
         },
@@ -3929,6 +4014,64 @@ class CaretakerEngine:
 
     def is_door_inverted(self, device_id: str) -> bool:
         return bool(((self.persistence.config.get("garage") or {}).get("door_invert") or {}).get(device_id, False))
+
+    def is_notstrom_fast_poll(self) -> bool:
+        """Return True while Notstrom state machine is active/transitioning -> 20 s fast loop."""
+        ns_rt = self.persistence.runtime.get("notstrom")
+        if not isinstance(ns_rt, dict):
+            return False
+        return str(ns_rt.get("state") or STATE_NORMAL) != STATE_NORMAL
+
+    async def set_notstrom_override(
+        self,
+        mode: str,
+        *,
+        ha_states: dict[str, dict[str, Any]] | list[dict[str, Any]] | None = None,
+        shelly_firmware: dict[str, Any] | None = None,
+        energy: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Set Notstrom manual override ('auto' | 'force_normal' | 'force_standby') and re-evaluate immediately."""
+        m = str(mode or "").strip()
+        if m not in OVERRIDE_MODES:
+            raise ValueError(f"Ungültiger Override-Modus (erlaubt: {', '.join(OVERRIDE_MODES)})")
+        async with self._lock:
+            ns_cfg = sanitize_notstrom_config(
+                {"override_mode": m},
+                base=self.persistence.config.get("notstrom"),
+            )
+            self.persistence.config["notstrom"] = ns_cfg
+            self.append_event(
+                "notstrom",
+                "Notstrom-Override geändert",
+                f"Modus auf ‚{m}‘ gestellt.",
+                severity="warning" if m != "auto" else "info",
+            )
+            self.persistence.save_sync()
+            # Trigger actions immediately only when a real outage/transition is active
+            active_now = self.is_notstrom_fast_poll()
+            return await self._run_check_locked(
+                allow_actions=active_now,
+                ha_states=ha_states,
+                shelly_firmware=shelly_firmware,
+                energy=energy,
+            )
+
+    def simulate_notstrom(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Run a pure dry-run Notstrom simulation without touching any hardware or runtime state."""
+        p = params if isinstance(params, dict) else {}
+        ns_cfg = sanitize_notstrom_config(self.persistence.config.get("notstrom"))
+        return simulate_notstrom_scenario(
+            cfg=ns_cfg,
+            soc_pct=float(p.get("soc_pct", 45.0)),
+            outdoor_c=float(p.get("outdoor_c", -2.0)),
+            pv_w=float(p.get("pv_w", 0.0)),
+            forecast_kwh=float(p.get("forecast_kwh", 3.0)),
+            load_w=_safe_float(p.get("load_w")),
+            vitocal_live_w=float(p.get("vitocal_live_w", 2400.0)),
+            vicare_online=bool(p.get("vicare_online", True)),
+            ww_betriebsart=str(p.get("ww_betriebsart") or "efficient_with_min_comfort"),
+            override_mode=str(p["override_mode"]) if p.get("override_mode") in OVERRIDE_MODES else None,
+        )
 
     def mark_automated_target(self, target_id: str | None, ttl_s: float = 60.0) -> None:
         raw = str(target_id or "").strip().lower()
@@ -4367,8 +4510,8 @@ class CaretakerEngine:
         dev = build_caretaker_device(self.persistence.config, eval_res, latest_rep)
         existing = await self.device_store.get_device(dev.id)
         if existing is None:
-            all_devs, _, new_cnt = await self.device_store.merge_scan_results([dev])
-            if new_cnt > 0 and self.broadcast_fn:
+            all_devs, _, new_cnt = await self.device_store.merge_scan_results([dev], mark_new=False)
+            if self.broadcast_fn:
                 rooms = await self.device_store.list_rooms()
                 await self.broadcast_fn(
                     {
@@ -4430,6 +4573,9 @@ class CaretakerEngine:
         rt = self.persistence.runtime
         pr_cfg = self.persistence.config.get("presence") or {}
         ga_cfg = self.persistence.config.get("garage") or {}
+
+        # 0. Notstrom Enforcement & Transition Pushes (highest priority!)
+        await self._execute_notstrom_actions(session, eval_res)
 
         # 1. Turn off forgotten lights when all away
         lights_to_off: list[Device] = pending.get("turn_off_lights") or []
@@ -4551,6 +4697,136 @@ class CaretakerEngine:
         doors_to_close: list[Device] = pending.get("close_garage_doors") or []
         for gdev in doors_to_close:
             await self._safe_close_garage_door(session, gdev, ha_states, ga_cfg)
+
+    async def _execute_notstrom_actions(
+        self,
+        session: aiohttp.ClientSession,
+        eval_res: dict[str, Any],
+    ) -> None:
+        """Persistently enforce Notstrom target state on Vitocal (ViCare) & optional local Shelly EVU."""
+        pending = eval_res.get("pending_actions") or {}
+        ns_pushes: list[dict[str, Any]] = pending.get("notstrom_pushes") or []
+        ns_cmds: list[dict[str, Any]] = pending.get("notstrom_commands") or []
+        ns_cfg = sanitize_notstrom_config(self.persistence.config.get("notstrom"))
+        ns_rt = self.persistence.runtime.setdefault("notstrom", default_notstrom_runtime())
+        now_ts = datetime.now(timezone.utc).timestamp()
+
+        # 1. Dispatch immediate Notstrom state/stage/fallback transition pushes
+        for ev in ns_pushes:
+            title = str(ev.get("title") or "Notstrom-Hinweis")
+            msg = str(ev.get("message") or "")
+            sev = str(ev.get("severity") or "warning")
+            emerg = bool(ev.get("emergency", True))
+            ev_id = str(ev.get("event_id") or "notstrom")
+            self.append_event("notstrom", title, msg, severity=sev)
+            await self.send_push(
+                session,
+                title=title,
+                message=msg,
+                emergency=emerg,
+                tag=f"hausmeister_{ev_id}",
+                severity=sev,
+                watcher_id="notstrom_guard",
+                finding_id=ev_id,
+            )
+
+        if not ns_cmds:
+            ns_rt["last_enforce_error"] = None
+            return
+
+        # 2. Throttle retries per enforce_retry_s unless a transition just occurred
+        retry_s = float(ns_cfg.get("enforce_retry_s", 30))
+        last_try = _safe_float(ns_rt.get("last_enforce_ts"))
+        if not ns_pushes and last_try is not None and (now_ts - last_try) < max(10.0, retry_s - 2.0):
+            return
+
+        ns_rt["last_enforce_ts"] = now_ts
+        errors: list[str] = []
+        executed_labels: list[str] = []
+        ha_ok = bool(getattr(self.ha_client, "enabled", False))
+        cur_stage = ns_rt.get("stage")
+
+        for cmd in ns_cmds:
+            kind = str(cmd.get("kind") or "")
+            label = str(cmd.get("label") or kind)
+            try:
+                if kind == "vitocal_button":
+                    if not ha_ok:
+                        errors.append("HA nicht verbunden")
+                        continue
+                    eid = str(cmd.get("entity_id") or HA_VITOCAL_WW_CANCEL_BUTTON)
+                    self.mark_automated_target(eid)
+                    ok = await self.ha_client.call_service(
+                        session, "button", "press", {"entity_id": eid}, timeout=8.0
+                    )
+                    if ok:
+                        ns_rt["ww_cancel_sent_for_stage"] = cur_stage
+                        executed_labels.append(label)
+                    else:
+                        errors.append(f"{label} fehlgeschlagen")
+                elif kind == "vitocal_select":
+                    if not ha_ok:
+                        errors.append("HA nicht verbunden")
+                        continue
+                    eid = str(cmd.get("entity_id") or HA_VITOCAL_MODE_ENTITY)
+                    opt = str(cmd.get("option") or "")
+                    self.mark_automated_target(eid)
+                    ok = await self.ha_client.call_service(
+                        session,
+                        "select",
+                        "select_option",
+                        {"entity_id": eid, "option": opt},
+                        timeout=8.0,
+                    )
+                    if ok:
+                        executed_labels.append(label)
+                    else:
+                        errors.append(f"{label} fehlgeschlagen")
+                elif kind == "vitocal_preset":
+                    if not ha_ok:
+                        errors.append("HA nicht verbunden")
+                        continue
+                    eid = str(cmd.get("entity_id") or HA_VITOCAL_CLIMATE_ENTITY)
+                    preset = str(cmd.get("preset_mode") or "sleep")
+                    self.mark_automated_target(eid)
+                    ok = await self.ha_client.call_service(
+                        session,
+                        "climate",
+                        "set_preset_mode",
+                        {"entity_id": eid, "preset_mode": preset},
+                        timeout=8.0,
+                    )
+                    if ok:
+                        executed_labels.append(label)
+                    else:
+                        errors.append(f"{label} fehlgeschlagen")
+                elif kind == "evu_shelly":
+                    dev_id = str(cmd.get("device_id") or "").strip()
+                    want_lock = bool(cmd.get("lock", False))
+                    evu_dev = await self.device_store.get_device(dev_id) if dev_id else None
+                    if evu_dev is None:
+                        errors.append(f"EVU-Shelly '{dev_id}' nicht gefunden")
+                        continue
+                    inv = bool(ns_cfg.get("evu_shelly_invert", False))
+                    desired_on = (not want_lock) if inv else want_lock
+                    self.mark_automated_device(evu_dev)
+                    await self.control_device_fn(
+                        evu_dev, DeviceControlRequest(action="turn", on=desired_on)
+                    )
+                    ns_rt["evu_active"] = want_lock
+                    executed_labels.append(label)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Notstrom-Befehl '%s' fehlgeschlagen: %s", label, exc)
+                errors.append(f"{label}: {exc}")
+
+        if executed_labels:
+            self.append_event(
+                "notstrom",
+                "Notstrom-Steuerung gesendet",
+                " · ".join(executed_labels),
+                severity="warning" if ns_rt.get("state") != STATE_NORMAL else "info",
+            )
+        ns_rt["last_enforce_error"] = "; ".join(errors)[:240] if errors else None
 
     async def _safe_close_garage_door(
         self,

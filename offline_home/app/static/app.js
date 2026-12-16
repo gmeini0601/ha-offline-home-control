@@ -1572,7 +1572,7 @@
     const newCount = state.devices.filter((d) => d.is_new && d.visible).length;
     const favCount = state.devices.filter((d) => d.visible && Boolean(d.favorite)).length;
     const isSearching = Boolean((state.searchQuery || "").trim());
-    const showMarkSeen = !isSearching && !state.familyMode && state.activeFilter === "new" && newCount > 0;
+    const showMarkSeen = !isSearching && state.activeFilter === "new" && newCount > 0;
     const showPinFavorites =
       !isSearching && state.activeFilter === "all" && favCount > 0 && !state.onlyActive && !state.groupByCategory;
     const showGroupToggle =
@@ -4022,6 +4022,7 @@
     } = {}
   ) {
     if (!device || !device.id) return;
+    markDeviceSeenIfNew(device);
 
     state.activeCameraId = device.id;
     let resolvedOpenerId = doorOpenerId;
@@ -6181,12 +6182,22 @@
     }
   }
 
+  function markDeviceSeenIfNew(device) {
+    if (!device || !device.is_new || !device.id) return;
+    device.is_new = false;
+    fetch(`./api/devices/${encodeURIComponent(device.id)}/seen`, { method: "POST" })
+      .catch(() => {});
+    rerender();
+  }
+
   function openDetailModal(device) {
     if (!elDetailBackdrop || !device) return;
     if (device.type === "ha_caretaker") {
+      markDeviceSeenIfNew(device);
       openCaretakerModal();
       return;
     }
+    markDeviceSeenIfNew(device);
     activeDetailDeviceId = device.id;
     routerMeshOpen = false;
     routerMeshFilter = "all";
@@ -11997,6 +12008,365 @@
   let caretakerArchiveOpen = false;
   let caretakerSuppressBusy = false;
   const caretakerOpenPickers = new Set();
+  let notstromSimOpen = false;
+  let notstromSimBusy = false;
+  let notstromSimResult = null;
+  let notstromOverrideBusy = false;
+  const notstromSimInputs = {
+    soc_pct: 45,
+    outdoor_c: -2.0,
+    pv_w: 0,
+    forecast_kwh: 3.0,
+    vitocal_live_w: 2400,
+    vicare_online: true,
+    ww_betriebsart: "efficient_with_min_comfort",
+    override_mode: "auto",
+  };
+  const NOTSTROM_SIM_PRESETS = {
+    frost_night: {
+      soc_pct: 45,
+      outdoor_c: -2.0,
+      pv_w: 0,
+      forecast_kwh: 3.0,
+      vitocal_live_w: 2400,
+      vicare_online: true,
+      ww_betriebsart: "efficient_with_min_comfort",
+      override_mode: "auto",
+    },
+    winter_cloudy: {
+      soc_pct: 62,
+      outdoor_c: 3.0,
+      pv_w: 400,
+      forecast_kwh: 6.0,
+      vitocal_live_w: 1800,
+      vicare_online: true,
+      ww_betriebsart: "efficient",
+      override_mode: "auto",
+    },
+    summer_sun: {
+      soc_pct: 75,
+      outdoor_c: 20.0,
+      pv_w: 4000,
+      forecast_kwh: 28.0,
+      vitocal_live_w: 1500,
+      vicare_online: true,
+      ww_betriebsart: "efficient_with_min_comfort",
+      override_mode: "auto",
+    },
+    blackout_offline: {
+      soc_pct: 40,
+      outdoor_c: -3.0,
+      pv_w: 0,
+      forecast_kwh: 2.0,
+      vitocal_live_w: 2800,
+      vicare_online: false,
+      ww_betriebsart: "efficient",
+      override_mode: "auto",
+    },
+  };
+
+  async function setNotstromOverride(mode) {
+    if (state.familyMode) {
+      showToast("Nur im Bearbeitungsmodus möglich.", "info");
+      return;
+    }
+    if (notstromOverrideBusy) return;
+    notstromOverrideBusy = true;
+    const prevScroll = elCaretakerBody ? elCaretakerBody.scrollTop : 0;
+    try {
+      const resp = await fetch("./api/caretaker/notstrom/override", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      caretakerData = data;
+      if (caretakerDraft && data.config && data.config.notstrom) {
+        caretakerDraft.notstrom = deepCloneJson(data.config.notstrom);
+      }
+      const lbl =
+        mode === "force_normal"
+          ? "Normalbetrieb erzwungen"
+          : mode === "force_standby"
+            ? "Not-Standby erzwungen"
+            : "Automatik aktiv";
+      showToast(`Notstrom-Modus: ${lbl}`, "success");
+    } catch (err) {
+      showToast(`Notstrom-Override fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      notstromOverrideBusy = false;
+      renderCaretakerModal();
+      if (elCaretakerBody) elCaretakerBody.scrollTop = prevScroll;
+    }
+  }
+
+  async function runNotstromSimulation(presetKey = null) {
+    if (notstromSimBusy) return;
+    if (presetKey && NOTSTROM_SIM_PRESETS[presetKey]) {
+      Object.assign(notstromSimInputs, NOTSTROM_SIM_PRESETS[presetKey]);
+    }
+    notstromSimOpen = true;
+    notstromSimBusy = true;
+    const prevScroll = elCaretakerBody ? elCaretakerBody.scrollTop : 0;
+    renderCaretakerModal();
+    if (elCaretakerBody) elCaretakerBody.scrollTop = prevScroll;
+    try {
+      const resp = await fetch("./api/caretaker/notstrom/simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(notstromSimInputs),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      notstromSimResult = data.simulation || null;
+    } catch (err) {
+      showToast(`Trockentest fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      notstromSimBusy = false;
+      renderCaretakerModal();
+      if (elCaretakerBody) elCaretakerBody.scrollTop = prevScroll;
+    }
+  }
+
+  function renderCaretakerNotstromCard(data) {
+    const ns = (data && data.notstrom) || {};
+    const snap = ns.snapshot || {};
+    const vit = snap.vitocal || {};
+    const est = snap.runtime_estimate || {};
+    const st = String(ns.state || "NORMAL");
+    const enabled = ns.enabled !== false;
+
+    const pillCls = !enabled
+      ? "is-neutral"
+      : st === "NOTSTROM_AKTIV" || ns.cloud_fallback_active || ns.high_load_active
+        ? "is-crit"
+        : st === "NORMAL"
+          ? "is-ok"
+          : "is-warn";
+
+    let badgeTxt = "⏸ Deaktiviert";
+    if (enabled) {
+      if (st === "NORMAL") {
+        const fTxt =
+          typeof snap.grid_freq_hz === "number"
+            ? `${snap.grid_freq_hz.toFixed(1).replace(".", ",")} Hz`
+            : "Netz OK";
+        badgeTxt = `✅ ${fTxt}`;
+      } else if (st === "UMSCHALTUNG") {
+        badgeTxt = "⚠️ GEN24 schaltet um…";
+      } else if (st === "NOTSTROM_AKTIV") {
+        badgeTxt = `🚨 NOTSTROM · Stufe ${ns.stage ?? 1}`;
+      } else if (st === "RUECKKEHR_HYSTERESE") {
+        const rem = Math.max(0, Number(ns.hysteresis_remaining_s || 0));
+        const m = Math.floor(rem / 60);
+        const s = String(rem % 60).padStart(2, "0");
+        badgeTxt = `🔄 Netz zurück (${m}:${s})`;
+      } else {
+        badgeTxt = "🔄 Wiederherstellung…";
+      }
+    }
+
+    const socTxt =
+      typeof snap.byd_soc_pct === "number"
+        ? `${Math.round(snap.byd_soc_pct)} %`
+        : "—";
+    const runtimeSub = est.pv_covering
+      ? "☀️ PV deckt Last"
+      : typeof est.hours_standby === "number"
+        ? `~${String(est.hours_standby).replace(".", ",")} h Standby${
+            typeof est.hours_current === "number"
+              ? ` · ~${String(est.hours_current).replace(".", ",")} h Ist`
+              : ""
+          }`
+        : "20,5 kWh BYD";
+    const vitWTxt =
+      typeof snap.vitocal_live_w === "number"
+        ? `${Math.round(snap.vitocal_live_w).toLocaleString("de-DE")} W`
+        : "—";
+    const wwModeMap = {
+      efficient_with_min_comfort: "Komfort",
+      efficient: "Eco",
+      off: "Aus",
+    };
+    const wwLabel = wwModeMap[vit.ww_betriebsart] || (vit.ww_betriebsart || "—");
+    const pvTxt = `${Math.round(Number(snap.pv_w || 0)).toLocaleString("de-DE")} W`;
+    const fcTxt =
+      typeof snap.relevant_forecast_kwh === "number"
+        ? `${String(snap.relevant_forecast_kwh).replace(".", ",")} kWh`
+        : "—";
+    const outTxt =
+      typeof snap.outdoor_c === "number"
+        ? `${String(snap.outdoor_c).replace(".", ",")} °C`
+        : "—";
+    const vicareTxt = vit.vicare_online ? "🟢 ViCare online" : "🔴 ViCare offline";
+    const evuTxt = ns.evu_configured
+      ? ns.evu_active
+        ? "🔒 EVU-Sperre AN"
+        : "🔓 EVU bereit"
+      : "EVU optional";
+
+    const wpList = Array.isArray(snap.wattpilot_active) ? snap.wattpilot_active : [];
+    const wpWarnHtml =
+      wpList.length && st !== "NORMAL"
+        ? `<div class="ct-ns-alert is-warn">⚠️ <strong>Wattpilot aktiv:</strong> ${escapeHtml(
+            wpList.map((w) => `${w.name} (${Math.round(w.power_w)} W)`).join(", ")
+          )} (passiver Hinweis)</div>`
+        : "";
+    const cloudWarnHtml = ns.cloud_fallback_active
+      ? `<div class="ct-ns-alert is-crit">🚨 <strong>ViCare/Internet offline:</strong> Vitocal zieht weiter ${escapeHtml(vitWTxt)}! ${
+          ns.evu_configured
+            ? "Lokaler Shelly-EVU-Sperrkontakt wurde per LAN ausgelöst."
+            : "Bitte Vitocal manuell am Display oder über die Sicherung drosseln!"
+        }</div>`
+      : "";
+    const highLoadWarnHtml = ns.high_load_active
+      ? `<div class="ct-ns-alert is-crit">🚨 <strong>Hochlast-/Heizstab-Verdacht:</strong> Smart Meter Heizung misst ${escapeHtml(vitWTxt)} im Notstrom!</div>`
+      : "";
+    const activeBannerHtml =
+      st !== "NORMAL"
+        ? `<div class="ct-ns-stage-banner ${st === "NOTSTROM_AKTIV" ? "is-crit" : "is-warn"}">
+            <div class="ct-ns-stage-title">${escapeHtml(ns.stage_label || ns.state_label || st)}</div>
+            <div class="ct-ns-stage-reason">${escapeHtml(ns.stage_reason || "")}</div>
+            ${
+              Array.isArray(ns.pending_commands) && ns.pending_commands.length
+                ? `<div class="ct-ns-pending">⏳ Enforcement-Loop aktiv: ${escapeHtml(ns.pending_commands.join(" · "))}</div>`
+                : ""
+            }
+          </div>`
+        : "";
+
+    const curOv = String(ns.override_mode || "auto");
+    const overrideHtml = `
+      <div class="ct-ns-override-row admin-only">
+        <span class="ct-ns-override-lbl">Steuer-Modus:</span>
+        <div class="ct-ns-override-btns">
+          <button type="button" class="caretaker-mini-btn ${curOv === "auto" ? "is-active" : ""}" data-ct-ns-override="auto" ${notstromOverrideBusy ? "disabled" : ""}>🤖 Automatik</button>
+          <button type="button" class="caretaker-mini-btn ${curOv === "force_normal" ? "is-active" : ""}" data-ct-ns-override="force_normal" ${notstromOverrideBusy ? "disabled" : ""}>▶️ Normal</button>
+          <button type="button" class="caretaker-mini-btn ${curOv === "force_standby" ? "is-active is-danger" : ""}" data-ct-ns-override="force_standby" ${notstromOverrideBusy ? "disabled" : ""}>🛑 Not-Standby</button>
+        </div>
+      </div>
+    `;
+
+    const sim = notstromSimResult;
+    const simResultHtml = sim
+      ? `<div class="ct-ns-sim-result stage-${Number(sim.stage || 0)}">
+          <div class="ct-ns-sim-head">
+            <strong>${escapeHtml(sim.stage_label || `Stufe ${sim.stage}`)}</strong>
+            <span class="caretaker-pill is-neutral">Trockentest · Keine echte Schaltung</span>
+          </div>
+          <div class="ct-ns-sim-reason">${escapeHtml(sim.stage_reason || "")}</div>
+          <div class="ct-ns-sim-meta">
+            Restlaufzeit BYD: ${
+              sim.runtime_estimate && sim.runtime_estimate.pv_covering
+                ? "☀️ PV deckt Last"
+                : sim.runtime_estimate && typeof sim.runtime_estimate.hours_standby === "number"
+                  ? `~${String(sim.runtime_estimate.hours_standby).replace(".", ",")} h (Standby) · ~${String(sim.runtime_estimate.hours_current ?? "—").replace(".", ",")} h (Ist-Last)`
+                  : "—"
+            }
+          </div>
+          <div class="ct-ns-sim-cmds">
+            <strong>Geplante Befehle:</strong> ${
+              Array.isArray(sim.commands) && sim.commands.length
+                ? escapeHtml(sim.commands.join(" · "))
+                : "Kein Eingriff nötig"
+            }
+          </div>
+          ${
+            Array.isArray(sim.warnings) && sim.warnings.length
+              ? `<div class="ct-ns-sim-warns">${sim.warnings.map((w) => `<div>⚠️ ${escapeHtml(w)}</div>`).join("")}</div>`
+              : ""
+          }
+        </div>`
+      : "";
+
+    return `
+      <div class="detail-section ct-ns-card ${st === "NOTSTROM_AKTIV" ? "is-active-outage" : ""}">
+        <div class="detail-section-head">
+          <span class="detail-section-title">⚡ Notstrom-Prozedur (GEN24 &amp; Vitocal)</span>
+          <span class="caretaker-pill ${pillCls}">${escapeHtml(badgeTxt)}</span>
+        </div>
+        ${activeBannerHtml}
+        ${cloudWarnHtml}
+        ${highLoadWarnHtml}
+        ${wpWarnHtml}
+        <div class="ct-ns-kpi-grid">
+          <div class="ct-ns-kpi">
+            <span class="ct-ns-kpi-lbl">BYD Speicher</span>
+            <strong class="ct-ns-kpi-val">${escapeHtml(socTxt)}</strong>
+            <span class="ct-ns-kpi-sub">${escapeHtml(runtimeSub)}</span>
+          </div>
+          <div class="ct-ns-kpi">
+            <span class="ct-ns-kpi-lbl">Vitocal Live</span>
+            <strong class="ct-ns-kpi-val">${escapeHtml(vitWTxt)}</strong>
+            <span class="ct-ns-kpi-sub">WW: ${escapeHtml(wwLabel)} · 🔒 Heizstab</span>
+          </div>
+          <div class="ct-ns-kpi">
+            <span class="ct-ns-kpi-lbl">PV &amp; Wetter</span>
+            <strong class="ct-ns-kpi-val">${escapeHtml(pvTxt)}</strong>
+            <span class="ct-ns-kpi-sub">Prog. ${escapeHtml(fcTxt)} · ${escapeHtml(outTxt)}</span>
+          </div>
+          <div class="ct-ns-kpi">
+            <span class="ct-ns-kpi-lbl">Steuerpfad</span>
+            <strong class="ct-ns-kpi-val">${escapeHtml(vicareTxt)}</strong>
+            <span class="ct-ns-kpi-sub">${escapeHtml(evuTxt)}</span>
+          </div>
+        </div>
+        ${overrideHtml}
+        <details class="detail-collapsible ct-ns-sim-details" data-ct-ns-sim-details ${notstromSimOpen ? "open" : ""}>
+          <summary class="detail-collapsible-summary">🧪 Trockentest / Simulation (ohne echte Schaltung)</summary>
+          <div class="detail-collapsible-body">
+            <div class="ct-ns-preset-row">
+              <button type="button" class="caretaker-mini-btn" data-ct-ns-preset="frost_night">❄️ Frostnacht (-2 °C · 45 %)</button>
+              <button type="button" class="caretaker-mini-btn" data-ct-ns-preset="winter_cloudy">☁️ Winter bewölkt (3 °C · 62 %)</button>
+              <button type="button" class="caretaker-mini-btn" data-ct-ns-preset="summer_sun">☀️ Sommer-Sonne (20 °C · 4 kW)</button>
+              <button type="button" class="caretaker-mini-btn" data-ct-ns-preset="blackout_offline">📡 Blackout + ViCare weg</button>
+            </div>
+            <div class="caretaker-params-grid" style="margin-top:8px">
+              <label class="caretaker-field">
+                <span>BYD SoC (%)</span>
+                <input type="number" min="0" max="100" step="1" value="${escapeHtml(String(notstromSimInputs.soc_pct))}" data-ct-ns-sim-num="soc_pct">
+              </label>
+              <label class="caretaker-field">
+                <span>Außentemp. (°C)</span>
+                <input type="number" min="-20" max="40" step="0.5" value="${escapeHtml(String(notstromSimInputs.outdoor_c))}" data-ct-ns-sim-float="outdoor_c">
+              </label>
+              <label class="caretaker-field">
+                <span>PV Live (W)</span>
+                <input type="number" min="0" max="15000" step="100" value="${escapeHtml(String(notstromSimInputs.pv_w))}" data-ct-ns-sim-num="pv_w">
+              </label>
+              <label class="caretaker-field">
+                <span>PV-Prognose (kWh)</span>
+                <input type="number" min="0" max="80" step="1" value="${escapeHtml(String(notstromSimInputs.forecast_kwh))}" data-ct-ns-sim-float="forecast_kwh">
+              </label>
+              <label class="caretaker-field">
+                <span>Vitocal Last (W)</span>
+                <input type="number" min="0" max="10000" step="100" value="${escapeHtml(String(notstromSimInputs.vitocal_live_w))}" data-ct-ns-sim-num="vitocal_live_w">
+              </label>
+              <label class="caretaker-field">
+                <span>WW-Modus (Ist)</span>
+                <select data-ct-ns-sim-str="ww_betriebsart">
+                  <option value="efficient_with_min_comfort" ${notstromSimInputs.ww_betriebsart === "efficient_with_min_comfort" ? "selected" : ""}>Komfort (Heizstab aktivierbar)</option>
+                  <option value="efficient" ${notstromSimInputs.ww_betriebsart === "efficient" ? "selected" : ""}>Eco (efficient)</option>
+                  <option value="off" ${notstromSimInputs.ww_betriebsart === "off" ? "selected" : ""}>Aus (off)</option>
+                </select>
+              </label>
+            </div>
+            <div class="ct-ns-sim-actions">
+              <label class="caretaker-check-row compact">
+                <input type="checkbox" data-ct-ns-sim-bool="vicare_online" ${notstromSimInputs.vicare_online ? "checked" : ""}>
+                <span>ViCare Cloud / Internet erreichbar</span>
+              </label>
+              <button type="button" class="detail-pill" data-ct-action="ns-simulate" ${notstromSimBusy ? "disabled" : ""}>
+                ${notstromSimBusy ? "⏳ Rechne…" : "🧪 Szenario berechnen"}
+              </button>
+            </div>
+            ${simResultHtml}
+          </div>
+        </details>
+      </div>
+    `;
+  }
 
   async function suppressCaretakerFinding(findingId, mode, { hours = 24 } = {}) {
     if (state.familyMode) {
@@ -12102,6 +12472,8 @@
 
   async function openCaretakerModal() {
     if (!elCaretakerBackdrop) return;
+    const ctTile = state.devices.find((d) => d.type === "ha_caretaker");
+    if (ctTile) markDeviceSeenIfNew(ctTile);
     closeNavDrawer();
     if (state.familyMode && caretakerTab === "settings") {
       caretakerTab = "checks";
@@ -12925,6 +13297,8 @@
         ${vetoBanner}
       </div>
 
+      ${renderCaretakerNotstromCard(data)}
+
       ${doorsHtml}
 
       <div class="detail-section">
@@ -13132,9 +13506,11 @@
     const cfg = caretakerDraft || data.config || {};
     const pr = cfg.presence || {};
     const ga = cfg.garage || {};
+    const ns = cfg.notstrom || {};
     const watchers = cfg.watchers || {};
     const catalog = data.watcher_catalog || {};
     const domLabels = data.domain_labels || {};
+    const candEvu = Array.isArray(data.candidate_evu_shellys) ? data.candidate_evu_shellys : [];
 
     const notifySet = new Set(cfg.notify_services || []);
     const allNotify = Array.from(new Set([...(data.notify_services || []), ...(cfg.notify_services || [])])).sort();
@@ -13685,7 +14061,93 @@
 
       <div class="detail-section">
         <div class="detail-section-head">
-          <span class="detail-section-title">🎛️ Alle 18 Wächter einzeln parametrierbar</span>
+          <span class="detail-section-title">⚡ Notstrom-Prozedur (GEN24 &amp; Vitocal 250-A)</span>
+        </div>
+        <div class="caretaker-indicator-note">
+          🔒 <strong>Heizstab-Schutz:</strong> Da der Vitocal-Heizstab im Praxisbetrieb nur bei Warmwasser-Modus <em>Komfort</em> anspringt, begrenzt der Hausmeister Komfort bereits in Stufe 0 auf <em>Eco</em> und schaltet Warmwasser ab Stufe 1 komplett auf <em>Aus</em>. Im Notstrom hat diese Prozedur strikten Vorrang vor der Präsenz-Heizung.
+        </div>
+        <div class="caretaker-form-grid">
+          <label class="caretaker-check-row">
+            <input type="checkbox" data-ct-ns-bool="enabled" ${ns.enabled !== false ? "checked" : ""}>
+            <span>Automatische Notstrom-Drosselung der Vitocal aktiv</span>
+          </label>
+        </div>
+        <div class="caretaker-params-grid" style="margin-top:8px">
+          <label class="caretaker-field">
+            <span>Stufe 0 Normal ab BYD-SoC (%)</span>
+            <input type="number" min="30" max="95" step="5" value="${escapeHtml(String(ns.stage0_min_soc_pct ?? 60))}" data-ct-ns-num="stage0_min_soc_pct">
+          </label>
+          <label class="caretaker-field">
+            <span>Stufe 0 ab PV Live (W)</span>
+            <input type="number" min="500" max="15000" step="250" value="${escapeHtml(String(ns.stage0_min_pv_w ?? 2500))}" data-ct-ns-num="stage0_min_pv_w">
+          </label>
+          <label class="caretaker-field">
+            <span>Stufe 0 ab Prognose (kWh)</span>
+            <input type="number" min="2" max="80" step="1" value="${escapeHtml(String(ns.stage0_min_forecast_kwh ?? 15))}" data-ct-ns-float="stage0_min_forecast_kwh">
+          </label>
+          <label class="caretaker-field">
+            <span>Stufe 0 ab Außentemp. (°C)</span>
+            <input type="number" min="-10" max="30" step="1" value="${escapeHtml(String(ns.stage0_min_outdoor_c ?? 10))}" data-ct-ns-float="stage0_min_outdoor_c">
+          </label>
+          <label class="caretaker-field">
+            <span>Stufe 2 Not-Standby unter SoC (%)</span>
+            <input type="number" min="10" max="80" step="5" value="${escapeHtml(String(ns.stage2_soc_pct ?? 35))}" data-ct-ns-num="stage2_soc_pct">
+          </label>
+          <label class="caretaker-field">
+            <span>Stufe 2 bei Frost unter SoC (%)</span>
+            <input type="number" min="15" max="85" step="5" value="${escapeHtml(String(ns.stage2_frost_soc_pct ?? 50))}" data-ct-ns-num="stage2_frost_soc_pct">
+          </label>
+          <label class="caretaker-field">
+            <span>Frost-Grenze (°C)</span>
+            <input type="number" min="-15" max="15" step="0.5" value="${escapeHtml(String(ns.stage2_frost_temp_c ?? 0))}" data-ct-ns-float="stage2_frost_temp_c">
+          </label>
+          <label class="caretaker-field">
+            <span>Dunkle PV-Prognose unter (kWh)</span>
+            <input type="number" min="1" max="40" step="1" value="${escapeHtml(String(ns.stage2_dark_forecast_kwh ?? 8))}" data-ct-ns-float="stage2_dark_forecast_kwh">
+          </label>
+          <label class="caretaker-field">
+            <span>SoC-Hysterese Hochstufen (%)</span>
+            <input type="number" min="3" max="25" step="1" value="${escapeHtml(String(ns.soc_hysteresis_pct ?? 10))}" data-ct-ns-num="soc_hysteresis_pct">
+          </label>
+          <label class="caretaker-field">
+            <span>Netz-Rückkehr Hysterese (Min.)</span>
+            <input type="number" min="1" max="60" step="1" value="${escapeHtml(String(ns.restore_hysteresis_min ?? 5))}" data-ct-ns-num="restore_hysteresis_min">
+          </label>
+          <label class="caretaker-field">
+            <span>ViCare-Ausfall-Alarm nach (Sek.)</span>
+            <input type="number" min="30" max="900" step="30" value="${escapeHtml(String(ns.cloud_alert_after_s ?? 180))}" data-ct-ns-num="cloud_alert_after_s">
+          </label>
+          <label class="caretaker-field">
+            <span>Hochlast-/Heizstab-Alarm (W)</span>
+            <input type="number" min="2500" max="12000" step="250" value="${escapeHtml(String(ns.high_load_alert_w ?? 4500))}" data-ct-ns-num="high_load_alert_w">
+          </label>
+        </div>
+        <div class="caretaker-subblock" style="margin-top:8px">
+          <div class="caretaker-subhead"><span>🔌 Optionaler lokaler Shelly-EVU-Sperrkontakt (100 % Offline-Fallback)</span></div>
+          <div class="caretaker-params-grid">
+            <label class="caretaker-field caretaker-field-wide">
+              <span>Shelly-Relais für EVU-Sperre (später per 1 Klick nachrüstbar)</span>
+              <select data-ct-ns-str="evu_shelly_device_id">
+                <option value="" ${!ns.evu_shelly_device_id ? "selected" : ""}>— Kein Shelly-EVU-Kontakt (nur ViCare + Smart-Meter-Push) —</option>
+                ${candEvu
+                  .map(
+                    (s) =>
+                      `<option value="${escapeHtml(s.id)}" ${ns.evu_shelly_device_id === s.id ? "selected" : ""}>${escapeHtml(s.name)}${s.room ? ` (${escapeHtml(s.room)})` : ""}${s.ip ? ` · ${escapeHtml(s.ip)}` : ""}</option>`
+                  )
+                  .join("")}
+              </select>
+            </label>
+          </div>
+          <label class="caretaker-check-row compact" style="margin-top:6px">
+            <input type="checkbox" data-ct-ns-bool="evu_shelly_invert" ${ns.evu_shelly_invert ? "checked" : ""}>
+            <span>Öffner-Kontakt invertieren (Relais AUS = EVU-Sperre aktiv)</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="detail-section">
+        <div class="detail-section-head">
+          <span class="detail-section-title">🎛️ Alle ${Object.keys(catalog).length} Wächter einzeln parametrierbar</span>
         </div>
         ${watcherSectionsHtml}
       </div>
@@ -13710,7 +14172,7 @@
     }
 
     if (elCaretakerSubtitle) {
-      const total = (data.summary && data.summary.total) || 18;
+      const total = (data.summary && data.summary.total) || 19;
       elCaretakerSubtitle.textContent = state.familyMode
         ? `${total} Wächter · Leseansicht (Familienmodus)`
         : `${total} Wächter · Bearbeitungsmodus entsperrt`;
@@ -13863,12 +14325,28 @@
         return;
       }
 
+      const nsOverrideBtn = event.target.closest("[data-ct-ns-override]");
+      if (nsOverrideBtn) {
+        setNotstromOverride(nsOverrideBtn.dataset.ctNsOverride || "auto");
+        return;
+      }
+
+      const nsPresetBtn = event.target.closest("[data-ct-ns-preset]");
+      if (nsPresetBtn) {
+        runNotstromSimulation(nsPresetBtn.dataset.ctNsPreset || null);
+        return;
+      }
+
       const actBtn = event.target.closest("[data-ct-action]");
       if (caretakerOpenSwipeId && !actBtn && !ctJustSwiped && !event.target.closest(".caretaker-finding-actions")) {
         applySwipeDomState(null);
       }
       if (!actBtn) return;
       const act = actBtn.dataset.ctAction;
+      if (act === "ns-simulate") {
+        runNotstromSimulation(null);
+        return;
+      }
       if (act === "baseline-refresh") {
         refreshCaretakerBaselines();
         return;
@@ -13945,6 +14423,8 @@
         if (!det || !det.matches) return;
         if (det.matches("[data-ct-archive-details]")) {
           caretakerArchiveOpen = Boolean(det.open);
+        } else if (det.matches("[data-ct-ns-sim-details]")) {
+          notstromSimOpen = Boolean(det.open);
         } else if (det.matches("[data-ct-picker-eid]")) {
           const eid = det.dataset.ctPickerEid || "";
           if (eid) {
@@ -14069,6 +14549,25 @@
     elCaretakerBody.addEventListener("touchcancel", finishCaretakerSwipe, { passive: true });
 
     const handleCaretakerDraftEdit = (target) => {
+      // Dry-run Notstrom simulator fields work independently of edit mode & draft dirty flag
+      if (target.dataset.ctNsSimNum) {
+        const n = Number(String(target.value ?? "").trim());
+        if (!Number.isNaN(n)) notstromSimInputs[target.dataset.ctNsSimNum] = Math.round(n);
+        return;
+      }
+      if (target.dataset.ctNsSimFloat) {
+        const n = Number(String(target.value ?? "").trim());
+        if (!Number.isNaN(n)) notstromSimInputs[target.dataset.ctNsSimFloat] = n;
+        return;
+      }
+      if (target.dataset.ctNsSimBool) {
+        notstromSimInputs[target.dataset.ctNsSimBool] = Boolean(target.checked);
+        return;
+      }
+      if (target.dataset.ctNsSimStr) {
+        notstromSimInputs[target.dataset.ctNsSimStr] = String(target.value || "");
+        return;
+      }
       if (state.familyMode || !caretakerDraft) return;
       let modified = false;
 
@@ -14254,6 +14753,30 @@
         const arr = Array.isArray(ga.tts_players) ? [...ga.tts_players] : [];
         if (target.checked && !arr.includes(mp)) arr.push(mp);
         ga.tts_players = target.checked ? arr : arr.filter((x) => x !== mp);
+        modified = true;
+      } else if (target.dataset.ctNsBool) {
+        const ns = (caretakerDraft.notstrom = caretakerDraft.notstrom || {});
+        ns[target.dataset.ctNsBool] = Boolean(target.checked);
+        modified = true;
+      } else if (target.dataset.ctNsNum) {
+        const ns = (caretakerDraft.notstrom = caretakerDraft.notstrom || {});
+        const rawVal = String(target.value ?? "").trim();
+        const n = rawVal === "" ? NaN : Number(rawVal);
+        if (!Number.isNaN(n)) {
+          ns[target.dataset.ctNsNum] = Math.round(n);
+          modified = true;
+        }
+      } else if (target.dataset.ctNsFloat) {
+        const ns = (caretakerDraft.notstrom = caretakerDraft.notstrom || {});
+        const rawVal = String(target.value ?? "").trim();
+        const n = rawVal === "" ? NaN : Number(rawVal);
+        if (!Number.isNaN(n)) {
+          ns[target.dataset.ctNsFloat] = n;
+          modified = true;
+        }
+      } else if (target.dataset.ctNsStr) {
+        const ns = (caretakerDraft.notstrom = caretakerDraft.notstrom || {});
+        ns[target.dataset.ctNsStr] = String(target.value || "");
         modified = true;
       } else if (target.dataset.ctWfield) {
         const [wid, field] = target.dataset.ctWfield.split("|");

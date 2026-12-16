@@ -489,8 +489,8 @@ class HASystemManager:
         existing = await self.store.get_device(HA_SYSTEM_DEVICE_ID)
         dev = build_ha_system_device(self.latest_status, existing=existing)
         if existing is None:
-            all_devs, _, new_cnt = await self.store.merge_scan_results([dev])
-            if new_cnt > 0 and self.ws_bridge is not None:
+            all_devs, _, new_cnt = await self.store.merge_scan_results([dev], mark_new=False)
+            if self.ws_bridge is not None:
                 try:
                     rooms = await self.store.list_rooms()
                     await self.ws_bridge.broadcast(

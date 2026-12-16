@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.34.0
+- **Wetter- & jahreszeitabhängige Notstrom-Prozedur für Fronius GEN24 Full-Backup & Viessmann Vitocal 250-A (`notstrom.py`, `caretaker.py`, `controllers.py`, `main.py`, `app.js`, `styles.css`):**
+  - **100 % lokale Doppel-Erkennung & Zustandsautomat:** Erkennt Netzausfälle über `GEN24 BackupMode` (lokale Solar-API & HA) plausibilisiert mit Netzfrequenz/Netzleistung am Smart Meter (`≥ 15 s`), zeigt während der 90–120-Sek.-Umschaltpause den Vorwarnzustand `UMSCHALTUNG`, beschleunigt den Hausmeister-Loop im Notstromfall automatisch auf **20 Sek.** (Enforcement-Loop gegen Vitocal-Neustart) und setzt nach **5 Min. stabilem Netz** (`RUECKKEHR_HYSTERESE`) alle gespeicherten Originalwerte sauber zurück.
+  - **Dynamisches 3-Stufen-Modell + Praxis-Heizstab-Schutz:**
+    - **Stufe 0 (Normal / Sonne):** Bei ausreichendem BYD-SoC (≥ 65 %) und PV-Leistung/Prognose läuft die Heizung normal weiter — aber **Warmwasser `Komfort` (`efficient_with_min_comfort`) wird bereits in Stufe 0 auf `Effizient` (`efficient`) heruntergestuft**, um den 8-kW-Heizstab dieser Vitocal 250-A zuverlässig zu verhindern.
+    - **Stufe 1 (Sparen):** Raumprogramm `reduced` + Warmwasser `off` + Abbruch einer laufenden Einmal-Aufladung (mit +10 % SoC-Hysterese).
+    - **Stufe 2 (Frostschutz):** Bei kritischem BYD-SoC (≤ 35 %) oder strengem Frost (`≤ 0 °C` + `≤ 50 %` SoC + schwacher PV-Prognose) → Vitocal `standby` + Warmwasser `off`.
+    - **Hochlast-Alarm:** Zieht die Vitocal im Notstrombetrieb laut lokalem Smart Meter Heizung `≥ 4.500 W` (Vorzeichen per `abs()` normiert), warnt der Hausmeister sofort per kritischem Push.
+  - **Lokaler Cloud-Offline-Fallback & EVU-Vorbereitung:** Ist beim Blackout die ViCare-Cloud nicht erreichbar und zieht die Vitocal `> 400 W`, sendet der Hausmeister einen dringenden Push mit Handlungsanweisung; ein optionaler lokaler Shelly-EVU-Sperrkontakt (`evu_shelly_device_id`, standardmäßig inaktiv) ist komplett vorbereitet.
+  - **Strikte Priorität & Wattpilot-Hinweis:** Solange Notstrom aktiv ist, pausiert die Anwesenheits-Heizungsabsenkung (`presence_heating`) automatisch; aktive Wattpiloten erzeugen einen passiven Warnhinweis.
+  - **Hausmeister-UI, Overrides & gefahrloser Trockentest:** Neue Live-Statuskarte mit 4 KPIs (BYD-SoC & Restlaufzeit, Vitocal-Last, Außentemperatur, PV-Prognose), 3 Override-Buttons im Bearbeitungsmodus (`Automatik`, `Heizen erzwingen`, `Standby erzwingen`), vollständige Parameter in den Hausmeister-Einstellungen sowie ein einklappbarer **Trockentest / Simulation**-Bereich (4 Presets + eigene Werte, 100 % ohne echte Schaltvorgänge). Neue APIs: `POST /api/caretaker/notstrom/override`, `POST /api/caretaker/notstrom/simulate`.
+- **Dauerhafter Fix für „Neu gefunden“-Geräte (`storage.py`, `ha_system.py`, `caretaker.py`, `controllers.py`, `main.py`, `app.js`, `styles.css`):**
+  - Virtuelle/automatische System-Kacheln (`ha_caretaker`, `ha_smoke`, `ha_system`, `shelly_button`) erhalten beim Anlegen/Aktualisieren kein `is_new = True` mehr; bestehende fehlerhafte `NEU`-Markierungen werden beim Start automatisch bereinigt.
+  - Schlafende `shelly_button`-Geräte werden bei lokalen Netzwerk-Scans nicht mehr auf `shelly_gen1` zurückgestuft.
+  - Jedes Öffnen einer Kachel (Detail/Kamera/Hausmeister) sowie jede Bearbeitung (inkl. Favorit, Kategorie, Schaltschutz) markiert das Gerät sofort über `POST /api/devices/{id}/seen` als gesehen; der Button **„✓ Alle als gesehen markieren“** ist im Filter *„Neu gefunden“* jederzeit sichtbar und klar hervorgehoben.
+- **Hilfe, Offline Home KI, Doku & Tests synchronisiert (`help_registry.py`, `voice.py`, `DOCS.md`, `test_offline_home.py`):**
+  - Hilfetexte (`app_guide`, `voice`, `caretaker`, `fronius_hybrid`, `vitocal`), Offline- & Gemini-KI (inkl. Live-Abfrage *„Ist Notstrom aktiv?“* und Hilfe-Erklärung *„Wie funktioniert die Notstrom-Prozedur?“*), `DOCS.md` und 5 neue Unit-Tests auf Stand **v1.34.0** aktualisiert.
+
 ## 1.33.0
 - **Smarte Garagen-Aufnahmen — dynamische Clip-Verlängerung, Cooldown-Bypass & Archiv-Badge (`recorder.py`, `app.js`, `styles.css`):**
   - **Dynamische Verlängerung (+20 s bis max. 60 s):** Jeder `garage_door`-Clip bleibt als 25-Sek.-Öffnungsnachweis erhalten. Erkennt **BLU Garage** während der laufenden Aufnahme echte Bewegung (oder öffnet das Tor während einer laufenden `blu_motion`-Aufnahme), verlängert sich der laufende Clip nahtlos um **+20 Sek. ab Ereignis** bis maximal **60 Sek.** — kein Abreißen mehr beim späten Einfahren oder Aussteigen.

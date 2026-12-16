@@ -76,7 +76,7 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
                 "items": [
                     "<strong>Seitenmenü (☰):</strong> Wechsle zwischen <em>Favoriten</em>, <em>Alle Geräte</em>, <em>Kategorien</em> (Lichter, Energie, Klima, Sicherheit …) und deinen <em>Räumen</em>.",
                     "<strong>Schnell-Werkzeuge im Menü:</strong> Direkter Zugriff auf <em>🎙️ Sprach- &amp; Befehlssteuerung</em>, <em>🧑‍🔧 Smartphone-Hausmeister</em>, <em>🎬 Kamera-Aufnahmen</em>, <em>🔄 Shelly-Firmware-Center</em> und (im Bearbeitungsmodus) <em>🎙️ Google Home Freigaben</em>.",
-                    "<strong>Netzwerk scannen:</strong> Sucht dein lokales Subnetz nach neuen Shellys, Govee-Lampen, Fronius-Wechselrichtern und Home-Assistant-Geräten ab.",
+                    "<strong>Netzwerk scannen &amp; „Neu gefunden“:</strong> Sucht dein lokales Subnetz nach neuen Shellys, Govee-Lampen, Fronius-Wechselrichtern und Home-Assistant-Geräten ab. Virtuelle System-Kacheln (Hausmeister, Rauchmelder, Home Assistant) und schlafende Shelly Buttons werden nicht fälschlich als „NEU“ markiert; beim Öffnen oder Bearbeiten einer Kachel verschwindet das <em>NEU</em>-Badge automatisch.",
                 ],
             },
             {
@@ -124,8 +124,8 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
                 "items": [
                     "<strong>Lichter &amp; Schalter:</strong> <em>„Schalte alle Lichter im Keller aus“</em>, <em>„Bar auf warmweiß 60 %“</em>, <em>„Flurlicht in 15 Minuten aus“</em>.",
                     "<strong>Heizung, Wallbox &amp; Energie:</strong> <em>„Heizung im Bad auf 21 Grad“</em>, <em>„Warmwasser Boost starten“</em>, <em>„Wattpilot auf Eco stellen“</em>, <em>„Wie viel PV-Strom erzeugen wir gerade?“</em>.",
-                    "<strong>Sicherheit &amp; Status (NEU):</strong> <em>„Sind die Garagentore geschlossen?“</em>, <em>„Wie geht es den Rauchmeldern?“</em>, <em>„Wie ist der Status von Home Assistant?“</em>, <em>„Was meldet der Hausmeister?“</em>.",
-                    "<strong>App-Hilfe fragen (NEU):</strong> <em>„Wie funktioniert die Garagentor-Automatik?“</em>, <em>„Was macht der Schaltschutz?“</em> oder <em>„Erkläre die BYD-Kalibrierung“</em> — funktioniert auch komplett offline!",
+                    "<strong>Sicherheit &amp; Status:</strong> <em>„Sind die Garagentore geschlossen?“</em>, <em>„Wie geht es den Rauchmeldern?“</em>, <em>„Wie ist der Status von Home Assistant?“</em>, <em>„Ist Notstrom aktiv?“</em>, <em>„Was meldet der Hausmeister?“</em>.",
+                    "<strong>App-Hilfe fragen:</strong> <em>„Wie funktioniert die Notstrom-Prozedur?“</em>, <em>„Wie funktioniert die Garagentor-Automatik?“</em>, <em>„Was macht der Schaltschutz?“</em> oder <em>„Erkläre die BYD-Kalibrierung“</em> — funktioniert auch komplett offline!",
                 ],
             },
             {
@@ -246,13 +246,24 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
     "caretaker": {
         "title": "Smartphone-Hausmeister (7 Fachbereiche & KI)",
         "intro": (
-            "Der Hausmeister überwacht rund um die Uhr 7 Fachbereiche deterministisch, kombiniert BLU Garage "
-            "&amp; Kamera für sichere Garagentore, lernt Normalwerte, prüft Warnungen per KI-Kontextrichter "
-            "und erstellt abends deinen Tagesbericht."
+            "Der Hausmeister überwacht rund um die Uhr 7 Fachbereiche deterministisch, steuert die "
+            "wetter- &amp; jahreszeitabhängige Notstrom-Prozedur (GEN24 + Vitocal 250-A), kombiniert BLU Garage "
+            "&amp; Kamera für sichere Garagentore, prüft Warnungen per KI-Kontextrichter und erstellt abends deinen Tagesbericht."
         ),
         "keywords": [
             "hausmeister",
             "caretaker",
+            "notstrom",
+            "notstrom prozedur",
+            "ersatzstrom",
+            "stromausfall",
+            "blackout",
+            "gen24",
+            "vitocal",
+            "heizstab",
+            "trockentest",
+            "simulation",
+            "evu",
             "garagentor",
             "automatik",
             "anwesenheit",
@@ -266,6 +277,14 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
             "stumm",
         ],
         "blocks": [
+            {
+                "heading": "⚡ Wetter- & Jahreszeit-Notstrom-Prozedur (GEN24 + Vitocal 250-A)",
+                "items": [
+                    "<strong>Doppel-Erkennung &amp; Zustandsautomat:</strong> Erkennt Netzausfälle 100 % lokal über <em>Fronius GEN24 BackupMode</em> sowie die Netzfrequenz/Netzleistung am Smart Meter (≥ 15 s). Nach der 90–120-Sek.-Umschaltpause (<code>UMSCHALTUNG</code>) hält der Hausmeister eine hartnäckige 20-Sek.-Durchsetzungsschleife (<code>NOTSTROM_AKTIV</code>), wartet geduldig auf den Neustart der Vitocal und setzt erst nach <strong>5 Min. stabilem Netz</strong> (<code>RUECKKEHR_HYSTERESE</code>) alle Werte sauber zurück.",
+                    "<strong>Dynamisches 3-Stufen-Modell &amp; Heizstab-Schutz:</strong> <em>Stufe 0 (Sonne/Reserve)</em> lässt die Heizung normal laufen, stuft aber Warmwasser von <em>Komfort</em> auf <em>Effizient</em> herab — denn bei dieser Vitocal 250-A startet der 8-kW-Heizstab ausschließlich im Warmwasser-Komfort-Modus. <em>Stufe 1 (Sparen)</em> senkt auf <em>Reduziert</em> und schaltet Warmwasser aus. <em>Stufe 2 (Frostschutz)</em> setzt die Vitocal auf <em>Standby</em> und Warmwasser <em>Aus</em>. Rückschaltungen erfolgen erst mit +10 % SoC-Hysterese; bei ≥ 4.500 W Heizlast folgt sofort ein Hochlast-Alarm.",
+                    "<strong>Offline-Fallback, Priorität &amp; Trockentest:</strong> Fällt beim Blackout zusätzlich die ViCare-Cloud aus und zieht die Vitocal laut lokalem Smart Meter Heizung &gt; 400 W, warnt der Hausmeister sofort per dringendem Push (ein lokaler Shelly-EVU-Sperrkontakt ist optional bereits vorbereitet). Im Notstromfall pausiert die Anwesenheits-Heizungsabsenkung automatisch. Im Bearbeitungsmodus stehen 3 manuelle Overrides (<em>Automatik</em>, <em>Heizen erzwingen</em>, <em>Standby erzwingen</em>) sowie ein gefahrloser <strong>Trockentest / Simulation</strong> ohne echte Schaltvorgänge bereit.",
+                ],
+            },
             {
                 "heading": "📊 Live-Checks, Anwesenheit & Stummschalten",
                 "items": [
@@ -537,6 +556,7 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
                     "<strong>Manuell vs. Automatisch:</strong> <em>Manuell</em> hält feste Min/Max-SoC-Grenzen im GEN24; <em>Automatisch</em> übergibt wieder der Fronius-Standardsteuerung.",
                     "<strong>PV-Reserve-Automatik (06:00 &amp; 17:00 Uhr):</strong> Vergleicht PV-Prognose (morgens <em>Heute</em>, abends <em>Morgen</em>) mit deiner 3-Tage-Basislast (Vitocal + Haus, ohne Wattpilot).",
                     "<strong>Winter vs. Sonne:</strong> Bei wenig Sonne bleibt die <strong>Max. Winter-Notstromreserve</strong> erhalten; bei guter Prognose öffnet sich Min SoC schrittweise bis 5 % (inkl. optionalem Handy-Push).",
+                    "<strong>Full-Backup Notstrom-Prozedur (Hausmeister):</strong> Bei echtem Netzausfall erkennt der Hausmeister lokal <em>BackupMode</em> + Smart Meter und schützt den 20,48-kWh-BYD-Speicher automatisch durch dynamische 3-Stufen-Drosselung der Vitocal (inkl. Heizstab-Schutz und Trockentest im Hausmeister).",
                 ],
             },
         ],
@@ -577,8 +597,8 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
             {
                 "heading": "🚿 Warmwasser & Auswertung",
                 "items": [
-                    "<strong>Warmwasser-Modi:</strong> <em>Effizient</em> (Eco), <em>Komfort</em> oder <em>Aus</em> — plus <strong>Einmalige Aufladung (Boost)</strong> für sofortiges Nachheizen.",
-                    "<strong>Monats- &amp; Wintervergleich:</strong> Vergleicht Stromverbrauch, erzeugte Wärme und Arbeitszahl (COP/JAZ) dynamisch zwischen aktuellem und letztem Winter.",
+                    "<strong>Warmwasser-Modi &amp; Heizstab-Regel:</strong> <em>Effizient</em> (Eco), <em>Komfort</em> oder <em>Aus</em> — plus <strong>Einmalige Aufladung (Boost)</strong>. Praxis-Erkenntnis: Bei dieser Vitocal 250-A springt der elektrische Heizstab nur an, wenn Warmwasser auf <em>Komfort</em> steht — im Notstromfall sperrt der Hausmeister diesen Modus daher schon ab Stufe 0.",
+                    "<strong>Notstrom-Schutz &amp; Auswertung:</strong> Im Hausmeister überwacht die <em>Notstrom-Prozedur</em> lokal den Smart Meter Heizung (inkl. 4.500-W-Hochlast-Alarm und Cloud-Offline-Warnung) und regelt die Vitocal je nach BYD-SoC, Außentemperatur und PV-Prognose. Unten vergleicht die Auswertung Strom, Wärme und COP/JAZ zwischen aktuellem und letztem Winter.",
                 ],
             },
         ],
