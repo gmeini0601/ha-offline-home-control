@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.38.2
+- **Backup-Hinweis nur bei tatsächlich aktivem Parallel-Add-on (`gdrive_backup.py`, `app.js`):** Blendet die blaue Info-Box in der Home-Assistant-Kachel im Normalbetrieb komplett aus (`collision_info.parallel_addon_active = False`, `note = None`) und zeigt sie nur dann mit dem Text *„Hinweis: Paralleles Backup-Add-on erkannt – Offline Home Control verwaltet und rotiert lokal ausschließlich eigene Vollbackups.“*, wenn tatsächlich ein zweites Backup-Add-on aktiv läuft.
+
 ## 1.38.1
 - **Zielordner „Home Assistant“, Schutz für `backup_emergency_kit` & Bestands-Sync (`gdrive_backup.py`, `main.py`, `app.js`, `help_registry.py`):**
   - Verwendet für Vollbackups direkt den bereits vorhandenen Google-Drive-Ordner **`Home Assistant`** (kein neuer Ordner; cached Folder-IDs werden explizit gegen den Ordnernamen geprüft und automatisch migriert).

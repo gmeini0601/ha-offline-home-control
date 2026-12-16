@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.38.2
+- **Backup-Hinweis nur bei aktivem Parallel-Add-on (`gdrive_backup.py`, `app.js`):** Blaue Info-Box erscheint nur noch bei tatsächlich laufendem zweiten Backup-Add-on mit präzisem Hinweistext.
+
 ## 1.38.1
 - **Bestehender Drive-Ordner „Home Assistant“ & Schutz für `backup_emergency_kit`:** Vollbackups & `.tar`-Rotation nutzen direkt den bestehenden Google-Drive-Ordner `Home Assistant`, lassen Nicht-`.tar`-Dateien (z. B. `backup_emergency_kit`) unangetastet und ergänzen `POST /api/ha/backup/sync-existing` für den einmaligen Upload bestehender Voll-Snapshots.
 

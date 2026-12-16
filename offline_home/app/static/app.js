@@ -6003,8 +6003,12 @@
          </div>`
       : "";
 
+    const collisionActive = Boolean(
+      bk.collision_info &&
+        (bk.collision_info.parallel_addon_active || bk.collision_info.sabeechen_running)
+    );
     const collisionNote =
-      bk.collision_info && bk.collision_info.note
+      collisionActive && bk.collision_info.note
         ? `<div class="ha-bk-note">ℹ️ ${escapeHtml(bk.collision_info.note)}</div>`
         : "";
 

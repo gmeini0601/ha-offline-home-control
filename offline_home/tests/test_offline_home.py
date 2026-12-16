@@ -11233,6 +11233,8 @@ def test_ha_backup_api_roundtrip(tmp_path, monkeypatch):
     assert body["config"]["time"] == "03:00"
     assert body["config"]["max_local_backups"] == 2
     assert body["config"]["max_drive_backups"] == 5
+    assert body["collision_info"]["parallel_addon_active"] is False
+    assert body["collision_info"]["note"] is None
 
     res_post = client.post(
         "/api/ha/backup/config",

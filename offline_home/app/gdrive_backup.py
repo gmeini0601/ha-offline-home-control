@@ -955,6 +955,7 @@ class GoogleDriveBackupManager:
             "supervisor_available": bool(self.supervisor_token),
             "ha_backups_count": 0,
             "ha_latest_backup": None,
+            "active_parallel_backup_addons": [],
             "sabeechen_addon": {
                 "installed": False,
                 "state": "not_installed",
@@ -993,10 +994,20 @@ class GoogleDriveBackupManager:
                     slug = str(ad.get("slug") or "")
                     name = str(ad.get("name") or "")
                     repo = str(ad.get("repository") or "")
+                    state = str(ad.get("state") or "").lower()
                     if (
-                        "google_drive_backup" in slug.lower()
-                        or "google_drive_backup" in repo.lower()
-                        or "google drive backup" in name.lower()
+                        state == "started"
+                        and "offline_home" not in slug.lower()
+                        and ("backup" in slug.lower() or "backup" in name.lower())
+                    ):
+                        out["active_parallel_backup_addons"].append(name or slug)
+                    if (
+                        not out["sabeechen_addon"].get("installed")
+                        and (
+                            "google_drive_backup" in slug.lower()
+                            or "google_drive_backup" in repo.lower()
+                            or "google drive backup" in name.lower()
+                        )
                     ):
                         _, info_res = await self._sup_req(sess, "GET", f"/addons/{slug}/info", timeout=10.0)
                         info_d = (info_res.get("data") if isinstance(info_res, dict) else {}) or {}
@@ -1011,7 +1022,6 @@ class GoogleDriveBackupManager:
                             "ingress_entry": info_d.get("ingress_entry"),
                             "ingress_panel": bool(info_d.get("ingress_panel")),
                         }
-                        break
         return out
 
     async def install_sabeechen_gdrive_addon(self) -> dict[str, Any]:
@@ -1572,12 +1582,16 @@ class HAFullBackupManager:
         drive_total_mb = round(sum(float(i.get("size_mb") or 0.0) for i in drive_items), 1)
         local_full_mb = round(sum(float(b.get("size_mb") or 0.0) for b in full_bks), 1)
 
-        collision_note = "Lokale Rotation bereinigt ausschließlich Vollbackups (type='full'); tägliche HA-Teilbackups bleiben unberührt."
-        if sabeechen.get("installed") and sabeechen.get("state") == "started":
-            collision_note = (
-                "Hinweis: Add-on „Home Assistant Google Drive Backup“ läuft parallel (Teil-Backups). "
-                "Unsere Rotation löscht lokal nur eigene/Vollbackups (type='full')."
-            )
+        parallel_addons = ha_status.get("active_parallel_backup_addons") or []
+        has_parallel_addon = bool(
+            (sabeechen.get("installed") and sabeechen.get("state") == "started")
+            or parallel_addons
+        )
+        collision_note = (
+            "Hinweis: Paralleles Backup-Add-on erkannt – Offline Home Control verwaltet und rotiert lokal ausschließlich eigene Vollbackups."
+            if has_parallel_addon
+            else None
+        )
 
         return {
             "config": cfg,
@@ -1606,6 +1620,8 @@ class HAFullBackupManager:
             "collision_info": {
                 "sabeechen_installed": bool(sabeechen.get("installed")),
                 "sabeechen_running": sabeechen.get("state") == "started",
+                "parallel_addon_active": has_parallel_addon,
+                "parallel_addons": parallel_addons,
                 "note": collision_note,
             },
         }
