@@ -885,23 +885,23 @@ async def _import_vitocal_from_ha_recorder(ha_client: Any, db: EnergyHistoryDB) 
         "sensor.e3_vitocal_vorlauftemperatur",
         "sensor.e3_vitocal_rucklauftemperatur",
     ]
-    start_iso = "2022-01-01T00:00:00+00:00"
-    end_iso = datetime.now(timezone.utc).isoformat()
+    start_dt = datetime(2022, 1, 1, 0, 0, tzinfo=timezone.utc)
+    end_dt = datetime.now(timezone.utc)
 
     sum_stats = await ha_client.fetch_statistics(
         sum_ids,
-        start_time=start_iso,
-        end_time=end_iso,
+        start=start_dt,
+        end=end_dt,
         period="day",
-        types=("change", "state", "sum"),
+        types=["change", "state", "sum"],
         timeout=25.0,
     )
     mean_stats = await ha_client.fetch_statistics(
         mean_ids,
-        start_time=start_iso,
-        end_time=end_iso,
+        start=start_dt,
+        end=end_dt,
         period="day",
-        types=("mean",),
+        types=["mean"],
         timeout=25.0,
     )
 
@@ -1155,10 +1155,10 @@ async def build_ha_import_tsv_files(
     if ha_client and ha_client.enabled:
         stats = await ha_client.fetch_statistics(
             sids,
-            start_time="2022-01-01T00:00:00+00:00",
-            end_time=datetime.now(timezone.utc).isoformat(),
+            start=datetime(2022, 1, 1, 0, 0, tzinfo=timezone.utc),
+            end=datetime.now(timezone.utc),
             period="hour",
-            types=("sum", "state"),
+            types=["sum", "state"],
             timeout=30.0,
         )
         if isinstance(stats, dict):
