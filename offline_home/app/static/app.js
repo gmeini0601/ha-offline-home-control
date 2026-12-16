@@ -5615,6 +5615,111 @@
   let haSystemConfigCheck = null;
   let haSystemLastResult = null;
   let haSystemPendingConfirm = null;
+  let haBackupData = null;
+  let haBackupDraft = null;
+  let haBackupDirty = false;
+  let haBackupSaving = false;
+  let haBackupPollTimer = null;
+
+  const HA_BACKUP_WEEKDAYS = [
+    ["monday", "Montag"],
+    ["tuesday", "Dienstag"],
+    ["wednesday", "Mittwoch"],
+    ["thursday", "Donnerstag"],
+    ["friday", "Freitag"],
+    ["saturday", "Samstag"],
+    ["sunday", "Sonntag"],
+  ];
+
+  function clearHaBackupPolling() {
+    if (haBackupPollTimer) {
+      clearTimeout(haBackupPollTimer);
+      haBackupPollTimer = null;
+    }
+  }
+
+  function defaultHaBackupConfig() {
+    return {
+      enabled: true,
+      interval: "weekly",
+      weekday: "monday",
+      day_of_month: 1,
+      time: "03:00",
+      max_local_backups: 2,
+      max_drive_backups: 5,
+      drive_folder_name: "HomeAssistant_Full_Backups",
+    };
+  }
+
+  function ensureHaBackupDraft() {
+    if (!haBackupDraft) {
+      const cfg = (haBackupData && haBackupData.config) || defaultHaBackupConfig();
+      haBackupDraft = {
+        enabled: cfg.enabled !== false,
+        interval: cfg.interval === "monthly" ? "monthly" : "weekly",
+        weekday: String(cfg.weekday || "monday").toLowerCase(),
+        day_of_month: Number(cfg.day_of_month || 1),
+        time: String(cfg.time || "03:00"),
+        max_local_backups: Number(cfg.max_local_backups || 2),
+        max_drive_backups: Number(cfg.max_drive_backups || 5),
+        drive_folder_name: String(cfg.drive_folder_name || "HomeAssistant_Full_Backups"),
+      };
+    }
+    return haBackupDraft;
+  }
+
+  function syncHaBackupDraftFromPayload(payload, { force = false } = {}) {
+    if (!payload || !payload.config) return;
+    if (!haBackupDraft || !haBackupDirty || force) {
+      haBackupDraft = null;
+      const cfg = payload.config;
+      haBackupDraft = {
+        enabled: cfg.enabled !== false,
+        interval: cfg.interval === "monthly" ? "monthly" : "weekly",
+        weekday: String(cfg.weekday || "monday").toLowerCase(),
+        day_of_month: Number(cfg.day_of_month || 1),
+        time: String(cfg.time || "03:00"),
+        max_local_backups: Number(cfg.max_local_backups || 2),
+        max_drive_backups: Number(cfg.max_drive_backups || 5),
+        drive_folder_name: String(cfg.drive_folder_name || "HomeAssistant_Full_Backups"),
+      };
+      haBackupDirty = false;
+    }
+  }
+
+  async function fetchHaBackupConfig({ refresh = false } = {}) {
+    try {
+      const resp = await fetch(`./api/ha/backup/config${refresh ? "?refresh=1" : ""}`, {
+        cache: "no-store",
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const payload = await resp.json();
+      if (payload && typeof payload === "object") {
+        const wasRunning = Boolean(
+          haBackupData && haBackupData.progress && haBackupData.progress.running
+        );
+        haBackupData = payload;
+        syncHaBackupDraftFromPayload(payload);
+        const isRunning = Boolean(payload.progress && payload.progress.running);
+        clearHaBackupPolling();
+        const activeDev = activeDetailDeviceId
+          ? state.devices.find((d) => d.id === activeDetailDeviceId && d.type === "ha_system")
+          : null;
+        if (activeDev) {
+          if (isRunning) {
+            haBackupPollTimer = setTimeout(() => {
+              fetchHaBackupConfig({ refresh: false });
+            }, 2500);
+          } else if (wasRunning) {
+            fetchHaSystemData({ refresh: true });
+          }
+          renderDetailModal(activeDev);
+        }
+      }
+    } catch (_err) {
+      // Non-fatal: HA System tile still displays local Supervisor snapshot summary
+    }
+  }
 
   function formatHaSysDate(isoStr) {
     if (!isoStr) return "–";
@@ -5837,30 +5942,167 @@
       : `<div class="ha-sys-empty">✅ Alle Systeme &amp; Add-ons sind aktuell.</div>`;
 
     const latestBackup = backups.latest || null;
-    const backupMeta = latestBackup
-      ? `Letztes Backup: <strong>${escapeHtml(latestBackup.name)}</strong> (${escapeHtml(formatHaSysDate(latestBackup.date))}${typeof latestBackup.size_mb === "number" ? ` · ${latestBackup.size_mb.toLocaleString("de-DE", { maximumFractionDigits: 1 })} MB` : ""})`
-      : `${backups.count || 0} Backups vorhanden`;
+    const bk = haBackupData || {};
+    const bkCfg = haBackupDraft || bk.config || defaultHaBackupConfig();
+    const bkSt = bk.status || {};
+    const bkProg = bk.progress || {};
+    const bkLocal = bk.local || {};
+    const bkDrive = bk.drive || {};
+    const bkNext = bk.next_run || {};
+    const driveConfigured = Boolean(bk.drive_configured);
+    const localFullCount =
+      typeof bkLocal.full_count === "number"
+        ? bkLocal.full_count
+        : backupItems.filter((b) => String(b.type || "").toLowerCase() === "full").length;
+    const localTotalCount =
+      typeof bkLocal.total_count === "number" ? bkLocal.total_count : backups.count || 0;
+    const driveCount = typeof bkDrive.count === "number" ? bkDrive.count : 0;
+    const lastFullSnap = bkLocal.latest_full || latestBackup;
+    const lastFullDate = lastFullSnap ? lastFullSnap.date : bkSt.last_run_at;
+    const lastFullSize =
+      lastFullSnap && typeof lastFullSnap.size_mb === "number"
+        ? lastFullSnap.size_mb
+        : bkSt.last_backup_size_mb;
+    const lastFullSizeStr =
+      typeof lastFullSize === "number"
+        ? `${lastFullSize.toLocaleString("de-DE", { maximumFractionDigits: 1 })} MB`
+        : "–";
+    const backupRunning = Boolean(bkProg.running) || isBusy("backup-run-now") || isBusy("backup");
+    const folderName = bk.drive_folder_name || bkCfg.drive_folder_name || "HomeAssistant_Full_Backups";
+    const pct = Math.max(0, Math.min(100, Math.round(Number(bkProg.progress_pct || 0))));
+
+    const backupScheduleSubHtml =
+      bkCfg.interval === "monthly"
+        ? `<label class="ha-bk-field">
+             <span>Tag im Monat</span>
+             <select class="ha-bk-input" data-ha-bk-field="day_of_month">
+               ${Array.from({ length: 28 }, (_, idx) => {
+                 const dayNum = idx + 1;
+                 return `<option value="${dayNum}"${Number(bkCfg.day_of_month) === dayNum ? " selected" : ""}>${dayNum}. Tag</option>`;
+               }).join("")}
+             </select>
+           </label>`
+        : `<label class="ha-bk-field">
+             <span>Wochentag</span>
+             <select class="ha-bk-input" data-ha-bk-field="weekday">
+               ${HA_BACKUP_WEEKDAYS.map(
+                 ([val, lbl]) =>
+                   `<option value="${val}"${String(bkCfg.weekday || "monday") === val ? " selected" : ""}>${lbl}</option>`
+               ).join("")}
+             </select>
+           </label>`;
+
+    const progressHtml = bkProg.running
+      ? `<div class="ha-bk-progress-card">
+           <div class="ha-bk-progress-head">
+             <strong>⏳ ${escapeHtml(bkProg.step_label || "Vollbackup läuft…")}</strong>
+             <span>${pct} %</span>
+           </div>
+           <div class="ha-bk-progress"><div class="ha-bk-progress-fill" style="width:${pct}%"></div></div>
+           ${bkProg.detail ? `<div class="ha-bk-subnote">${escapeHtml(bkProg.detail)}</div>` : ""}
+         </div>`
+      : "";
+
+    const collisionNote =
+      bk.collision_info && bk.collision_info.note
+        ? `<div class="ha-bk-note">ℹ️ ${escapeHtml(bk.collision_info.note)}</div>`
+        : "";
+
+    const errorNote = bkSt.last_error
+      ? `<div class="ha-bk-note is-error">⚠️ Letzter Backup-Hinweis: ${escapeHtml(bkSt.last_error)}</div>`
+      : "";
 
     const sectionB = `
       <section class="detail-section ha-sys-section">
-        <div class="ha-sys-section-title">B · Updates (${updates.length}) &amp; Backups (${backups.count || 0})</div>
+        <div class="ha-sys-section-title">B · Updates (${updates.length}) &amp; Vollbackups (${localTotalCount})</div>
         ${updatesHtml}
-        <div class="ha-sys-backup-bar">
-          <div class="ha-sys-backup-info">${backupMeta}</div>
-          <button type="button" class="ha-sys-btn is-accent" data-ha-sys-action="backup" ${isBusy("backup") ? "disabled" : ""}>
-            ${isBusy("backup") ? "⏳ Backup läuft…" : "💾 Voll-Backup erstellen"}
-          </button>
+
+        <div class="ha-bk-header">
+          <div class="ha-bk-title">🛡️ Automatisches Vollbackup &amp; Google Drive Sync</div>
+          <div class="ha-bk-pills">
+            <span class="ha-sys-pill ${bkCfg.enabled ? "is-ok" : "is-warn"}">${bkCfg.enabled ? "✅ Zeitplan aktiv" : "⏸️ Pausiert"}</span>
+            <span class="ha-sys-pill ${driveConfigured ? "is-ok" : "is-warn"}">${driveConfigured ? "✅ Drive aktiv" : "⚠️ Drive-Login offen"}</span>
+          </div>
         </div>
+
+        <div class="ha-bk-grid">
+          <div class="ha-bk-card">
+            <span class="ha-bk-card-label">Letztes Vollbackup</span>
+            <strong class="ha-bk-card-val">${lastFullDate ? escapeHtml(formatHaSysDate(lastFullDate)) : "Noch keins"}</strong>
+            <span class="ha-bk-card-sub">${lastFullSnap ? `${escapeHtml(lastFullSnap.name || "Vollbackup")} · ` : ""}${escapeHtml(lastFullSizeStr)}</span>
+          </div>
+          <div class="ha-bk-card">
+            <span class="ha-bk-card-label">Nächster Lauf</span>
+            <strong class="ha-bk-card-val">${escapeHtml(bkNext.next_run_label || "–")}</strong>
+            <span class="ha-bk-card-sub">${bkSt.last_drive_upload_at ? `Drive-Sync: ${escapeHtml(formatHaSysDate(bkSt.last_drive_upload_at))}` : "Inkl. Drive-Sync &amp; Rotation"}</span>
+          </div>
+          <div class="ha-bk-card">
+            <span class="ha-bk-card-label">Lokal (Pi-SSD)</span>
+            <strong class="ha-bk-card-val">${localFullCount} / max. ${Number(bkCfg.max_local_backups || 2)} Voll</strong>
+            <span class="ha-bk-card-sub">${localTotalCount} Snapshots gesamt</span>
+          </div>
+          <div class="ha-bk-card">
+            <span class="ha-bk-card-label">Google Drive</span>
+            <strong class="ha-bk-card-val">${driveConfigured ? `${driveCount} / max. ${Number(bkCfg.max_drive_backups || 5)}` : `– / max. ${Number(bkCfg.max_drive_backups || 5)}`}</strong>
+            <span class="ha-bk-card-sub">${escapeHtml(folderName)}</span>
+          </div>
+        </div>
+
+        ${progressHtml}
+        ${errorNote}
+        ${collisionNote}
+
+        <div class="ha-bk-form">
+          <div class="ha-bk-form-row">
+            <label class="ha-bk-toggle">
+              <input type="checkbox" data-ha-bk-field="enabled"${bkCfg.enabled ? " checked" : ""} />
+              <span>Automatisches Vollbackup aktiv</span>
+            </label>
+            <label class="ha-bk-field">
+              <span>Intervall</span>
+              <select class="ha-bk-input" data-ha-bk-field="interval">
+                <option value="weekly"${bkCfg.interval !== "monthly" ? " selected" : ""}>Wöchentlich</option>
+                <option value="monthly"${bkCfg.interval === "monthly" ? " selected" : ""}>Monatlich</option>
+              </select>
+            </label>
+          </div>
+          <div class="ha-bk-form-row">
+            ${backupScheduleSubHtml}
+            <label class="ha-bk-field">
+              <span>Uhrzeit</span>
+              <input type="time" class="ha-bk-input" data-ha-bk-field="time" value="${escapeHtml(bkCfg.time || "03:00")}" />
+            </label>
+          </div>
+          <div class="ha-bk-form-row">
+            <label class="ha-bk-field">
+              <span>Aufbewahrung Lokal (Vollbackups)</span>
+              <input type="number" min="1" max="20" class="ha-bk-input" data-ha-bk-field="max_local_backups" value="${Number(bkCfg.max_local_backups || 2)}" />
+            </label>
+            <label class="ha-bk-field">
+              <span>Aufbewahrung Google Drive</span>
+              <input type="number" min="1" max="30" class="ha-bk-input" data-ha-bk-field="max_drive_backups" value="${Number(bkCfg.max_drive_backups || 5)}" />
+            </label>
+          </div>
+          <div class="ha-sys-backup-bar">
+            <button type="button" class="ha-sys-btn is-primary" data-ha-sys-action="save-backup-config" ${haBackupSaving ? "disabled" : ""}>
+              ${haBackupSaving ? "⏳ Speichere…" : `💾 Zeitplan speichern${haBackupDirty ? " *" : ""}`}
+            </button>
+            <button type="button" class="ha-sys-btn is-accent" data-ha-sys-action="backup-run-now" ${backupRunning ? "disabled" : ""}>
+              ${backupRunning ? "⏳ Vollbackup läuft…" : "☁️ Vollbackup jetzt starten"}
+            </button>
+          </div>
+        </div>
+
         ${
-          backupItems.length > 1
+          backupItems.length > 0
             ? `<details class="ha-sys-details">
-                <summary>Weitere Backups anzeigen (${backupItems.length})</summary>
+                <summary>Lokale Snapshots anzeigen (${backupItems.length})</summary>
                 <div class="ha-sys-list">
                   ${backupItems
                     .map(
                       (b) => `<div class="ha-sys-row">
                         <div class="ha-sys-row-main">
-                          <span class="ha-sys-row-title">${escapeHtml(b.name)}</span>
+                          <span class="ha-sys-row-title">${String(b.type || "").toLowerCase() === "full" ? "📦" : "🧩"} ${escapeHtml(b.name || b.slug)}</span>
                           <span class="ha-sys-row-sub">${escapeHtml(formatHaSysDate(b.date))} · ${escapeHtml(b.type || "full")}</span>
                         </div>
                         <span class="ha-sys-tag">${typeof b.size_mb === "number" ? `${b.size_mb.toLocaleString("de-DE", { maximumFractionDigits: 1 })} MB` : "–"}</span>
@@ -6025,7 +6267,10 @@
     };
 
     if (action === "refresh") {
-      await fetchHaSystemData({ refresh: true });
+      await Promise.all([
+        fetchHaSystemData({ refresh: true }),
+        fetchHaBackupConfig({ refresh: true }),
+      ]);
       showToast("Home-Assistant-Status aktualisiert.", "success");
       return;
     }
@@ -6094,6 +6339,36 @@
         const msg = data.message || "Neu geladen.";
         haSystemLastResult = { ok: true, message: msg };
         showToast(msg, "success");
+      } else if (action === "save-backup-config") {
+        const draft = ensureHaBackupDraft();
+        haBackupSaving = true;
+        rerender();
+        const resp = await fetch("./api/ha/backup/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            enabled: draft.enabled !== false,
+            interval: draft.interval === "monthly" ? "monthly" : "weekly",
+            weekday: String(draft.weekday || "monday"),
+            day_of_month: Math.max(1, Math.min(28, Number(draft.day_of_month || 1))),
+            time: String(draft.time || "03:00"),
+            max_local_backups: Math.max(1, Math.min(20, Number(draft.max_local_backups || 2))),
+            max_drive_backups: Math.max(1, Math.min(30, Number(draft.max_drive_backups || 5))),
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        haBackupSaving = false;
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        haBackupData = data;
+        syncHaBackupDraftFromPayload(data, { force: true });
+        showToast("Backup-Zeitplan gespeichert.", "success");
+      } else if (action === "backup-run-now") {
+        requestInlineConfirm({
+          kind: "backup-run-now",
+          title: "Jetzt ein Vollbackup erstellen, auf Google Drive hochladen & rotieren?",
+          requiresPin: false,
+          danger: false,
+        });
       } else if (action === "backup") {
         requestInlineConfirm({
           kind: "backup",
@@ -6149,7 +6424,27 @@
       if (activeDev) renderDetailModal(activeDev);
     };
     try {
-      if (pending.kind === "backup") {
+      if (pending.kind === "backup-run-now") {
+        haSystemBusyAction = "backup-run-now";
+        rerender();
+        const resp = await fetch("./api/ha/backup/run-now", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        if (data.backup) {
+          haBackupData = data.backup;
+        }
+        showToast(
+          data.status === "running"
+            ? "Vollbackup läuft bereits im Hintergrund."
+            : "Vollbackup & Drive-Sync gestartet…",
+          "success"
+        );
+        await fetchHaBackupConfig({ refresh: false });
+      } else if (pending.kind === "backup") {
         haSystemBusyAction = "backup";
         rerender();
         const resp = await fetch("./api/ha-system/backup", {
@@ -6265,7 +6560,10 @@
       haSystemLastResult = null;
       haSystemPendingConfirm = null;
       haSystemBusyAction = null;
+      haBackupDirty = false;
+      haBackupSaving = false;
       fetchHaSystemData({ refresh: true });
+      fetchHaBackupConfig({ refresh: true });
     }
     elDetailBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
@@ -6274,6 +6572,7 @@
   function closeDetailModal() {
     if (!elDetailBackdrop) return;
     activeDetailDeviceId = null;
+    clearHaBackupPolling();
     routerMeshOpen = false;
     froniusSocDraft = null;
     vitocalHistoryOpen = false;
@@ -10095,6 +10394,22 @@
 
     // Live label preview while dragging sliders
     elDetailBody.addEventListener("input", (event) => {
+      const bkInput = event.target.closest("[data-ha-bk-field]");
+      if (bkInput) {
+        const draft = ensureHaBackupDraft();
+        const f = bkInput.dataset.haBkField;
+        if (f === "time") {
+          draft.time = String(bkInput.value || "03:00");
+          haBackupDirty = true;
+        } else if (f === "max_local_backups" || f === "max_drive_backups") {
+          const val = Number(bkInput.value);
+          if (Number.isFinite(val) && val >= 1) {
+            draft[f] = Math.round(val);
+            haBackupDirty = true;
+          }
+        }
+        return;
+      }
       const range = event.target.closest("[data-ctrl-range]");
       if (!range) return;
       const kind = range.dataset.ctrlRange;
@@ -10116,6 +10431,34 @@
     // Send command on release of sliders or color picker
     elDetailBody.addEventListener("change", (event) => {
       if (!activeDetailDeviceId) return;
+      const bkField = event.target.closest("[data-ha-bk-field]");
+      if (bkField) {
+        const draft = ensureHaBackupDraft();
+        const f = bkField.dataset.haBkField;
+        if (f === "enabled") {
+          draft.enabled = Boolean(bkField.checked);
+        } else if (f === "interval") {
+          draft.interval = bkField.value === "monthly" ? "monthly" : "weekly";
+        } else if (f === "weekday") {
+          draft.weekday = String(bkField.value || "monday");
+        } else if (f === "day_of_month") {
+          draft.day_of_month = Math.max(1, Math.min(28, Number(bkField.value || 1)));
+        } else if (f === "time") {
+          draft.time = String(bkField.value || "03:00");
+        } else if (f === "max_local_backups") {
+          draft.max_local_backups = Math.max(1, Math.min(20, Number(bkField.value || 2)));
+        } else if (f === "max_drive_backups") {
+          draft.max_drive_backups = Math.max(1, Math.min(30, Number(bkField.value || 5)));
+        }
+        haBackupDirty = true;
+        if (f === "enabled" || f === "interval") {
+          const curDev = state.devices.find(
+            (d) => d.id === activeDetailDeviceId && d.type === "ha_system"
+          );
+          if (curDev) renderDetailModal(curDev);
+        }
+        return;
+      }
       const range = event.target.closest("[data-ctrl-range]");
       if (range) {
         const kind = range.dataset.ctrlRange;

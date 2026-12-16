@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.38.0
+- **Home-Assistant-Kachel: Automatisches Vollbackup, Google Drive Sync & Rotation (`gdrive_backup.py`, `main.py`, `app.js`, `styles.css`, `help_registry.py`):**
+  - **Persistenter Backup-Zeitplan & Async-Scheduler (`HAFullBackupManager`):** Standardwerte sofort aktiv (**Wöchentlich**, **Montag**, **03:00 Uhr**, Aufbewahrung **2 lokal** / **5 Google Drive**). Unterstützt **Wöchentlich** (*Montag–Sonntag*) und **Monatlich** (*1.–28.*) sowie manuelle Auslösung per API (`GET /api/ha/backup/config`, `POST /api/ha/backup/config`, `POST /api/ha/backup/run-now`).
+  - **Direkter Streaming-Upload & sichere Rotation:** Erstellt über Supervisor `POST /backups/new/full` ein vollständiges System-Snapshot, streamt das `.tar`-Archiv in 8-MiB-Chunks direkt in den Google-Drive-Ordner `HomeAssistant_Full_Backups` und rotiert anschließend sowohl lokale Vollbackups (`type == "full"`, schützt Teilbackups) als auch alte Drive-Snapshots.
+  - **UI & Kollisionshinweis in der HA-Kachel:** Status-Karten (*Letztes Vollbackup*, *Nächster Lauf*, *Lokal X / max. 2*, *Google Drive Y / max. 5*), Live-Fortschrittsbalken während `run-now`, Hinweis zu `sabeechen/hassio_google_drive_backup`, Zeitplan-Formular mit **„Zeitplan speichern“** und Sofort-Button **„☁️ Vollbackup jetzt starten“**.
+
 ## 1.37.0
 - **ViCare-Klon: Wochen-Zeitprogramme Heizung & Warmwasser, Hysterese & Hygieneprogramm (`vitocal_provider.py`, `energy_portal.js`, `main.py`, `styles.css`):**
   - **Zeitprogramm Heizung (Mo–So, 24h-Zeitleiste):** Temperatur-Stufen **Reduziert** (`18 °C`), **Normal** (`20 °C`) und **Komfort** (`22 °C`), farbig codierte 24h-Zeitbalken im 10-Minuten-Raster (bis zu 4 Fenster/Tag), Tages-Editor, **Tag kopieren** (*Mo–Fr / Sa–So / Alle / Einzeltage*) sowie **Zurücksetzen** über `heating.circuits.1.heating.schedule`.

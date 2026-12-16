@@ -38,7 +38,7 @@ from .caretaker import (
 from .config import AppSettings, load_settings
 from .controllers import ClientWSManager, DeviceControllerManager
 from .energy_portal import EnergyPortalManager
-from .gdrive_backup import GoogleDriveBackupManager
+from .gdrive_backup import GoogleDriveBackupManager, HAFullBackupManager
 from .vitocal_provider import execute_vitocal_command
 from .google_assistant import (
     PLACEHOLDER_PIN,
@@ -200,6 +200,16 @@ class DriveBackupAuthRequest(BaseModel):
     folder_id: str | None = None
 
 
+class HAFullBackupConfigRequest(BaseModel):
+    enabled: bool | None = None
+    interval: str | None = None
+    weekday: str | None = None
+    day_of_month: int | None = None
+    time: str | None = None
+    max_local_backups: int | None = None
+    max_drive_backups: int | None = None
+
+
 class RecordingTriggerRequest(BaseModel):
     camera_id: str
     duration_seconds: int | None = None
@@ -335,8 +345,14 @@ class AppRuntime:
             supervisor_token=settings.supervisor_token,
             supervisor_api_base=settings.supervisor_api_base,
         )
+        self.ha_full_backup = HAFullBackupManager(
+            data_dir=settings.data_dir,
+            drive_manager=self.gdrive_backup,
+        )
         self._energy_sampler_task: asyncio.Task | None = None
         self._daily_backup_task: asyncio.Task | None = None
+        self._ha_full_backup_task: asyncio.Task | None = None
+        self._ha_full_backup_run_task: asyncio.Task | None = None
         self._migration_task: asyncio.Task | None = None
         self.scan_lock = asyncio.Lock()
         self.scanning = False
@@ -443,6 +459,19 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 logger.debug("Tägliches Energie-Backup Fehler: %s", exc)
             await asyncio.sleep(300)
 
+    async def _ha_full_backup_loop() -> None:
+        await asyncio.sleep(60)
+        while True:
+            try:
+                if runtime.ha_full_backup.should_run_scheduled_now():
+                    await runtime.ha_full_backup.run_full_backup(trigger="scheduled")
+                    await runtime.ha_system.refresh(include_logs=False)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Geplantes HA-Vollbackup Fehler: %s", exc)
+            await asyncio.sleep(60)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         _sync_bundled_lovelace_cards()
@@ -456,6 +485,9 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         )
         runtime._daily_backup_task = asyncio.create_task(
             _daily_backup_loop(), name="daily-energy-backup"
+        )
+        runtime._ha_full_backup_task = asyncio.create_task(
+            _ha_full_backup_loop(), name="ha-full-backup-scheduler"
         )
         if runtime.ha_client.enabled:
             runtime._startup_camera_task = asyncio.create_task(
@@ -475,6 +507,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 runtime._startup_camera_task,
                 runtime._energy_sampler_task,
                 runtime._daily_backup_task,
+                runtime._ha_full_backup_task,
+                runtime._ha_full_backup_run_task,
                 runtime._migration_task,
             ):
                 if t and not t.done():
@@ -641,6 +675,42 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         return {"status": "ok", **res}
+
+    @application.get("/api/ha/backup/config")
+    async def get_ha_full_backup_config_api(refresh: bool = False) -> dict[str, Any]:
+        return await runtime.ha_full_backup.build_config_payload(refresh_drive=refresh)
+
+    @application.post("/api/ha/backup/config")
+    async def update_ha_full_backup_config_api(body: HAFullBackupConfigRequest) -> dict[str, Any]:
+        try:
+            runtime.ha_full_backup.update_config(body.model_dump(exclude_none=True))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return await runtime.ha_full_backup.build_config_payload()
+
+    @application.post("/api/ha/backup/run-now")
+    async def run_ha_full_backup_now_api() -> dict[str, Any]:
+        if runtime.ha_full_backup._job_lock.locked():
+            return {
+                "status": "running",
+                "backup": await runtime.ha_full_backup.build_config_payload(),
+            }
+
+        async def _bg_full_backup() -> None:
+            try:
+                await runtime.ha_full_backup.run_full_backup(trigger="manual")
+                await runtime.ha_system.refresh(include_logs=False)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Manuelles HA-Vollbackup fehlgeschlagen: %s", exc)
+
+        runtime._ha_full_backup_run_task = asyncio.create_task(
+            _bg_full_backup(), name="ha-full-backup-manual"
+        )
+        await asyncio.sleep(0.15)
+        return {
+            "status": "started",
+            "backup": await runtime.ha_full_backup.build_config_payload(),
+        }
 
     @application.post("/api/ha-system/restart-core")
     async def restart_ha_core_api(body: HASystemPinActionRequest) -> dict[str, Any]:

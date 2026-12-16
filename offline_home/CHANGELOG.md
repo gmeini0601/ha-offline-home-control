@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.38.0
+- **Home-Assistant-Kachel: Automatisches Vollbackup, Google Drive Sync & Rotation (`gdrive_backup.py`, `main.py`, `app.js`, `styles.css`):** Persistenter Zeitplan (**Wöchentlich · Montag · 03:00 Uhr**, **2 lokal / 5 Google Drive** sofort aktiv) mit Wöchentlich/Monatlich-Umschaltung, direktem 8-MiB-Streaming nach `HomeAssistant_Full_Backups`, sauberer Vollbackup-Rotation (`type == "full"`) sowie Status-Karten, Fortschrittsbalken & Sofort-Button in der HA-Kachel (`/api/ha/backup/config`, `/api/ha/backup/run-now`).
+
 ## 1.37.0
 - **ViCare Wochen-Zeitprogramme, Hysterese & Hygieneprogramm (`vitocal_provider.py`, `energy_portal.js`, `main.py`, `styles.css`):** Farbig codierte 24h-Zeitleisten (Mo–So) für Heizung (*Reduziert/Normal/Komfort*) & Warmwasser (*Eco/Komfort/Aus*, Ein-/Ausschalt-Hysterese, Legionellen-Hygieneprogramm) inkl. *Tag kopieren*, *Heizkreis-Übernahme*, IoT-v2-Schreiben und `open3e`-Vorbereitung.
 - **Optimistic UI + Cloud-Sync-Lock:** Verhindert Zurückspringen während der 60–90 s ViCare-Cloud-Latenz (`⏳ Cloud-Sync läuft…` + gezielter `update_entity`-Refresh); im Modus `open3e_mqtt` wieder sofort in Echtzeit.

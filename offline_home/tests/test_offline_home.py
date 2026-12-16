@@ -11082,6 +11082,139 @@ def test_vitocal_schedules_validation_and_cloud_sync_lock() -> None:
     assert snap_local["pending_sync"] == {}
 
 
+def test_ha_full_backup_config_scheduler_and_rotation(tmp_path):
+    """Test default HA full-backup config, next-run calculation, schedule matching, and full-only pruning."""
+    import asyncio
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.gdrive_backup import (
+        GoogleDriveBackupManager,
+        HAFullBackupManager,
+        compute_next_ha_backup_run,
+        sanitize_ha_backup_config,
+    )
+
+    tz = ZoneInfo("Europe/Berlin")
+    drive_mgr = GoogleDriveBackupManager(
+        data_dir=tmp_path,
+        supervisor_url="http://supervisor/core/api",
+        supervisor_token="test-token",
+    )
+    mgr = HAFullBackupManager(data_dir=tmp_path, drive_mgr=drive_mgr)
+
+    # 1) Default config active immediately
+    cfg = mgr.get_config()
+    assert cfg["enabled"] is True
+    assert cfg["interval"] == "weekly"
+    assert cfg["weekday"] == "monday"
+    assert cfg["day_of_month"] == 1
+    assert cfg["time"] == "03:00"
+    assert cfg["max_local_backups"] == 2
+    assert cfg["max_drive_backups"] == 5
+    assert cfg["drive_folder_name"] == "HomeAssistant_Full_Backups"
+
+    # 2) Sanitization & validation
+    updated = sanitize_ha_backup_config(
+        {
+            "enabled": True,
+            "interval": "monthly",
+            "day_of_month": 15,
+            "time": "04:15",
+            "max_local_backups": 3,
+            "max_drive_backups": 7,
+        }
+    )
+    assert updated["interval"] == "monthly"
+    assert updated["day_of_month"] == 15
+    assert updated["time"] == "04:15"
+    assert updated["max_local_backups"] == 3
+    assert updated["max_drive_backups"] == 7
+
+    # 3) Next run calculation (weekly Monday 03:00)
+    sunday_night = datetime(2026, 12, 20, 22, 0, tzinfo=tz)
+    nxt = compute_next_ha_backup_run(cfg, now_loc=sunday_night)
+    assert nxt["next_run_iso"].startswith("2026-12-21T03:00:00")
+    assert "Mo" in nxt["next_run_label"]
+
+    # 4) Scheduled trigger matches Monday 03:05, skips Tuesday and duplicate same-day run
+    mon_0305 = datetime(2026, 12, 21, 3, 5, tzinfo=tz)
+    tue_0305 = datetime(2026, 12, 22, 3, 5, tzinfo=tz)
+    assert mgr.should_run_scheduled_now(now_loc=mon_0305) is True
+    assert mgr.should_run_scheduled_now(now_loc=tue_0305) is False
+    mgr._write_status({"last_scheduled_date": "2026-12-21"})
+    assert mgr.should_run_scheduled_now(now_loc=mon_0305) is False
+
+    # 5) Local pruning keeps max_keep full backups and NEVER deletes partial backups
+    fake_backups = [
+        {"slug": "full_new", "name": "Full New", "date": "2026-12-16T03:00:00+00:00", "type": "full", "size_mb": 1200.0},
+        {"slug": "part_1", "name": "Partial 1", "date": "2026-12-15T04:00:00+00:00", "type": "partial", "size_mb": 50.0},
+        {"slug": "full_mid", "name": "Full Mid", "date": "2026-12-09T03:00:00+00:00", "type": "full", "size_mb": 1180.0},
+        {"slug": "full_old", "name": "Full Old", "date": "2026-12-02T03:00:00+00:00", "type": "full", "size_mb": 1150.0},
+        {"slug": "part_0", "name": "Partial Old", "date": "2026-11-30T04:00:00+00:00", "type": "partial", "size_mb": 40.0},
+    ]
+    deleted_calls: list[tuple[str, str]] = []
+
+    async def fake_list():
+        return list(fake_backups)
+
+    async def fake_sup_req(_sess, method, path, **_kwargs):
+        deleted_calls.append((method, path))
+        return 200, {"result": "ok"}
+
+    mgr._list_supervisor_backups = fake_list  # type: ignore[method-assign]
+    drive_mgr._sup_req = fake_sup_req  # type: ignore[method-assign]
+
+    pruned = asyncio.run(mgr.prune_local_full_backups(2))
+    assert len(pruned) == 1
+    assert deleted_calls == [("DELETE", "/backups/full_old")]
+
+
+def test_ha_backup_api_roundtrip(tmp_path, monkeypatch):
+    """Test GET/POST /api/ha/backup/config roundtrip on TestClient."""
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("HA_TOKEN", raising=False)
+    monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+
+    from app.main import app, runtime
+
+    client = TestClient(app)
+    res_get = client.get("/api/ha/backup/config")
+    assert res_get.status_code == 200
+    body = res_get.json()
+    assert body["config"]["enabled"] is True
+    assert body["config"]["interval"] == "weekly"
+    assert body["config"]["weekday"] == "monday"
+    assert body["config"]["time"] == "03:00"
+    assert body["config"]["max_local_backups"] == 2
+    assert body["config"]["max_drive_backups"] == 5
+
+    res_post = client.post(
+        "/api/ha/backup/config",
+        json={
+            "enabled": True,
+            "interval": "monthly",
+            "weekday": "friday",
+            "day_of_month": 10,
+            "time": "02:30",
+            "max_local_backups": 3,
+            "max_drive_backups": 6,
+        },
+    )
+    assert res_post.status_code == 200
+    body2 = res_post.json()
+    assert body2["config"]["interval"] == "monthly"
+    assert body2["config"]["day_of_month"] == 10
+    assert body2["config"]["time"] == "02:30"
+    assert body2["config"]["max_local_backups"] == 3
+    assert body2["config"]["max_drive_backups"] == 6
+    assert "next_run_label" in body2["next_run"]
+    assert runtime.ha_full_backup.get_config()["max_drive_backups"] == 6
+
+
+
 
 
 
