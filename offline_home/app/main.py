@@ -158,6 +158,12 @@ class HaImportExecuteRequest(BaseModel):
     timezone_identifier: str = "Europe/Berlin"
 
 
+class ViCarePyViCareExportRequest(BaseModel):
+    username: str
+    password: str
+    client_id: str
+
+
 class RecordingTriggerRequest(BaseModel):
     camera_id: str
     duration_seconds: int | None = None
@@ -777,6 +783,26 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 ha_client=runtime.ha_client,
                 backup_root=runtime.energy_portal.backup_root,
                 db=runtime.energy_portal.db,
+                ha_config_dir=runtime.settings.ha_config_dir,
+                vitocal_history_store=runtime.controllers.vitocal_history,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", "result": res}
+
+    @application.post("/api/energy/migration/vicare-pyvicare")
+    async def run_vicare_pyvicare_api(body: ViCarePyViCareExportRequest) -> dict[str, Any]:
+        from .cloud_migration import export_vicare_pyvicare
+
+        # Credentials live strictly in memory/subprocess env (never logged or persisted)
+        try:
+            res = await export_vicare_pyvicare(
+                username=body.username,
+                password=body.password,
+                client_id=body.client_id,
+                backup_root=runtime.energy_portal.backup_root,
+                db=runtime.energy_portal.db,
+                ha_client=runtime.ha_client,
                 ha_config_dir=runtime.settings.ha_config_dir,
                 vitocal_history_store=runtime.controllers.vitocal_history,
             )

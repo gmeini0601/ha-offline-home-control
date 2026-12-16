@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.35.2
+- **Direkter `PyViCare`-Export in isolierter `.venv` (`/share/cloud-backup/vicare/.venv`) & vollständige Zeitreihen-Sicherung (`cloud_migration.py`, `energy_db.py`, `main.py`):**
+  - Neuer Endpunkt `POST /api/energy/migration/vicare-pyvicare` legt eine isolierte Python-`.venv` mit `PyViCare` an, meldet sich über temporäre Umgebungsvariablen (`VICARE_USER`, `VICARE_PASS`, `VICARE_CLIENT_ID` — niemals gespeichert/geloggt) an, sichert `fetch_all_features()` vollständig als `vicare_full_snapshot.json` und exportiert alle `day`/`week`/`month`/`year`-Zeitreihen, Summen und Zählerstände nach `vicare_historie_zeitreihen.csv` sowie in die neue SQLite-Tabelle `vitocal_timeseries` + `vitocal_daily/monthly/yearly` und aktualisiert die HA-Langzeitstatistik-Importdatei.
+  - Solar.web 5-Minuten-Resume überspringt jetzt bereits importierte Tages-/Monatsläufe sofort.
+
 ## 1.35.0
 - **Solar.web- & ViCare-Klon in Offline Home Control („⚡ Energie & Heizung“) inkl. Cloud-Migration & `open3e`-CAN-Vorbereitung (`energy_db.py`, `cloud_migration.py`, `vitocal_provider.py`, `energy_portal.py`, `energy_portal.js`, `main.py`, `index.html`, `app.js`, `styles.css`, `help_registry.py`):**
   - **Neues persistentes SQLite-Langzeitarchiv (`/share/cloud-backup/energy_history.db`):** Speichert 5-Minuten-Kurven, Tages-, Monats- und Jahresbilanzen für PV/Solar.web und Vitocal/ViCare sowie konfigurierbare Stromtarif-Zeiträume — inklusive automatischem lokalen 5-Minuten-Hintergrund-Sampler.

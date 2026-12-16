@@ -10828,6 +10828,58 @@ def test_energy_db_tariffs_and_portal_payloads(tmp_path: Path) -> None:
     assert portal.vitocal_provider.mode == "open3e_mqtt"
 
 
+def test_pyvicare_snapshot_timeseries_and_db_ingest(tmp_path: Path) -> None:
+    from app.cloud_migration import ingest_pyvicare_snapshot_into_db
+    from app.energy_db import EnergyHistoryDB
+
+    db = EnergyHistoryDB(tmp_path / "energy_history.db")
+    fake_snap = {
+        "devices": [
+            {
+                "device": {"id": "0", "model": "E3_Vitocal_16"},
+                "features": {
+                    "data": [
+                        {
+                            "feature": "heating.power.consumption.heating",
+                            "properties": {
+                                "day": {"value": [12.5, 14.0], "unit": "kilowattHour"},
+                                "dayValueReadAt": {"value": "2026-12-16T12:00:00Z"},
+                                "month": {"value": [315.1, 416.6], "unit": "kilowattHour"},
+                                "monthValueReadAt": {"value": "2026-12-16T12:00:00Z"},
+                                "year": {"value": [3200.0, 3100.0], "unit": "kilowattHour"},
+                                "yearValueReadAt": {"value": "2026-12-16T12:00:00Z"},
+                            },
+                        },
+                        {
+                            "feature": "heating.heat.production.summary.heating",
+                            "properties": {
+                                "currentMonth": {"value": 1102.1, "unit": "kilowattHour"},
+                                "lastMonth": {"value": 1497.9, "unit": "kilowattHour"},
+                                "currentYear": {"value": 11000.0, "unit": "kilowattHour"},
+                            },
+                        },
+                        {
+                            "feature": "heating.compressors.0.statistics",
+                            "properties": {
+                                "hours": {"value": 4002, "unit": "hour"},
+                                "starts": {"value": 2062, "unit": ""},
+                            },
+                        },
+                    ]
+                },
+            }
+        ]
+    }
+    res = ingest_pyvicare_snapshot_into_db(snapshot=fake_snap, vc_dir=tmp_path, db=db)
+    assert (tmp_path / "vicare_historie_zeitreihen.csv").is_file()
+    assert res["meta"]["total_rows"] >= 9
+    stats = db.stats_overview()
+    assert stats["vitocal_timeseries"]["count"] >= 9
+    assert stats["vitocal_daily"]["count"] >= 2
+    assert stats["vitocal_monthly"]["count"] >= 2
+
+
+
 
 
 

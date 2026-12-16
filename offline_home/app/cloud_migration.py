@@ -460,7 +460,7 @@ async def export_solarweb_history(
         all_series_names: set[str] = set()
 
         # 1) Monthly totals (year endpoint for each year)
-        if not include_5min or five_min_year is None:
+        if not include_5min:
             monthly_raw: dict[str, dict[str, tuple[float, str]]] = defaultdict(dict)
             for y in range(d0.year, d1.year + 1):
                 if progress_cb:
@@ -1261,3 +1261,482 @@ async def build_ha_import_tsv_files(
         json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     return report
+
+
+# ── Direct PyViCare Export in Isolated .venv ──────────────────────────────────
+
+_PYVICARE_RUNNER_SCRIPT = r'''#!/usr/bin/env python3
+"""Credential-free PyViCare exporter (reads VICARE_USER/VICARE_PASS/VICARE_CLIENT_ID from env only)."""
+import json
+import os
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from PyViCare.PyViCare import PyViCare
+
+
+def main() -> None:
+    user = os.environ.get("VICARE_USER", "").strip()
+    pwd = os.environ.get("VICARE_PASS", "").strip()
+    cid = os.environ.get("VICARE_CLIENT_ID", "").strip()
+    out_path = Path(os.environ.get("VICARE_SNAPSHOT_OUT", "vicare_full_snapshot.json"))
+    if not (user and pwd and cid):
+        raise SystemExit("VICARE_USER, VICARE_PASS und VICARE_CLIENT_ID muessen als Env-Vars gesetzt sein.")
+
+    tmp_fd, tmp_token = tempfile.mkstemp(prefix="pyvicare_tok_", suffix=".json")
+    os.close(tmp_fd)
+    try:
+        os.unlink(tmp_token)
+    except OSError:
+        pass
+
+    try:
+        vicare = PyViCare()
+        vicare.initWithCredentials(user, pwd, cid, tmp_token)
+        devices_out = []
+        for idx, dev in enumerate(vicare.devices):
+            info = {
+                "index": idx,
+                "id": getattr(dev, "device_id", None) or (dev.getId() if hasattr(dev, "getId") else str(idx)),
+                "model": dev.getModel() if hasattr(dev, "getModel") else getattr(dev, "device_model", ""),
+                "device_type": dev.getDeviceType() if hasattr(dev, "getDeviceType") else getattr(dev, "device_type", ""),
+                "online": dev.isOnline() if hasattr(dev, "isOnline") else None,
+                "roles": list(dev.getRoles()) if hasattr(dev, "getRoles") else list(getattr(dev, "roles", []) or []),
+            }
+            features_payload = None
+            err_msg = None
+            try:
+                try:
+                    features_payload = dev.service.fetch_all_features(dev.accessor)
+                except TypeError:
+                    features_payload = dev.service.fetch_all_features()
+            except Exception as exc:
+                err_msg = f"{type(exc).__name__}: {exc}"
+            devices_out.append({
+                "device": info,
+                "features": features_payload,
+                "error": err_msg,
+            })
+
+        snapshot = {
+            "exported_at_utc": datetime.now(timezone.utc).isoformat(),
+            "device_count": len(devices_out),
+            "devices": devices_out,
+        }
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_out = out_path.with_suffix(".json.tmp")
+        tmp_out.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_out, out_path)
+        print(json.dumps({"status": "ok", "device_count": len(devices_out), "snapshot": str(out_path)}))
+    finally:
+        try:
+            if os.path.exists(tmp_token):
+                os.unlink(tmp_token)
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def _shift_ym_local(year: int, month: int, delta_months: int) -> tuple[int, int]:
+    total = (year * 12 + (month - 1)) + delta_months
+    return divmod(total, 12)[0], (total % 12) + 1
+
+
+def extract_pyvicare_timeseries(
+    snapshot: dict[str, Any],
+    *,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Parse a full PyViCare `fetch_all_features()` snapshot into normalized timeseries rows + summary."""
+    from .vitocal_history import _collect_vicare_features, _parse_iso_to_berlin, _prop_val
+
+    ref_now = (now or datetime.now(BERLIN_TZ)).astimezone(BERLIN_TZ)
+    feats = _collect_vicare_features(snapshot)
+    rows: list[dict[str, Any]] = []
+    gran_counts: dict[str, int] = defaultdict(int)
+
+    # 1) Extract EVERY day / week / month / year array from EVERY feature property
+    array_specs = (
+        ("day", "dayValueReadAt"),
+        ("week", "weekValueReadAt"),
+        ("month", "monthValueReadAt"),
+        ("year", "yearValueReadAt"),
+    )
+    summary_props = (
+        "currentDay",
+        "lastSevenDays",
+        "currentMonth",
+        "lastMonth",
+        "currentYear",
+        "lastYear",
+    )
+
+    for fname, props in sorted(feats.items()):
+        if not isinstance(props, dict):
+            continue
+
+        # Array time-series (day, week, month, year)
+        for gran, read_at_key in array_specs:
+            p_obj = props.get(gran)
+            if not isinstance(p_obj, dict):
+                continue
+            vals = p_obj.get("value")
+            if not isinstance(vals, list) or not vals:
+                continue
+            unit = str(p_obj.get("unit") or "")
+            raw_read = _prop_val(props, read_at_key) or _prop_val(props, "timestamp")
+            anchor_dt = _parse_iso_to_berlin(raw_read) or ref_now
+            read_at_str = str(raw_read or anchor_dt.isoformat())
+
+            for idx, v in enumerate(vals):
+                num = _f(v, 4)
+                if num is None:
+                    continue
+                if gran == "day":
+                    pkey = (anchor_dt.date() - timedelta(days=idx)).isoformat()
+                elif gran == "week":
+                    w_dt = anchor_dt.date() - timedelta(weeks=idx)
+                    iso_y, iso_w, _ = w_dt.isocalendar()
+                    pkey = f"{iso_y:04d}-W{iso_w:02d}"
+                elif gran == "month":
+                    yy, mm = _shift_ym_local(anchor_dt.year, anchor_dt.month, -idx)
+                    pkey = f"{yy:04d}-{mm:02d}"
+                else:
+                    pkey = f"{anchor_dt.year - idx:04d}"
+
+                rows.append(
+                    {
+                        "feature": fname,
+                        "property": gran,
+                        "granularity": gran,
+                        "period_key": pkey,
+                        "value": num,
+                        "unit": unit,
+                        "read_at": read_at_str,
+                        "source": "pyvicare",
+                    }
+                )
+                gran_counts[gran] += 1
+
+        # Summary scalar properties (currentDay / currentMonth / lastMonth / currentYear / lastYear)
+        for sp in summary_props:
+            p_obj = props.get(sp)
+            if not isinstance(p_obj, dict):
+                continue
+            num = _f(p_obj.get("value"), 4)
+            if num is None:
+                continue
+            unit = str(p_obj.get("unit") or "")
+            if sp == "currentDay":
+                pkey = ref_now.date().isoformat()
+            elif sp == "currentMonth":
+                pkey = f"{ref_now.year:04d}-{ref_now.month:02d}"
+            elif sp == "lastMonth":
+                yy, mm = _shift_ym_local(ref_now.year, ref_now.month, -1)
+                pkey = f"{yy:04d}-{mm:02d}"
+            elif sp == "currentYear":
+                pkey = f"{ref_now.year:04d}"
+            elif sp == "lastYear":
+                pkey = f"{ref_now.year - 1:04d}"
+            else:
+                pkey = f"{ref_now.date().isoformat()}_{sp}"
+            rows.append(
+                {
+                    "feature": fname,
+                    "property": sp,
+                    "granularity": "summary",
+                    "period_key": pkey,
+                    "value": num,
+                    "unit": unit,
+                    "read_at": ref_now.isoformat(),
+                    "source": "pyvicare",
+                }
+            )
+            gran_counts["summary"] += 1
+
+        # Absolute lifetime counters & live sensors (compressor hours/starts, rod hours/starts, SCOP, temperatures)
+        if any(
+            kw in fname
+            for kw in (
+                "compressor",
+                "heatingRod",
+                "scop",
+                "sensors.temperature",
+                "sensors.pressure",
+                "sensors.volumetricFlow",
+                "power.consumption",
+                "heat.production",
+            )
+        ):
+            for pk, pv in props.items():
+                if pk in ("day", "week", "month", "year", *summary_props):
+                    continue
+                if not isinstance(pv, dict):
+                    continue
+                num = _f(pv.get("value"), 4)
+                if num is None:
+                    continue
+                rows.append(
+                    {
+                        "feature": fname,
+                        "property": pk,
+                        "granularity": "counter",
+                        "period_key": ref_now.date().isoformat(),
+                        "value": num,
+                        "unit": str(pv.get("unit") or ""),
+                        "read_at": ref_now.isoformat(),
+                        "source": "pyvicare",
+                    }
+                )
+                gran_counts["counter"] += 1
+
+    # Deduplicate by (feature, property, granularity, period_key)
+    dedup: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    for r in rows:
+        dedup[(r["feature"], r["property"], r["granularity"], r["period_key"])] = r
+    clean_rows = sorted(
+        dedup.values(),
+        key=lambda r: (r["granularity"], r["feature"], r["property"], r["period_key"]),
+    )
+    meta = {
+        "feature_count": len(feats),
+        "total_rows": len(clean_rows),
+        "by_granularity": dict(gran_counts),
+        "heat_production_features": sorted(
+            f for f in feats.keys() if "heat.production" in f or "heatingRod" in f
+        ),
+        "power_consumption_features": sorted(
+            f for f in feats.keys() if "power.consumption" in f
+        ),
+    }
+    return clean_rows, meta
+
+
+def ingest_pyvicare_snapshot_into_db(
+    *,
+    snapshot: dict[str, Any],
+    vc_dir: Path,
+    db: EnergyHistoryDB,
+    vitocal_history_store: Any = None,
+) -> dict[str, Any]:
+    """Write `vicare_historie_zeitreihen.csv` and merge all parsed ViCare data into SQLite + vitocal_history."""
+    ts_rows, meta = extract_pyvicare_timeseries(snapshot)
+
+    # 1) Write vicare_historie_zeitreihen.csv
+    csv_path = vc_dir / "vicare_historie_zeitreihen.csv"
+    tmp_csv = csv_path.with_suffix(".csv.tmp")
+    cols = ["granularity", "period_key", "feature", "property", "value", "unit", "read_at", "source"]
+    with tmp_csv.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(cols)
+        for r in ts_rows:
+            w.writerow([r[c] for c in cols])
+    tmp_csv.replace(csv_path)
+
+    # 2) Store all rows in SQLite `vitocal_timeseries`
+    db.upsert_vitocal_timeseries(ts_rows)
+
+    # 3) Merge into vitocal_daily / vitocal_monthly / vitocal_yearly via standard parser + array extractor
+    parsed = parse_vicare_diagnostics(snapshot)
+    if parsed:
+        if vitocal_history_store is not None:
+            vitocal_history_store.merge_snapshot(parsed)
+            vitocal_history_store.save_sync()
+        m_rows = [
+            {
+                "ym": ym,
+                "elec_heating_kwh": mrec.get("elec_heating"),
+                "elec_dhw_kwh": mrec.get("elec_dhw"),
+                "elec_total_kwh": mrec.get("elec_total"),
+                "heat_heating_kwh": mrec.get("heat_heating"),
+                "heat_dhw_kwh": mrec.get("heat_dhw"),
+                "heat_total_kwh": mrec.get("heat_total"),
+                "rod_kwh": mrec.get("rod_total"),
+                "cop": mrec.get("cop"),
+                "source": "pyvicare",
+            }
+            for ym, mrec in (parsed.get("months") or {}).items()
+        ]
+        db.upsert_vitocal_monthly(m_rows)
+        y_rows = [
+            {
+                "year": yr,
+                "elec_heating_kwh": yrec.get("elec_heating"),
+                "elec_dhw_kwh": yrec.get("elec_dhw"),
+                "elec_total_kwh": yrec.get("elec_total"),
+                "heat_heating_kwh": yrec.get("heat_heating"),
+                "heat_dhw_kwh": yrec.get("heat_dhw"),
+                "heat_total_kwh": yrec.get("heat_total"),
+                "rod_kwh": yrec.get("rod_total"),
+                "jaz": yrec.get("jaz"),
+                "source": "pyvicare",
+            }
+            for yr, yrec in (parsed.get("years") or {}).items()
+        ]
+        db.upsert_vitocal_yearly(y_rows)
+
+    # Also merge day/month/year arrays for heat.production.* & power.consumption.* directly from ts_rows
+    daily_map: dict[str, dict[str, Any]] = defaultdict(dict)
+    monthly_map: dict[str, dict[str, Any]] = defaultdict(dict)
+    yearly_map: dict[str, dict[str, Any]] = defaultdict(dict)
+
+    feature_field_map = {
+        "heating.power.consumption.heating": "elec_heating_kwh",
+        "heating.power.consumption.dhw": "elec_dhw_kwh",
+        "heating.power.consumption.total": "elec_total_kwh",
+        "heating.heat.production.heating": "heat_heating_kwh",
+        "heating.heat.production.dhw": "heat_dhw_kwh",
+        "heating.heat.production.total": "heat_total_kwh",
+        "heating.heatingRod.power.consumption.total": "rod_kwh",
+    }
+    for r in ts_rows:
+        fld = feature_field_map.get(r["feature"])
+        if not fld:
+            continue
+        if r["granularity"] == "day" and len(r["period_key"]) == 10:
+            daily_map[r["period_key"]][fld] = r["value"]
+        elif r["granularity"] == "month" and len(r["period_key"]) == 7:
+            monthly_map[r["period_key"]][fld] = r["value"]
+        elif r["granularity"] == "year" and len(r["period_key"]) == 4:
+            yearly_map[r["period_key"]][fld] = r["value"]
+
+    if daily_map:
+        db.upsert_vitocal_daily([{"date": k, "source": "pyvicare", **v} for k, v in sorted(daily_map.items())])
+    if monthly_map:
+        db.upsert_vitocal_monthly([{"ym": k, "source": "pyvicare", **v} for k, v in sorted(monthly_map.items())])
+    if yearly_map:
+        db.upsert_vitocal_yearly([{"year": k, "source": "pyvicare", **v} for k, v in sorted(yearly_map.items())])
+
+    return {
+        "csv_path": str(csv_path),
+        "meta": meta,
+        "daily_merged": len(daily_map),
+        "monthly_merged": len(monthly_map),
+        "yearly_merged": len(yearly_map),
+    }
+
+
+async def export_vicare_pyvicare(
+    *,
+    username: str,
+    password: str,
+    client_id: str,
+    backup_root: Path,
+    db: EnergyHistoryDB,
+    ha_client: Any = None,
+    ha_config_dir: Path | None = None,
+    vitocal_history_store: Any = None,
+) -> dict[str, Any]:
+    """Create isolated .venv under `<backup_root>/vicare/.venv`, run PyViCare export, and ingest into SQLite & HA TSV."""
+    import os
+    import sys
+
+    vc_dir = backup_root / "vicare"
+    vc_dir.mkdir(parents=True, exist_ok=True)
+    venv_dir = vc_dir / ".venv"
+    venv_py = venv_dir / "bin" / "python"
+    venv_pip = venv_dir / "bin" / "pip"
+    script_path = vc_dir / "pyvicare_export.py"
+    snapshot_path = vc_dir / "vicare_full_snapshot.json"
+
+    async def _run_cmd(args: list[str], env: dict[str, str] | None = None, timeout: float = 180.0) -> tuple[int, str, str]:
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        try:
+            out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.communicate()
+            raise RuntimeError(f"Befehl Timeout nach {timeout:.0f}s: {' '.join(args[:3])}") from None
+        return (
+            int(proc.returncode or 0),
+            out_b.decode("utf-8", errors="replace").strip(),
+            err_b.decode("utf-8", errors="replace").strip(),
+        )
+
+    # 1) Create isolated venv if missing
+    venv_created = False
+    if not venv_py.is_file():
+        rc, _, err = await _run_cmd([sys.executable, "-m", "venv", str(venv_dir)], timeout=90.0)
+        if rc != 0:
+            # Fallback with --copies if filesystem restricts symlinks
+            rc2, _, err2 = await _run_cmd([sys.executable, "-m", "venv", "--copies", str(venv_dir)], timeout=90.0)
+            if rc2 != 0:
+                raise RuntimeError(f"Konnte .venv unter {venv_dir} nicht anlegen: {err} / {err2}")
+        venv_created = True
+
+    # 2) Ensure PyViCare is installed inside .venv
+    rc_chk, _, _ = await _run_cmd([str(venv_py), "-c", "import PyViCare"], timeout=20.0)
+    if rc_chk != 0:
+        rc_pip, _, err_pip = await _run_cmd(
+            [str(venv_pip), "install", "--no-cache-dir", "--prefer-binary", "PyViCare"],
+            timeout=180.0,
+        )
+        if rc_pip != 0:
+            raise RuntimeError(f"PyViCare Installation in .venv fehlgeschlagen: {err_pip[-500:]}")
+
+    # 3) Write credential-free runner script
+    script_path.write_text(_PYVICARE_RUNNER_SCRIPT, encoding="utf-8")
+
+    # 4) Execute runner with temporary env vars (NEVER logged or stored!)
+    run_env = dict(os.environ)
+    run_env["VICARE_USER"] = username
+    run_env["VICARE_PASS"] = password
+    run_env["VICARE_CLIENT_ID"] = client_id
+    run_env["VICARE_SNAPSHOT_OUT"] = str(snapshot_path)
+
+    rc_run, out_run, err_run = await _run_cmd([str(venv_py), str(script_path)], env=run_env, timeout=120.0)
+    if rc_run != 0 or not snapshot_path.is_file():
+        raise RuntimeError(f"PyViCare Export fehlgeschlagen (rc={rc_run}): {(err_run or out_run)[-600:]}")
+
+    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    ingest = ingest_pyvicare_snapshot_into_db(
+        snapshot=snapshot,
+        vc_dir=vc_dir,
+        db=db,
+        vitocal_history_store=vitocal_history_store,
+    )
+
+    res: dict[str, Any] = {
+        "venv_path": str(venv_dir),
+        "venv_created": venv_created,
+        "snapshot_path": str(snapshot_path),
+        "timeseries_csv_path": ingest["csv_path"],
+        "device_count": snapshot.get("device_count", 0),
+        "devices": [
+            {
+                "id": (d.get("device") or {}).get("id"),
+                "model": (d.get("device") or {}).get("model"),
+                "online": (d.get("device") or {}).get("online"),
+                "error": d.get("error"),
+                "feature_count": len(((d.get("features") or {}).get("data") or [])) if isinstance(d.get("features"), dict) else 0,
+            }
+            for d in (snapshot.get("devices") or [])
+        ],
+        "timeseries_meta": ingest["meta"],
+        "files": [str(snapshot_path), ingest["csv_path"]],
+    }
+    _export_vitocal_csvs(db, vc_dir, res)
+
+    # 5) Refresh HA delta import TSV with newly imported ViCare data if config dir is mounted
+    if ha_config_dir is not None:
+        res["ha_import_tsv"] = await build_ha_import_tsv_files(
+            db=db,
+            ha_client=ha_client,
+            ha_config_dir=ha_config_dir,
+            backup_root=backup_root,
+        )
+
+    db.log_migration("vicare_pyvicare", "ok", res)
+    return res
+

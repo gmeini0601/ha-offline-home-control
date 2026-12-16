@@ -240,6 +240,19 @@ class EnergyHistoryDB:
                         source TEXT NOT NULL DEFAULT 'vicare_cloud'
                     );
 
+                    CREATE TABLE IF NOT EXISTS vitocal_timeseries (
+                        feature TEXT NOT NULL,
+                        property TEXT NOT NULL,
+                        granularity TEXT NOT NULL,
+                        period_key TEXT NOT NULL,
+                        value REAL,
+                        unit TEXT NOT NULL DEFAULT '',
+                        read_at TEXT NOT NULL DEFAULT '',
+                        source TEXT NOT NULL DEFAULT 'pyvicare',
+                        PRIMARY KEY (feature, property, granularity, period_key)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_vitocal_ts_gran ON vitocal_timeseries(granularity, period_key);
+
                     CREATE TABLE IF NOT EXISTS migration_log (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         ts_utc TEXT NOT NULL,
@@ -807,6 +820,53 @@ class EnergyHistoryDB:
             finally:
                 conn.close()
 
+    def upsert_vitocal_timeseries(self, rows: list[dict[str, Any]]) -> int:
+        if not rows:
+            return 0
+        payload = []
+        for r in rows:
+            feat = str(r.get("feature") or "").strip()
+            prop = str(r.get("property") or "").strip()
+            gran = str(r.get("granularity") or "").strip()
+            pkey = str(r.get("period_key") or "").strip()
+            val = _f(r.get("value"), 4)
+            if not (feat and prop and gran and pkey) or val is None:
+                continue
+            payload.append(
+                (
+                    feat,
+                    prop,
+                    gran,
+                    pkey,
+                    val,
+                    str(r.get("unit") or ""),
+                    str(r.get("read_at") or ""),
+                    str(r.get("source") or "pyvicare"),
+                )
+            )
+        if not payload:
+            return 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.executemany(
+                    """
+                    INSERT INTO vitocal_timeseries (
+                        feature, property, granularity, period_key, value, unit, read_at, source
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(feature, property, granularity, period_key) DO UPDATE SET
+                        value = excluded.value,
+                        unit = CASE WHEN excluded.unit != '' THEN excluded.unit ELSE vitocal_timeseries.unit END,
+                        read_at = CASE WHEN excluded.read_at != '' THEN excluded.read_at ELSE vitocal_timeseries.read_at END,
+                        source = excluded.source
+                    """,
+                    payload,
+                )
+                conn.commit()
+                return len(payload)
+            finally:
+                conn.close()
+
     def log_migration(self, source: str, status: str, details: dict[str, Any]) -> None:
         ts = datetime.now(timezone.utc).isoformat()
         with self._lock:
@@ -1180,6 +1240,7 @@ class EnergyHistoryDB:
                     ("vitocal_daily", "date"),
                     ("vitocal_monthly", "ym"),
                     ("vitocal_yearly", "year"),
+                    ("vitocal_timeseries", "period_key"),
                 ):
                     r = conn.execute(
                         f"SELECT COUNT(*) AS cnt, MIN({col}) AS first_k, MAX({col}) AS last_k FROM {tbl}"
@@ -1211,7 +1272,7 @@ class EnergyHistoryDB:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    "SELECT DISTINCT date_local FROM solar_5min ORDER BY date_local DESC LIMIT 1850"
+                    "SELECT DISTINCT date_local FROM solar_5min ORDER BY date_local DESC LIMIT 10000"
                 ).fetchall()
                 return [str(r[0]) for r in rows]
             finally:

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.35.2
+- **Direkter `PyViCare`-Export in isolierter `.venv` (`cloud_migration.py`, `energy_db.py`, `main.py`):** Sichert `fetch_all_features()` komplett als `vicare_full_snapshot.json`, exportiert alle `day`/`week`/`month`/`year`-Arrays und Gesamtzähler nach `vicare_historie_zeitreihen.csv` und verankert alle Zeitreihen in SQLite (`vitocal_timeseries`, `vitocal_daily/monthly/yearly`) sowie der HA-Import-TSV.
+
 ## 1.35.0
 - **⚡ Energie & Heizung — Solar.web-Klon (100 % lokal) & ViCare/Vitocal-Klon (`energy_db.py`, `cloud_migration.py`, `vitocal_provider.py`, `energy_portal.py`, `energy_portal.js`):**
   - 5-Knoten-Live-Energiefluss (PV 22 kWp, GEN24, BYD 20 kWh, Stromnetz, Haus mit Vitocal & Wattpilot 1/2), historische Charts (`Tag` / `Monat` / `Jahr` / `Gesamt`), konfigurierbare Stromtarif-Zeiträume (EUR-Ertrag) und automatische lokale 5-Minuten-Aufzeichnung in `/share/cloud-backup/energy_history.db`.
