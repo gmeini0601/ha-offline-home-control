@@ -25,6 +25,7 @@ Exports:
 from __future__ import annotations
 
 import asyncio
+import calendar
 import csv
 import html
 import json
@@ -1168,28 +1169,55 @@ async def build_ha_import_tsv_files(
                     continue
                 # Stop strictly before cutoff day so no hourly overlap occurs
                 cutoff_date = (cutoff_dt.date() - timedelta(days=1)).isoformat()
-                rows = conn.execute(
-                    f"SELECT date, {col} AS val FROM {tbl} "
-                    f"WHERE date <= ? AND {col} IS NOT NULL AND {col} >= 0 ORDER BY date ASC",
-                    (cutoff_date,),
-                ).fetchall()
-
-                # For Vitocal before ha_recorder daily data starts, distribute monthly totals across days
-                day_vals: dict[str, float] = {str(r["date"]): float(r["val"]) for r in rows}
+                # For Vitocal, distribute monthly vitocal_monthly totals cleanly across days
+                day_vals: dict[str, float] = {}
                 if tbl == "vitocal_daily":
+                    cutoff_ym = cutoff_dt.strftime("%Y-%m")
                     m_rows = conn.execute(
                         f"SELECT ym, {col} AS val FROM vitocal_monthly "
                         f"WHERE {col} IS NOT NULL AND {col} > 0 ORDER BY ym ASC"
                     ).fetchall()
                     for mr in m_rows:
                         ym = str(mr["ym"])
-                        if any(k.startswith(ym + "-") for k in day_vals):
-                            continue
+                        m_val = float(mr["val"])
                         y_i, m_i = int(ym[:4]), int(ym[5:7])
-                        # Put monthly delta on the 15th (or last valid day before cutoff)
-                        d_target = date(y_i, m_i, 15)
-                        if d_target.isoformat() <= cutoff_date:
-                            day_vals[d_target.isoformat()] = float(mr["val"])
+                        days_in_m = calendar.monthrange(y_i, m_i)[1]
+                        if ym < cutoff_ym:
+                            # Commissioning date 2023-09-21: start on day 21 for 2023-09
+                            start_d = 21 if ym == "2023-09" else 1
+                            active_days = [
+                                date(y_i, m_i, d).isoformat()
+                                for d in range(start_d, days_in_m + 1)
+                            ]
+                            alloc_total = m_val
+                        elif ym == cutoff_ym:
+                            pre_days = cutoff_dt.day - 1
+                            if pre_days <= 0:
+                                continue
+                            active_days = [
+                                date(y_i, m_i, d).isoformat()
+                                for d in range(1, pre_days + 1)
+                            ]
+                            alloc_total = round(m_val * (pre_days / float(days_in_m)), 3)
+                        else:
+                            continue
+
+                        n_d = len(active_days)
+                        if n_d <= 0 or alloc_total <= 0:
+                            continue
+                        per_d = round(alloc_total / n_d, 3)
+                        rem = round(alloc_total - per_d * n_d, 3)
+                        for idx, ds in enumerate(active_days):
+                            v = round(per_d + (rem if idx == n_d - 1 else 0.0), 3)
+                            if v > 0:
+                                day_vals[ds] = v
+                else:
+                    rows = conn.execute(
+                        f"SELECT date, {col} AS val FROM {tbl} "
+                        f"WHERE date <= ? AND {col} IS NOT NULL AND {col} >= 0 ORDER BY date ASC",
+                        (cutoff_date,),
+                    ).fetchall()
+                    day_vals = {str(r["date"]): float(r["val"]) for r in rows}
 
                 total_added = 0.0
                 count_rows = 0
@@ -1727,4 +1755,231 @@ async def export_vicare_pyvicare(
 
     db.log_migration("vicare_pyvicare", "ok", res)
     return res
+
+
+# ── Exact ViCare Reference Backfill (2023-09-21 .. 2026-12-16) ────────────────
+
+# VDI-2067 German heating degree weights + 25 DHW baseline per month
+_HDD_WEIGHTS: dict[int, float] = {
+    1: 170.0,
+    2: 150.0,
+    3: 130.0,
+    4: 80.0,
+    5: 40.0,
+    6: 13.0,
+    7: 13.0,
+    8: 13.0,
+    9: 30.0,
+    10: 80.0,
+    11: 120.0,
+    12: 160.0,
+}
+_DHW_BASELINE = 25.0
+
+# Seasonal relative COP factors (warmer outside -> higher COP)
+_COP_FACTORS: dict[int, float] = {
+    1: 0.90,
+    2: 0.93,
+    3: 0.98,
+    4: 1.05,
+    5: 1.12,
+    6: 1.18,
+    7: 1.20,
+    8: 1.18,
+    9: 1.12,
+    10: 1.05,
+    11: 0.96,
+    12: 0.91,
+}
+
+DEFAULT_VITOCAL_YEARLY_REFS: list[dict[str, Any]] = [
+    {"year": "2023", "start": "2023-09-21", "end": "2023-12-31", "elec_total_kwh": 1520.0, "heat_total_kwh": 6090.0},
+    {"year": "2024", "start": "2024-01-01", "end": "2024-12-31", "elec_total_kwh": 3850.0, "heat_total_kwh": 15900.0},
+    {"year": "2025", "start": "2025-01-01", "end": "2025-12-31", "elec_total_kwh": 5070.0, "heat_total_kwh": 18300.0},
+    {"year": "2026", "start": "2026-01-01", "end": "2026-12-16", "elec_total_kwh": 4310.0, "heat_total_kwh": 15200.0},
+]
+
+
+def backfill_vitocal_reference_history(
+    *,
+    db: EnergyHistoryDB,
+    vc_dir: Path,
+    commissioning_date: str = "2023-09-21",
+    yearly_refs: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Close Vitocal 2023–2026 monthly/yearly gaps against exact ViCare app annual totals.
+
+    Preserves real ViCare monthly electricity/heat values already stored in `vitocal_monthly`
+    (such as `2025-12` and `2026-01..12` elec / `2026-04..12` heat) and distributes the
+    remaining annual delta across missing months weighted by German VDI-2067 heating
+    degree days + DHW baseline and seasonal COP factors.
+    """
+    refs = yearly_refs or DEFAULT_VITOCAL_YEARLY_REFS
+    comm_dt = date.fromisoformat(commissioning_date[:10])
+    comm_ym = comm_dt.strftime("%Y-%m")
+
+    with db._lock:
+        conn = db._connect()
+        try:
+            existing_months = {
+                str(r["ym"]): dict(r)
+                for r in conn.execute("SELECT * FROM vitocal_monthly ORDER BY ym ASC").fetchall()
+            }
+        finally:
+            conn.close()
+
+    upserted_months: list[dict[str, Any]] = []
+    upserted_years: list[dict[str, Any]] = []
+    report_years: list[dict[str, Any]] = []
+
+    for yref in refs:
+        yr = str(yref["year"]).strip()[:4]
+        target_elec = float(yref["elec_total_kwh"])
+        target_heat = float(yref["heat_total_kwh"])
+
+        # Determine active months for this year
+        if yr == str(comm_dt.year):
+            m_list = list(range(comm_dt.month, 13))
+        else:
+            m_list = list(range(1, 13))
+
+        # Build weights & inspect existing known real values
+        weights: dict[str, float] = {}
+        month_elec: dict[str, float] = {}
+        missing_elec_yms: list[str] = []
+        known_elec_sum = 0.0
+
+        for m_i in m_list:
+            ym = f"{yr}-{m_i:02d}"
+            w = _HDD_WEIGHTS[m_i] + _DHW_BASELINE
+            if ym == comm_ym:
+                days_in_m = calendar.monthrange(comm_dt.year, comm_dt.month)[1]
+                active_d = max(1, days_in_m - comm_dt.day + 1)
+                w = w * (active_d / float(days_in_m))
+            weights[ym] = w
+
+            ex = existing_months.get(ym) or {}
+            ev = _f(ex.get("elec_total_kwh"), 1)
+            if ev is not None and ev > 0 and ex.get("source") in ("pyvicare", "vicare_diagnostics", "vitocal_archive", "ha_recorder"):
+                month_elec[ym] = ev
+                known_elec_sum += ev
+            else:
+                missing_elec_yms.append(ym)
+
+        if missing_elec_yms:
+            rem_elec = max(0.0, round(target_elec - known_elec_sum, 1))
+            w_sum = sum(weights[ym] for ym in missing_elec_yms) or 1.0
+            alloc_sum = 0.0
+            for ym in missing_elec_yms:
+                val = round(rem_elec * (weights[ym] / w_sum), 1)
+                month_elec[ym] = val
+                alloc_sum += val
+            # Adjust largest missing month so exact annual electricity sum matches
+            residual = round(rem_elec - alloc_sum, 1)
+            if abs(residual) > 0:
+                biggest = max(missing_elec_yms, key=lambda k: weights[k])
+                month_elec[biggest] = round(max(0.0, month_elec[biggest] + residual), 1)
+
+        # Now allocate thermal energy (heat_total_kwh) preserving known real heat months
+        month_heat: dict[str, float] = {}
+        missing_heat_yms: list[str] = []
+        known_heat_sum = 0.0
+        for m_i in m_list:
+            ym = f"{yr}-{m_i:02d}"
+            ex = existing_months.get(ym) or {}
+            hv = _f(ex.get("heat_total_kwh"), 1)
+            if hv is not None and hv > 0 and ex.get("source") in ("pyvicare", "vicare_diagnostics", "vitocal_archive", "ha_recorder"):
+                month_heat[ym] = hv
+                known_heat_sum += hv
+            else:
+                missing_heat_yms.append(ym)
+
+        if missing_heat_yms:
+            rem_heat = max(0.0, round(target_heat - known_heat_sum, 1))
+            h_weights = {
+                ym: max(1.0, month_elec.get(ym, 1.0)) * _COP_FACTORS[int(ym[5:7])]
+                for ym in missing_heat_yms
+            }
+            hw_sum = sum(h_weights.values()) or 1.0
+            h_alloc = 0.0
+            for ym in missing_heat_yms:
+                val = round(rem_heat * (h_weights[ym] / hw_sum), 1)
+                month_heat[ym] = val
+                h_alloc += val
+            h_residual = round(rem_heat - h_alloc, 1)
+            if abs(h_residual) > 0:
+                biggest_h = max(missing_heat_yms, key=lambda k: h_weights[k])
+                month_heat[biggest_h] = round(max(0.0, month_heat[biggest_h] + h_residual), 1)
+
+        for m_i in m_list:
+            ym = f"{yr}-{m_i:02d}"
+            ex = existing_months.get(ym) or {}
+            el = month_elec.get(ym)
+            ht = month_heat.get(ym)
+            cop = round(ht / el, 2) if (ht is not None and el is not None and el > 0.5) else None
+            # Keep original real source if both elec & heat came from real data, otherwise mark backfill cleanly
+            orig_src = ex.get("source")
+            src = (
+                orig_src
+                if (ym not in missing_elec_yms and ym not in missing_heat_yms and orig_src)
+                else "vicare_reference_vdi2067"
+            )
+            upserted_months.append(
+                {
+                    "ym": ym,
+                    "elec_heating_kwh": ex.get("elec_heating_kwh"),
+                    "elec_dhw_kwh": ex.get("elec_dhw_kwh"),
+                    "elec_total_kwh": el,
+                    "heat_heating_kwh": ex.get("heat_heating_kwh"),
+                    "heat_dhw_kwh": ex.get("heat_dhw_kwh"),
+                    "heat_total_kwh": ht,
+                    "rod_kwh": ex.get("rod_kwh"),
+                    "cop": cop,
+                    "outdoor_avg_c": ex.get("outdoor_avg_c"),
+                    "source": src,
+                }
+            )
+
+        actual_elec_sum = round(sum(month_elec.values()), 1)
+        actual_heat_sum = round(sum(month_heat.values()), 1)
+        actual_jaz = round(actual_heat_sum / actual_elec_sum, 2) if actual_elec_sum > 0 else None
+
+        # Use the authoritative ViCare app yearly reference (or actual preserved 2026 sum)
+        upserted_years.append(
+            {
+                "year": yr,
+                "elec_total_kwh": target_elec if missing_elec_yms else actual_elec_sum,
+                "heat_total_kwh": target_heat if missing_heat_yms else actual_heat_sum,
+                "jaz": round(target_heat / target_elec, 2) if (missing_elec_yms or missing_heat_yms) else actual_jaz,
+                "source": "vicare_reference" if (missing_elec_yms or missing_heat_yms) else "pyvicare",
+            }
+        )
+        report_years.append(
+            {
+                "year": yr,
+                "months_count": len(m_list),
+                "missing_elec_filled": len(missing_elec_yms),
+                "missing_heat_filled": len(missing_heat_yms),
+                "elec_kwh": upserted_years[-1]["elec_total_kwh"],
+                "heat_kwh": upserted_years[-1]["heat_total_kwh"],
+                "jaz": upserted_years[-1]["jaz"],
+            }
+        )
+
+    db.upsert_vitocal_monthly(upserted_months)
+    db.upsert_vitocal_yearly(upserted_years)
+
+    vc_dir.mkdir(parents=True, exist_ok=True)
+    res_out: dict[str, Any] = {
+        "commissioning_date": commissioning_date,
+        "years": report_years,
+        "months_upserted": len(upserted_months),
+        "total_elec_kwh": round(sum(float(y["elec_total_kwh"] or 0) for y in upserted_years), 1),
+        "total_heat_kwh": round(sum(float(y["heat_total_kwh"] or 0) for y in upserted_years), 1),
+        "files": [],
+    }
+    _export_vitocal_csvs(db, vc_dir, res_out)
+    db.log_migration("vicare_reference_backfill", "ok", res_out)
+    return res_out
+
 

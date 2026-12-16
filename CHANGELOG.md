@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.35.4
+- **Vitocal 250-A Historien-Lückenschluss (21.09.2023–2026) & HA-Statistik-Import (`cloud_migration.py`, `main.py`):**
+  - Verteilte VDI-2067-Heizgradtage + Warmwasser-Basislast ergänzen fehlende Monate `2023-09..2025-11` (Strom) sowie `2023-09..2026-03` (Wärme) exakt auf die abgelesenen ViCare-Jahressummen (`2023: 1.520 / 6.090 kWh`, `2024: 3.850 / 15.900 kWh`, `2025: 5.070 / 18.300 kWh`, `2026: ~4.310 / ~15.200 kWh`) unter voller Erhaltung realer ViCare-Monatswerte.
+  - `build_ha_import_tsv_files()` verteilt jetzt beide Vitocal-Zähler (`energie_heute` & `warmeenergie_heute`) lückenlos und überschneidungsfrei bis zurück zum IBN-Datum `2023-09-21` in `ohc_history_delta_import.tsv`.
+
 ## 1.35.2
 - **Direkter `PyViCare`-Export in isolierter `.venv` (`/share/cloud-backup/vicare/.venv`) & vollständige Zeitreihen-Sicherung (`cloud_migration.py`, `energy_db.py`, `main.py`):**
   - Neuer Endpunkt `POST /api/energy/migration/vicare-pyvicare` legt eine isolierte Python-`.venv` mit `PyViCare` an, meldet sich über temporäre Umgebungsvariablen (`VICARE_USER`, `VICARE_PASS`, `VICARE_CLIENT_ID` — niemals gespeichert/geloggt) an, sichert `fetch_all_features()` vollständig als `vicare_full_snapshot.json` und exportiert alle `day`/`week`/`month`/`year`-Zeitreihen, Summen und Zählerstände nach `vicare_historie_zeitreihen.csv` sowie in die neue SQLite-Tabelle `vitocal_timeseries` + `vitocal_daily/monthly/yearly` und aktualisiert die HA-Langzeitstatistik-Importdatei.

@@ -10879,6 +10879,51 @@ def test_pyvicare_snapshot_timeseries_and_db_ingest(tmp_path: Path) -> None:
     assert stats["vitocal_monthly"]["count"] >= 2
 
 
+def test_vitocal_reference_backfill_and_tsv(tmp_path: Path) -> None:
+    from app.cloud_migration import backfill_vitocal_reference_history
+    from app.energy_db import EnergyHistoryDB
+
+    db = EnergyHistoryDB(tmp_path / "energy_history.db")
+    # Seed real Dec 2025 + full 2026 elec + 2026-04..12 heat to mimic live ViCare state
+    db.upsert_vitocal_monthly(
+        [
+            {"ym": "2025-12", "elec_total_kwh": 966.8, "source": "pyvicare"},
+            {"ym": "2026-01", "elec_total_kwh": 1240.4, "source": "pyvicare"},
+            {"ym": "2026-02", "elec_total_kwh": 767.0, "source": "pyvicare"},
+            {"ym": "2026-03", "elec_total_kwh": 549.7, "source": "pyvicare"},
+            {"ym": "2026-04", "elec_total_kwh": 268.5, "heat_total_kwh": 523.8, "source": "pyvicare"},
+            {"ym": "2026-05", "elec_total_kwh": 116.6, "heat_total_kwh": 363.1, "source": "pyvicare"},
+            {"ym": "2026-06", "elec_total_kwh": 36.4, "heat_total_kwh": 144.2, "source": "pyvicare"},
+            {"ym": "2026-07", "elec_total_kwh": 22.2, "heat_total_kwh": 97.6, "source": "pyvicare"},
+            {"ym": "2026-08", "elec_total_kwh": 41.9, "heat_total_kwh": 199.1, "source": "pyvicare"},
+            {"ym": "2026-09", "elec_total_kwh": 42.5, "heat_total_kwh": 145.0, "source": "pyvicare"},
+            {"ym": "2026-10", "elec_total_kwh": 205.8, "heat_total_kwh": 592.5, "source": "pyvicare"},
+            {"ym": "2026-11", "elec_total_kwh": 583.4, "heat_total_kwh": 2115.5, "source": "pyvicare"},
+            {"ym": "2026-12", "elec_total_kwh": 434.0, "heat_total_kwh": 1525.3, "source": "pyvicare"},
+        ]
+    )
+
+    bf = backfill_vitocal_reference_history(db=db, vc_dir=tmp_path)
+    assert len(bf["years"]) == 4
+    y23 = db.query_vitocal_year("2023")
+    y24 = db.query_vitocal_year("2024")
+    y25 = db.query_vitocal_year("2025")
+    assert len(y23["months"]) == 4
+    assert abs(y23["summary"]["elec_total_kwh"] - 1520.0) < 0.5
+    assert abs(y23["summary"]["heat_total_kwh"] - 6090.0) < 0.5
+    assert len(y24["months"]) == 12
+    assert abs(y24["summary"]["elec_total_kwh"] - 3850.0) < 0.5
+    assert abs(y24["summary"]["heat_total_kwh"] - 15900.0) < 0.5
+    assert len(y25["months"]) == 12
+    assert abs(y25["summary"]["elec_total_kwh"] - 5070.0) < 0.5
+    assert abs(y25["summary"]["heat_total_kwh"] - 18300.0) < 0.5
+    tot = db.query_vitocal_total()
+    assert len(tot["years"]) == 4
+    assert (tmp_path / "vicare_monthly.csv").is_file()
+    assert (tmp_path / "vicare_yearly.csv").is_file()
+
+
+
 
 
 

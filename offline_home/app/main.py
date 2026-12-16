@@ -164,6 +164,11 @@ class ViCarePyViCareExportRequest(BaseModel):
     client_id: str
 
 
+class ViCareReferenceBackfillRequest(BaseModel):
+    commissioning_date: str = "2023-09-21"
+    yearly_refs: list[dict[str, Any]] | None = None
+
+
 class RecordingTriggerRequest(BaseModel):
     camera_id: str
     duration_seconds: int | None = None
@@ -809,6 +814,36 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         return {"status": "ok", "result": res}
+
+    @application.post("/api/energy/migration/vicare-backfill-refs")
+    async def run_vicare_backfill_refs_api(
+        body: ViCareReferenceBackfillRequest | None = None,
+    ) -> dict[str, Any]:
+        from .cloud_migration import (
+            backfill_vitocal_reference_history,
+            build_ha_import_tsv_files,
+        )
+
+        try:
+            comm = body.commissioning_date if body else "2023-09-21"
+            refs = body.yearly_refs if body else None
+            bf = backfill_vitocal_reference_history(
+                db=runtime.energy_portal.db,
+                vc_dir=runtime.energy_portal.backup_root / "vicare",
+                commissioning_date=comm,
+                yearly_refs=refs,
+            )
+            tsv_report = None
+            if runtime.settings.ha_config_dir:
+                tsv_report = await build_ha_import_tsv_files(
+                    db=runtime.energy_portal.db,
+                    ha_client=runtime.ha_client,
+                    ha_config_dir=runtime.settings.ha_config_dir,
+                    backup_root=runtime.energy_portal.backup_root,
+                )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", "backfill": bf, "tsv": tsv_report}
 
     @application.post("/api/energy/migration/ha-import/prepare")
     async def prepare_ha_statistics_import_api() -> dict[str, Any]:

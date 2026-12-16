@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.35.4
+- **Vitocal 250-A Historien-Lückenschluss ab IBN 21.09.2023 (`cloud_migration.py`, `main.py`):** Ergänzt fehlende Monate `2023-09..2026-03` exakt nach ViCare-Jahresreferenzen (VDI-2067-gewichtet) in SQLite & CSV und erzeugt Tages-Deltas für Strom & Wärme bis `2023-09-21` in `ohc_history_delta_import.tsv`.
+
 ## 1.35.2
 - **Direkter `PyViCare`-Export in isolierter `.venv` (`cloud_migration.py`, `energy_db.py`, `main.py`):** Sichert `fetch_all_features()` komplett als `vicare_full_snapshot.json`, exportiert alle `day`/`week`/`month`/`year`-Arrays und Gesamtzähler nach `vicare_historie_zeitreihen.csv` und verankert alle Zeitreihen in SQLite (`vitocal_timeseries`, `vitocal_daily/monthly/yearly`) sowie der HA-Import-TSV.
 
