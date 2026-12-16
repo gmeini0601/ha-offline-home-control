@@ -10740,6 +10740,28 @@ async def test_system_tiles_never_marked_new_and_interaction_clears_is_new(tmp_p
         assert r_seen.json()["device"]["is_new"] is False
 
 
+def test_caretaker_tile_exposes_notstrom_override_mode() -> None:
+    from app.caretaker import build_caretaker_device
+
+    dev_auto = build_caretaker_device(
+        {"enabled": True, "notstrom": {"enabled": True, "override_mode": "auto"}},
+        {"summary": {"overall_severity": "ok", "headline": "Alles OK"}, "notstrom": {}},
+        None,
+    )
+    assert dev_auto.extra["notstrom_enabled"] is True
+    assert dev_auto.extra["notstrom_override_mode"] == "auto"
+    assert dev_auto.extra["notstrom_override_label"] == "Automatik"
+
+    dev_standby = build_caretaker_device(
+        {"enabled": True, "notstrom": {"enabled": True, "override_mode": "force_standby"}},
+        {"summary": {"overall_severity": "ok", "headline": "Alles OK"}, "notstrom": {"override_mode": "force_standby"}},
+        None,
+    )
+    assert dev_standby.extra["notstrom_override_mode"] == "force_standby"
+    assert "Standby" in dev_standby.extra["notstrom_override_label"]
+
+
+
 
 
 

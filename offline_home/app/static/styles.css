@@ -4173,6 +4173,17 @@ html[data-theme="light"] .drawer-app-btn.secondary {
   box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.2);
 }
 
+.tile-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+.tile-badge-row .fronius-tile-badge {
+  margin-top: 0;
+}
+
 .fronius-tile-badge {
   display: inline-flex;
   align-items: center;
@@ -8251,6 +8262,11 @@ body.family-mode .caretaker-tabs {
   color: #fca5a5;
 }
 
+.caretaker-pill.is-warn {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+}
+
 .caretaker-pill.is-info {
   background: rgba(56, 189, 248, 0.18);
   color: #7dd3fc;
@@ -8965,6 +8981,11 @@ html[data-theme="light"] .caretaker-pill.is-ok {
 html[data-theme="light"] .caretaker-pill.is-crit {
   background: #fee2e2;
   color: #b91c1c;
+}
+
+html[data-theme="light"] .caretaker-pill.is-warn {
+  background: #fef3c7;
+  color: #b45309;
 }
 
 html[data-theme="light"] .caretaker-pill.is-info {

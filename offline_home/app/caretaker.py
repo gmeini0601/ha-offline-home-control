@@ -54,6 +54,7 @@ from .notstrom import (
     HA_VITOCAL_MODE_ENTITY,
     HA_VITOCAL_WW_CANCEL_BUTTON,
     HA_VITOCAL_WW_MODE_ENTITY,
+    OVERRIDE_LABELS,
     OVERRIDE_MODES,
     STATE_NORMAL,
     default_notstrom_config,
@@ -3922,6 +3923,11 @@ def build_caretaker_device(
     summary = eval_res.get("summary") or {}
     pres = eval_res.get("presence") or {}
     ns = eval_res.get("notstrom") or {}
+    ns_cfg = sanitize_notstrom_config(config.get("notstrom"))
+    ns_override = str(ns.get("override_mode") or ns_cfg.get("override_mode") or "auto")
+    if ns_override not in OVERRIDE_MODES:
+        ns_override = "auto"
+    ns_override_label = OVERRIDE_LABELS.get(ns_override, "Automatik")
     enabled = bool(config.get("enabled", True))
     overall = summary.get("overall_severity", "ok") if enabled else "paused"
     headline = summary.get("headline", "Bereit") if enabled else "Pausiert"
@@ -3950,9 +3956,12 @@ def build_caretaker_device(
             "presence_total_count": int(pres.get("total_enabled") or 0),
             "all_away": bool(pres.get("all_away")),
             "heating_setback_active": bool(pres.get("heating_setback_active")),
+            "notstrom_enabled": bool(ns_cfg.get("enabled", True)),
             "notstrom_state": str(ns.get("state") or STATE_NORMAL),
             "notstrom_stage": ns.get("stage"),
             "notstrom_stage_label": ns.get("stage_label"),
+            "notstrom_override_mode": ns_override,
+            "notstrom_override_label": ns_override_label,
             "last_check_at": eval_res.get("checked_at"),
             "last_report_at": (latest_report or {}).get("created_at"),
         },
@@ -4069,7 +4078,7 @@ class CaretakerEngine:
             load_w=_safe_float(p.get("load_w")),
             vitocal_live_w=float(p.get("vitocal_live_w", 2400.0)),
             vicare_online=bool(p.get("vicare_online", True)),
-            ww_betriebsart=str(p.get("ww_betriebsart") or "efficient_with_min_comfort"),
+            ww_betriebsart=str(p.get("ww_betriebsart") or "efficient"),
             override_mode=str(p["override_mode"]) if p.get("override_mode") in OVERRIDE_MODES else None,
         )
 

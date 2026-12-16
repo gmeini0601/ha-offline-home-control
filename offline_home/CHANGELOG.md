@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.34.2
+- **Notstrom-Steuermodus auch in der Familienansicht & auf der Hausmeister-Kachel sichtbar (`caretaker.py`, `app.js`, `styles.css`, `help_registry.py`):** In der Familienansicht bleibt der aktuell gewählte Steuermodus (`🤖 Automatik`, `▶️ Normal (erzwungen)`, `🛑 Not-Standby (erzwungen)`) inkl. Erklärung in der Notstrom-Karte als schreibgeschütztes Badge sichtbar; zusätzlich zeigt die Hausmeister-Kachel auf der Startseite den aktiven Steuermodus (`⚡ 🤖 Auto` / `⚡ ▶️ Normal` / `⚡ 🛑 Not-Standby`) direkt neben dem Status-Badge an.
+
 ## 1.34.1
 - **Notstrom-Trockentest auf Warmwasser-Standard `Eco` umgestellt (`notstrom.py`, `main.py`, `app.js`):** Alle 4 Presets & Standardwerte der Simulation nutzen jetzt `Eco` (`efficient`) statt `Komfort`; Komfort bleibt als Sonderfall-Test im Dropdown wählbar.
 - **Hilfetext & Live-Hinweis für die 3 Notstrom-Steuermodi (`help_registry.py`, `app.js`, `styles.css`):** Eigener Hilfe-Abschnitt erklärt **`🤖 Automatik`**, **`▶️ Normal`** und **`🛑 Not-Standby`** ausführlich für UI und Offline Home KI; zusätzlich erscheint eine direkte Kurz-Erklärung unter den 3 Buttons in der Notstrom-Karte.

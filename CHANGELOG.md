@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.34.2
+- **Notstrom-Steuermodus jederzeit sichtbar — auch in der Familienansicht & direkt auf der Hausmeister-Kachel (`caretaker.py`, `app.js`, `styles.css`, `help_registry.py`):**
+  - **Hausmeister-Notstrom-Karte (Familienansicht):** Die Zeile *„Steuer-Modus (im Notstrom)“* wird außerhalb des Bearbeitungsmodus nicht mehr ausgeblendet, sondern zeigt den aktuell eingestellten Modus als farblich hervorgehobenes Status-Badge (`🤖 Automatik`, `▶️ Normal (erzwungen)` oder `🛑 Not-Standby (erzwungen)`) inklusive Live-Erklärung (schreibgeschützt, änderbar im Bearbeitungsmodus).
+  - **Hausmeister-Kachel (Startseite):** Zeigt den aktuellen Notstrom-Steuermodus (`⚡ 🤖 Auto`, `⚡ ▶️ Normal`, `⚡ 🛑 Not-Standby`) bzw. einen aktiven Notstromfall (`🚨 NOTSTROM`) direkt als kompaktes Badge neben dem Hausmeister-Status an — sowohl in der Familien- als auch in der Bearbeitungsansicht.
+  - **Sofort-Sync & Fallback-Fix:** Beim Umschalten des Steuermodus aktualisiert sich die Hausmeister-Kachel im Hintergrund sofort mit; das letzte verbleibende Komfort-Fallback in `CaretakerEngine.simulate_notstrom()` wurde ebenfalls auf `Eco` (`efficient`) vereinheitlicht.
+
 ## 1.34.1
 - **Notstrom-Trockentest & Warmwasser-Standard (`notstrom.py`, `main.py`, `app.js`):**
   - Standard-Warmwasser-Modus in der Notstrom-Simulation und in allen 4 Trockentest-Presets auf **`Eco` (`efficient`)** umgestellt (entspricht dem realen Dauerbetrieb der Vitocal 250-A). *Komfort* bleibt als optionaler Sonderfall im Dropdown zum Testen des Heizstab-Sicherheitsnetzes auswählbar.

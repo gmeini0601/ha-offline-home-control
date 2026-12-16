@@ -2236,18 +2236,46 @@
             froniusTileBadge = `<span class="fronius-tile-badge is-info">📡 ${trvCnt} TRV · ${sensCnt} Sens.</span>`;
           }
         } else if (device.type === "ha_caretaker") {
+          const ctBadges = [];
           if (extra.enabled === false) {
-            froniusTileBadge = `<span class="fronius-tile-badge is-neutral">⏸ Pausiert</span>`;
-          } else if ((extra.critical_count || 0) > 0) {
-            froniusTileBadge = `<span class="fronius-tile-badge is-error">🚨 ${extra.critical_count} Kritisch</span>`;
-          } else if ((extra.warning_count || 0) > 0) {
-            const wCnt = extra.warning_count;
-            froniusTileBadge = `<span class="fronius-tile-badge is-calibrating">⚠ ${wCnt} Warnung${wCnt === 1 ? "" : "en"}</span>`;
-          } else if ((extra.info_count || 0) > 0) {
-            froniusTileBadge = `<span class="fronius-tile-badge is-info">ℹ️ ${extra.info_count} Hinweis${extra.info_count === 1 ? "" : "e"}</span>`;
+            ctBadges.push(`<span class="fronius-tile-badge is-neutral">⏸ Pausiert</span>`);
           } else {
-            froniusTileBadge = `<span class="fronius-tile-badge is-ok">✅ Alles OK</span>`;
+            if (extra.notstrom_state === "NOTSTROM_AKTIV") {
+              ctBadges.push(
+                `<span class="fronius-tile-badge is-error" title="Notstrombetrieb aktiv">🚨 NOTSTROM</span>`
+              );
+            } else if ((extra.critical_count || 0) > 0) {
+              ctBadges.push(`<span class="fronius-tile-badge is-error">🚨 ${extra.critical_count} Kritisch</span>`);
+            } else if ((extra.warning_count || 0) > 0) {
+              const wCnt = extra.warning_count;
+              ctBadges.push(
+                `<span class="fronius-tile-badge is-calibrating">⚠ ${wCnt} Warnung${wCnt === 1 ? "" : "en"}</span>`
+              );
+            } else if ((extra.info_count || 0) > 0) {
+              ctBadges.push(
+                `<span class="fronius-tile-badge is-info">ℹ️ ${extra.info_count} Hinweis${extra.info_count === 1 ? "" : "e"}</span>`
+              );
+            } else {
+              ctBadges.push(`<span class="fronius-tile-badge is-ok">✅ Alles OK</span>`);
+            }
+            if (extra.notstrom_enabled !== false) {
+              const nsOv = String(extra.notstrom_override_mode || "auto");
+              if (nsOv === "force_standby") {
+                ctBadges.push(
+                  `<span class="fronius-tile-badge is-error" title="Notstrom-Steuermodus: Not-Standby erzwungen">⚡ 🛑 Not-Standby</span>`
+                );
+              } else if (nsOv === "force_normal") {
+                ctBadges.push(
+                  `<span class="fronius-tile-badge is-calibrating" title="Notstrom-Steuermodus: Normalbetrieb erzwungen">⚡ ▶️ Normal</span>`
+                );
+              } else {
+                ctBadges.push(
+                  `<span class="fronius-tile-badge is-info" title="Notstrom-Steuermodus: Automatik">⚡ 🤖 Auto</span>`
+                );
+              }
+            }
           }
+          froniusTileBadge = `<div class="tile-badge-row">${ctBadges.join("")}</div>`;
         } else if (device.type === "ha_system") {
           if (!isOnline) {
             froniusTileBadge = `<span class="fronius-tile-badge is-error">🔴 Offline</span>`;
@@ -12092,6 +12120,7 @@
             ? "Not-Standby erzwungen"
             : "Automatik aktiv";
       showToast(`Notstrom-Modus: ${lbl}`, "success");
+      loadDevices().catch(() => {});
     } catch (err) {
       showToast(`Notstrom-Override fehlgeschlagen: ${err.message}`, "error");
     } finally {
@@ -12242,17 +12271,27 @@
       force_normal: "Normal erzwingen: hält im Notstrom Heizung & Warmwasser ungedrosselt an (Stufe 0) — Achtung: höherer Akkuverbrauch!",
       force_standby: "Not-Standby erzwingen: schaltet im Notstrom sofort auf Vitocal Standby + WW Aus (Stufe 2, Frostschutz bleibt aktiv).",
     };
-    const overrideHtml = `
-      <div class="ct-ns-override-wrap admin-only">
-        <div class="ct-ns-override-row">
-          <span class="ct-ns-override-lbl">Steuer-Modus (im Notstrom):</span>
-          <div class="ct-ns-override-btns">
+    const ovPillMeta =
+      curOv === "force_standby"
+        ? { cls: "is-crit", label: "🛑 Not-Standby (erzwungen)" }
+        : curOv === "force_normal"
+          ? { cls: "is-warn", label: "▶️ Normal (erzwungen)" }
+          : { cls: "is-info", label: "🤖 Automatik" };
+    const overrideControlsHtml = state.familyMode
+      ? `<span class="caretaker-pill ${ovPillMeta.cls} ct-ns-override-ro" title="Aktuell eingestellter Notstrom-Steuermodus (zum Ändern Bearbeitungsmodus entsperren)">${escapeHtml(ovPillMeta.label)}</span>`
+      : `<div class="ct-ns-override-btns">
             <button type="button" class="caretaker-mini-btn ${curOv === "auto" ? "is-active" : ""}" data-ct-ns-override="auto" title="Dynamische 3-Stufen-Automatik nach BYD-SoC, PV &amp; Wetter" ${notstromOverrideBusy ? "disabled" : ""}>🤖 Automatik</button>
             <button type="button" class="caretaker-mini-btn ${curOv === "force_normal" ? "is-active" : ""}" data-ct-ns-override="force_normal" title="Vitocal im Notstrom ungedrosselt in Stufe 0 (Heizen) laufen lassen" ${notstromOverrideBusy ? "disabled" : ""}>▶️ Normal</button>
             <button type="button" class="caretaker-mini-btn ${curOv === "force_standby" ? "is-active is-danger" : ""}" data-ct-ns-override="force_standby" title="Vitocal im Notstrom sofort in Stufe 2 (Standby, Kompressor &amp; WW Aus) schalten" ${notstromOverrideBusy ? "disabled" : ""}>🛑 Not-Standby</button>
-          </div>
+          </div>`;
+    const overrideHintSuffix = state.familyMode ? " · Ändern im Bearbeitungsmodus." : "";
+    const overrideHtml = `
+      <div class="ct-ns-override-wrap">
+        <div class="ct-ns-override-row">
+          <span class="ct-ns-override-lbl">Steuer-Modus (im Notstrom):</span>
+          ${overrideControlsHtml}
         </div>
-        <div class="ct-ns-override-hint">${escapeHtml(ovHintMap[curOv] || ovHintMap.auto)}</div>
+        <div class="ct-ns-override-hint">${escapeHtml((ovHintMap[curOv] || ovHintMap.auto) + overrideHintSuffix)}</div>
       </div>
     `;
 
