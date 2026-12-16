@@ -705,49 +705,22 @@ async def export_vicare_history(
         raw_path.write_text(
             json.dumps(diag_payload, indent=2, ensure_ascii=False), encoding="utf-8"
         )
+        full_snap_path = vc_dir / "vicare_full_snapshot.json"
+        full_snap_path.write_text(
+            json.dumps(diag_payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
         result["files"].append(str(raw_path))
+        result["files"].append(str(full_snap_path))
 
-        # Parse & extract monthly/yearly/day/week arrays from raw diagnostics
-        parsed = parse_vicare_diagnostics(diag_payload)
-        if parsed:
-            if vitocal_history_store is not None:
-                vitocal_history_store.merge_snapshot(parsed)
-                vitocal_history_store.save_sync()
-            m_rows = []
-            for ym, mrec in (parsed.get("months") or {}).items():
-                m_rows.append(
-                    {
-                        "ym": ym,
-                        "elec_heating_kwh": mrec.get("elec_heating"),
-                        "elec_dhw_kwh": mrec.get("elec_dhw"),
-                        "elec_total_kwh": mrec.get("elec_total"),
-                        "heat_heating_kwh": mrec.get("heat_heating"),
-                        "heat_dhw_kwh": mrec.get("heat_dhw"),
-                        "heat_total_kwh": mrec.get("heat_total"),
-                        "rod_kwh": mrec.get("rod_total"),
-                        "cop": mrec.get("cop"),
-                        "source": "vicare_diagnostics",
-                    }
-                )
-            db.upsert_vitocal_monthly(m_rows)
-
-            y_rows = []
-            for yr, yrec in (parsed.get("years") or {}).items():
-                y_rows.append(
-                    {
-                        "year": yr,
-                        "elec_heating_kwh": yrec.get("elec_heating"),
-                        "elec_dhw_kwh": yrec.get("elec_dhw"),
-                        "elec_total_kwh": yrec.get("elec_total"),
-                        "heat_heating_kwh": yrec.get("heat_heating"),
-                        "heat_dhw_kwh": yrec.get("heat_dhw"),
-                        "heat_total_kwh": yrec.get("heat_total"),
-                        "rod_kwh": yrec.get("rod_total"),
-                        "jaz": yrec.get("jaz"),
-                        "source": "vicare_diagnostics",
-                    }
-                )
-            db.upsert_vitocal_yearly(y_rows)
+        ingest = ingest_pyvicare_snapshot_into_db(
+            snapshot=diag_payload,
+            vc_dir=vc_dir,
+            db=db,
+            vitocal_history_store=vitocal_history_store,
+        )
+        result["timeseries_csv_path"] = ingest["csv_path"]
+        result["timeseries_meta"] = ingest["meta"]
+        result["files"].append(ingest["csv_path"])
 
         # Also extract daily (8-day) & counter snapshots directly from features
         _extract_extra_vicare_features(diag_payload, vc_dir, db, result)
@@ -1696,8 +1669,21 @@ async def export_vicare_pyvicare(
     run_env["VICARE_SNAPSHOT_OUT"] = str(snapshot_path)
 
     rc_run, out_run, err_run = await _run_cmd([str(venv_py), str(script_path)], env=run_env, timeout=120.0)
+    auth_method = "pyvicare_direct_credentials"
+    direct_error: str | None = None
     if rc_run != 0 or not snapshot_path.is_file():
-        raise RuntimeError(f"PyViCare Export fehlgeschlagen (rc={rc_run}): {(err_run or out_run)[-600:]}")
+        direct_error = (err_run or out_run)[-400:]
+        # Seamless fallback: HA's authenticated PyViCare OAuth2 diagnostics returns the exact same fetch_all_features() dump!
+        diag_payload: dict[str, Any] | None = None
+        if ha_client and ha_client.enabled:
+            async with aiohttp.ClientSession() as sess:
+                diag_payload = await ha_client.fetch_vicare_diagnostics(sess, timeout=20.0)
+        if not isinstance(diag_payload, dict):
+            raise RuntimeError(f"PyViCare Export fehlgeschlagen (rc={rc_run}): {direct_error}")
+        snapshot_path.write_text(
+            json.dumps(diag_payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        auth_method = "ha_pyvicare_oauth2_diagnostics"
 
     snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
     ingest = ingest_pyvicare_snapshot_into_db(
@@ -1708,11 +1694,13 @@ async def export_vicare_pyvicare(
     )
 
     res: dict[str, Any] = {
+        "auth_method": auth_method,
+        "direct_login_note": direct_error,
         "venv_path": str(venv_dir),
         "venv_created": venv_created,
         "snapshot_path": str(snapshot_path),
         "timeseries_csv_path": ingest["csv_path"],
-        "device_count": snapshot.get("device_count", 0),
+        "device_count": snapshot.get("device_count", 1),
         "devices": [
             {
                 "id": (d.get("device") or {}).get("id"),
