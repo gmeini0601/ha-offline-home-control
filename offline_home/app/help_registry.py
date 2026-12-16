@@ -367,23 +367,29 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
                 "heading": "☀️ Tab 1: Solar.web (100 % lokal)",
                 "items": [
                     "<strong>5-Knoten-Live-Energiefluss:</strong> Animierte Echtzeit-Darstellung zwischen PV-Anlage (22 kWp = GEN24 + Symo), GEN24 Wechselrichter, BYD HVS 20 kWh Speicher (inkl. SoC %), öffentlichem Stromnetz und Hausverbrauch (mit Live-Aufschlüsselung für Vitocal, Wattpilot 1, Wattpilot 2 und Rest-Haus).",
-                    "<strong>Historie (Tag · Monat · Jahr · Gesamt):</strong> Kombiniert die aus Solar.web importierten Daten ab 2022 nahtlos mit deinen lokalen HA-/Fronius-Sensoren und zeichnet laufend alle 5 Minuten lokal weiter auf. Balken in Monat/Jahr/Gesamt lassen sich zum Reinzoomen antippen.",
+                    "<strong>BYD-Batterie &amp; 4 Analyse-Perspektiven (Monat / Jahr / Gesamt):</strong> Wechsle oberhalb des Balkendiagramms zwischen <em>Produktion</em> (Direkt + in BYD gespeichert + Einspeisung), <em>Verbrauch</em> (Direkt + aus BYD bezogen + Netzbezug), <em>Rentabilität</em> (Einspeise-Ertrag + Eigenverbrauchs-Ersparnis in €) und <em>Kosten</em> (Ersparnis vs. tatsächliche Netzbezugskosten in €).",
+                    "<strong>Tageskurve mit BYD SoC (%):</strong> Die 5-Minuten-Tagesansicht zeigt PV, Hausverbrauch, BYD-Laden/-Entladen, Wattpilot 1+2 und Netzbezug auf der linken kW-Achse sowie durchgehend den grünen BYD-Ladezustand (0–100 %) auf der rechten Y-Achse.",
+                    "<strong>Hover &amp; Finger-Scrubbing + Reinzoomen:</strong> Fahre mit Maus oder Finger über jeden Balken bzw. jede Kurve, um eine Detail-Box mit exakten Einzelwerten abzulesen; kurzes Antippen zoomt in den Tag hinein.",
                     "<strong>Ertragsformel (EUR) &amp; Tarife:</strong> Berechnet <code>(Eigenverbrauch × Bezugspreis) + (Einspeisung × Vergütung)</code> anhand konfigurierbarer Tarif-Zeiträume (im Bearbeitungsmodus über <em>💶 Tarife</em> pflegbar).",
                 ],
             },
             {
-                "heading": "🔥 Tab 2: Vitocal / ViCare (Cloud → open3e bereit)",
+                "heading": "🔥 Tab 2: Vitocal / ViCare &amp; Erweiterte Berichte",
                 "items": [
                     "<strong>Live-Status &amp; Kältekreis:</strong> Verdichterstatus/-stunden, elektrische &amp; thermische Leistung, Live-/Tages-COP, SCOP/JAZ, Vorlauf/Rücklauf/ΔT/Puffer/Warmwasser, Volumenstrom, Druck, Pumpenmodulation, Heizstab-Status sowie einklappbare Kältekreis-Diagnose (Heißgas, Sauggas, Verdampfer, Inverter).",
                     "<strong>Schnellsteuerung (Bearbeitungsmodus):</strong> Betriebsmodus, Heizkreis-Soll, Warmwasser-Soll, Warmwasser-Betriebsart (Standard <em>Eco</em> – Heizstab aus) und Einmalige Warmwasser-Aufladung (Boost Start/Stopp).",
+                    "<strong>📊 Erweiterte Berichte (Energie vs. Außentemperatur):</strong> Freie Von–Bis-Zeitspanne ab <code>21.09.2023</code> in 5 Granularitäten (Stündlich / Täglich / Wöchentlich / Monatlich / Jährlich) — korreliert Strom- bzw. Wärmebalken mit dem schattierten Außentemperatur-Band (Max, Ø gestrichelt, Min °C) sowie Gesamtwerten vs. aktueller Ansicht.",
                     "<strong>Nahtloser CAN-Bus-Wechsel (open3e):</strong> Über <em>⚙️ Quelle</em> kann nach Einbau des USB-CAN-Adapters von <em>ViCare Cloud</em> auf <em>Lokal CAN (open3e / MQTT)</em> umgestellt werden, ohne Charts oder Historie zu verlieren.",
                 ],
             },
         ],
         "warning": (
-            "<strong>💾 Lokales Backup:</strong> Alle exportierten CSVs (<code>/share/cloud-backup/solarweb</code> "
-            "&amp; <code>/share/cloud-backup/vicare</code>) sowie die SQLite-Datenbank "
-            "(<code>/share/cloud-backup/energy_history.db</code>) liegen persistent auf der SSD des Pi 5 und sind direkt per Samba erreichbar."
+            "<strong>☁️ Doppelte Google-Drive-Sicherung:</strong> Alle exportierten CSVs "
+            "(<code>/share/cloud-backup/solarweb</code> &amp; <code>/share/cloud-backup/vicare</code>) "
+            "und <code>energy_history.db</code> werden täglich um 03:30 Uhr automatisch gepackt "
+            "(Hot-Snapshot) und bei verknüpftem OAuth2 nach <code>HomeAssistant_Energy_Backup</code> "
+            "auf Google Drive hochgeladen — zusätzlich zu den kompletten HA-Snapshots über das Add-on "
+            "<em>Home Assistant Google Drive Backup</em>."
         ),
     },
     "shelly_fw": {

@@ -10960,3 +10960,184 @@ html[data-theme="light"] .ep-tab-pill {
   background: #d1fae5;
   color: #047857;
 }
+
+/* Interactive Chart Scrubbing Tooltip & Cursor (v1.36.0) */
+.ep-chart-wrap {
+  position: relative;
+  user-select: none;
+}
+.ep-chart-svg {
+  touch-action: pan-y;
+}
+.ep-cursor-line {
+  stroke: rgba(248, 250, 252, 0.72);
+  stroke-width: 1.4;
+  stroke-dasharray: 3 3;
+  pointer-events: none;
+}
+html[data-theme="light"] .ep-cursor-line {
+  stroke: rgba(15, 23, 42, 0.65);
+}
+.ep-cursor-dot {
+  stroke: #0f172a;
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+.ep-chart-tooltip {
+  position: absolute;
+  top: 8px;
+  z-index: 15;
+  min-width: 175px;
+  max-width: 245px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  color: #f8fafc;
+  font-size: 0.73rem;
+  line-height: 1.35;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+}
+html[data-theme="light"] .ep-chart-tooltip {
+  background: rgba(255, 255, 255, 0.96);
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.18);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+}
+.ep-tt-head {
+  font-weight: 800;
+  margin-bottom: 4px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+}
+.ep-tt-head small {
+  font-weight: 600;
+  opacity: 0.72;
+}
+.ep-tt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+.ep-tt-row i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.ep-tt-row span {
+  flex: 1;
+  color: inherit;
+  opacity: 0.88;
+}
+.ep-tt-row strong {
+  font-variant-numeric: tabular-nums;
+}
+.ep-tt-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: rgba(148, 163, 184, 0.24);
+}
+.ep-axis-lbl.is-soc-lbl {
+  fill: #10b981;
+  font-weight: 700;
+}
+
+/* Solar.web Perspectives & ViCare Erweiterte Berichte */
+.ep-perspective-bar,
+.ep-report-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.ep-persp-btn {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ep-persp-btn.is-active {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.5);
+  color: var(--text-primary);
+}
+.ep-report-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.ep-report-dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+.ep-report-dates label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.ep-report-dates input[type="date"] {
+  padding: 4px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+}
+.ep-report-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.ep-details-box {
+  margin-top: 12px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Google Drive Backup Card */
+.ep-backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+}
+.ep-backup-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ep-backup-form input {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+}
+.ep-head-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}

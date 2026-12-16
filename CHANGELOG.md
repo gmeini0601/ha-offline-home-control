@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.36.0
+- **Solar.web BYD-Perspektiven & 5-Minuten-SoC-Achse (`energy_db.py`, `energy_portal.js`, `styles.css`):**
+  - 4 umschaltbare Analyse-Perspektiven für Monats-, Jahres- und Gesamt-Balkendiagramme mit gestapelter BYD-Speicher-Aufschlüsselung: **Produktion** (`Direkt` + `In BYD gespeichert` + `Einspeisung`), **Verbrauch** (`Direkt` + `Aus BYD bezogen` + `Netzbezug`), **Rentabilität (€)** (`Einspeise-Ertrag` + `Eigenverbrauchs-Ersparnis`) und **Kosten (€)** (`Ersparnis` + `Netzbezugskosten`).
+  - Tageskurve (5-Minuten-Auflösung) ergänzt um eigene rechte **Y-Achse (0–100 %)** für die durchgehende grüne BYD-Ladezustandslinie sowie BYD-Laden/-Entladen und Wattpilot 1+2.
+- **ViCare „Erweiterte Berichte“ & Einheitliches Hover-/Touch-Scrubbing (`energy_db.py`, `cloud_migration.py`, `energy_portal.js`, `main.py`):**
+  - Neuer Bereich **📊 Erweiterte Berichte** mit freier Von–Bis-Zeitspanne ab `21.09.2023`, 5 Granularitäten (`Stündlich`, `Täglich`, `Wöchentlich`, `Monatlich`, `Jährlich`), Kennzahl-Umschalter (`Strom` vs. `Wärme`), schattiertem Außentemperatur-Band (**Max**, **Ø gestrichelt**, **Min °C**) sowie **Datenreihen-Details** (*Aktuelle Chart-Ansicht* vs. *Gesamter Zeitraum* × *Energie* vs. *Außentemperatur*).
+  - Rückwirkender Außentemperatur-Import (`POST /api/energy/migration/outdoor-temps` über Open-Meteo `2023-09-21..2025-05-30` + lokalen HA-Recorder `sensor.e3_vitocal_aussentemperatur`) inkl. laufender stündlicher/täglicher Mitschrift im 5-Minuten-Sampler.
+  - Einheitliches Maus-Hover (`mousemove`) und Touch-Scrubbing (`pointermove`) mit folgendem Vertikal-Cursor und schwebender Detail-Box auf **allen** Solar.web- und ViCare-Charts (kurzes Antippen zoomt weiterhin bzw. pinnt die Detail-Box).
+- **Automatische Sicherung nach Google Drive (`gdrive_backup.py`, `main.py`, `energy_portal.js`):**
+  - Crash-sicherer SQLite-Hot-Snapshot (`sqlite3.Connection.backup()`) + Archivierung von `energy_history.db` und allen CSV/TSV-Exporten täglich um `03:30 Uhr` + Google-Drive-v3-Upload nach `HomeAssistant_Energy_Backup` (inkl. Status-Karte, **„☁️ Jetzt auf Drive sichern“**-Button & OAuth2-Setup in *⚡ Energie & Heizung*) sowie Supervisor-Integration für *Home Assistant Google Drive Backup* (`sabeechen`).
+
 ## 1.35.4
 - **Vitocal 250-A Historien-Lückenschluss (21.09.2023–2026) & HA-Statistik-Import (`cloud_migration.py`, `main.py`):**
   - Verteilte VDI-2067-Heizgradtage + Warmwasser-Basislast ergänzen fehlende Monate `2023-09..2025-11` (Strom) sowie `2023-09..2026-03` (Wärme) exakt auf die abgelesenen ViCare-Jahressummen (`2023: 1.520 / 6.090 kWh`, `2024: 3.850 / 15.900 kWh`, `2025: 5.070 / 18.300 kWh`, `2026: ~4.310 / ~15.200 kWh`) unter voller Erhaltung realer ViCare-Monatswerte.

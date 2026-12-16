@@ -1,5 +1,5 @@
 /* Offline Home Control — Energie & Heizung Portal (Solar.web 100 % lokal + ViCare/Vitocal Klon)
- * Zero external dependencies / 100 % offline-capable SVG energy flow & interactive charts.
+ * Zero external dependencies / 100 % offline-capable SVG energy flow, interactive scrubbing & Drive backup.
  */
 (function () {
   "use strict";
@@ -14,24 +14,6 @@
 
   if (!elBackdrop || !elBody) return;
 
-  const ep = {
-    open: false,
-    tab: "solar", // "solar" | "vitocal"
-    solarRange: "day", // "day" | "month" | "year" | "total"
-    solarDate: isoToday(),
-    vitocalRange: "month", // "day" | "month" | "year" | "total"
-    vitocalDate: isoToday(),
-    solarData: null,
-    vitocalData: null,
-    loading: false,
-    ctrlBusy: false,
-    tariffEditorOpen: false,
-    tariffDraft: [],
-    providerEditorOpen: false,
-    helpOpen: false,
-    pollTimer: null,
-  };
-
   function isoToday() {
     const d = new Date();
     const y = d.getFullYear();
@@ -39,6 +21,58 @@
     const day = String(d.getDate()).padStart(2, "0");
     return `${y}-${m}-${day}`;
   }
+
+  function isoDaysAgo(days) {
+    const d = new Date();
+    d.setDate(d.getDate() - days);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  const ep = {
+    open: false,
+    tab: "solar", // "solar" | "vitocal"
+    solarRange: "day", // "day" | "month" | "year" | "total"
+    solarPerspective: "production", // "production" | "consumption" | "profitability" | "costs"
+    solarDate: isoToday(),
+    vitocalRange: "month", // "day" | "month" | "year" | "total"
+    vitocalDate: isoToday(),
+    vitocalView: "standard", // "standard" | "report"
+    reportFrom: "2023-09-21",
+    reportTo: isoToday(),
+    reportGranularity: "month", // "hour" | "day" | "week" | "month" | "year"
+    reportMetric: "elec", // "elec" | "heat"
+    reportDetailScope: "view", // "view" | "total"
+    reportDetailDim: "energy", // "energy" | "temp"
+    reportData: null,
+    reportLoading: false,
+    solarData: null,
+    vitocalData: null,
+    backupData: null,
+    backupBusy: false,
+    backupSetupOpen: false,
+    backupAuthDraft: {
+      client_id: "",
+      client_secret: "",
+      code: "",
+      refresh_token: "",
+      redirect_uri: "urn:ietf:wg:oauth:2.0:oob",
+      folder_id: "",
+      auth_url: "",
+    },
+    loading: false,
+    ctrlBusy: false,
+    tariffEditorOpen: false,
+    tariffDraft: [],
+    providerEditorOpen: false,
+    helpOpen: false,
+    pollTimer: null,
+    scrubActive: false,
+    chartRegistry: {},
+    chartSeq: 0,
+  };
 
   function esc(str) {
     return String(str ?? "")
@@ -97,6 +131,23 @@
     return Number(v).toLocaleString("de-DE", { minimumFractionDigits: dec, maximumFractionDigits: dec });
   }
 
+  function fmtIsoShort(isoStr) {
+    if (!isoStr) return "—";
+    try {
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return String(isoStr).slice(0, 16);
+      return d.toLocaleString("de-DE", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch {
+      return String(isoStr).slice(0, 16);
+    }
+  }
+
   function shiftDate(dateStr, range, delta) {
     const parts = String(dateStr || isoToday()).split("-").map(Number);
     const y = parts[0] || new Date().getFullYear();
@@ -134,6 +185,15 @@
     return "Gesamt (ab 2022)";
   }
 
+  function registerChart(meta) {
+    ep.chartSeq += 1;
+    const id = `ep-c-${ep.chartSeq}`;
+    ep.chartRegistry[id] = meta;
+    return id;
+  }
+
+  // ── Data Loaders ──────────────────────────────────────────────────────────
+
   async function loadSolar(silent = false) {
     if (!silent) {
       ep.loading = true;
@@ -151,7 +211,9 @@
       if (!silent) toast(`Solar-Daten fehlgeschlagen: ${err.message}`, "error");
     } finally {
       ep.loading = false;
-      render();
+      if (!silent || (!ep.scrubActive && !isUserEditingForm())) {
+        render();
+      }
     }
   }
 
@@ -169,14 +231,66 @@
       if (!silent) toast(`Vitocal-Daten fehlgeschlagen: ${err.message}`, "error");
     } finally {
       ep.loading = false;
+      if (!silent || (!ep.scrubActive && !isUserEditingForm())) {
+        render();
+      }
+    }
+  }
+
+  async function loadVitocalReport(silent = false) {
+    if (!silent) {
+      ep.reportLoading = true;
+      render();
+    }
+    try {
+      const q = new URLSearchParams({
+        date_from: ep.reportFrom,
+        date_to: ep.reportTo,
+        granularity: ep.reportGranularity,
+        metric: ep.reportMetric,
+      });
+      const resp = await fetch(`./api/energy/vitocal/report?${q.toString()}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      ep.reportData = await resp.json();
+    } catch (err) {
+      if (!silent) toast(`Vitocal-Bericht fehlgeschlagen: ${err.message}`, "error");
+    } finally {
+      ep.reportLoading = false;
       render();
     }
   }
 
+  async function loadBackupStatus(silent = true) {
+    try {
+      const resp = await fetch("./api/energy/backup/status");
+      if (!resp.ok) return;
+      ep.backupData = await resp.json();
+      if (!silent || (!ep.scrubActive && !isUserEditingForm())) {
+        render();
+      }
+    } catch {
+      // Optional banner check
+    }
+  }
+
+  function isUserEditingForm() {
+    const active = document.activeElement;
+    if (!active || !elBody.contains(active)) return false;
+    return active.tagName === "INPUT" || active.tagName === "SELECT" || active.tagName === "TEXTAREA";
+  }
+
   async function refreshCurrentTab(silent = true) {
     if (!ep.open) return;
+    if (silent && (ep.scrubActive || isUserEditingForm() || ep.tariffEditorOpen || ep.backupSetupOpen)) {
+      return;
+    }
     if (ep.tab === "solar") await loadSolar(silent);
-    else await loadVitocal(silent);
+    else {
+      await loadVitocal(silent);
+      if (ep.vitocalView === "report" && !ep.reportData) {
+        await loadVitocalReport(silent);
+      }
+    }
   }
 
   function startLivePoll() {
@@ -218,29 +332,30 @@
     ep.open = true;
     ep.tariffEditorOpen = false;
     ep.providerEditorOpen = false;
+    ep.scrubActive = false;
     setHelpOpen(false);
     elBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
     if (typeof window.__ohcCloseDrawer === "function") window.__ohcCloseDrawer();
     render();
     refreshCurrentTab(false);
+    loadBackupStatus(false);
     startLivePoll();
   }
 
   function closeEnergyPortal() {
     ep.open = false;
+    ep.scrubActive = false;
     stopLivePoll();
     setHelpOpen(false);
     elBackdrop.classList.add("hidden");
     document.body.style.overflow = "";
   }
 
-  // Expose globally for app.js hooks (sticky bar click, Fronius/Vitocal quick links, live WS updates)
   window.openEnergyPortal = openEnergyPortal;
   window.closeEnergyPortal = closeEnergyPortal;
   window.onEnergyPortalWsTick = function (energy) {
     if (!ep.open || ep.tab !== "solar" || !ep.solarData || !energy) return;
-    // Patch live numbers smoothly between 5s polls
     const lv = ep.solarData.live;
     if (!lv) return;
     if (typeof energy.pv_w === "number") lv.pv.total_w = Math.max(0, Math.round(energy.pv_w));
@@ -256,6 +371,150 @@
       flowEl.innerHTML = renderSolarFlowSvg(lv);
     }
   };
+
+  // ── Unified Mouse Hover & Touch Scrubbing Engine ──────────────────────────
+
+  function wireChartScrubbers() {
+    const wraps = elBody.querySelectorAll("[data-ep-scrub-chart]");
+    wraps.forEach((wrap) => {
+      const chartId = wrap.dataset.epScrubChart;
+      const meta = ep.chartRegistry[chartId];
+      if (!meta || !Array.isArray(meta.items) || !meta.items.length) return;
+      const svg = wrap.querySelector("svg.ep-chart-svg");
+      const line = wrap.querySelector(".ep-cursor-line");
+      const dot = wrap.querySelector(".ep-cursor-dot");
+      const tip = wrap.querySelector(".ep-chart-tooltip");
+      if (!svg || !line || !tip) return;
+
+      let pinnedIdx = null;
+      let startX = 0;
+      let startY = 0;
+      let startTime = 0;
+      let activeTouch = false;
+
+      function clientToViewBoxX(clientX) {
+        const rect = svg.getBoundingClientRect();
+        if (!rect.width) return meta.padL;
+        return ((clientX - rect.left) / rect.width) * meta.W;
+      }
+
+      function nearestIndex(vx) {
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        for (let i = 0; i < meta.items.length; i++) {
+          const d = Math.abs(meta.getX(meta.items[i], i) - vx);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+        return bestIdx;
+      }
+
+      function showAt(idx) {
+        const item = meta.items[idx];
+        if (!item) return;
+        const vx = meta.getX(item, idx);
+        const vy = typeof meta.getY === "function" ? meta.getY(item, idx) : null;
+        line.setAttribute("x1", vx.toFixed(1));
+        line.setAttribute("x2", vx.toFixed(1));
+        line.style.display = "";
+        if (dot && vy !== null && Number.isFinite(vy)) {
+          dot.setAttribute("cx", vx.toFixed(1));
+          dot.setAttribute("cy", vy.toFixed(1));
+          dot.style.display = "";
+        } else if (dot) {
+          dot.style.display = "none";
+        }
+        tip.innerHTML = meta.formatHtml(item, idx);
+        tip.style.display = "block";
+
+        // Position tooltip cleanly inside wrap
+        const svgRect = svg.getBoundingClientRect();
+        const wrapRect = wrap.getBoundingClientRect();
+        const relX = (vx / meta.W) * svgRect.width + (svgRect.left - wrapRect.left);
+        const onRightHalf = vx > meta.W * 0.56;
+        if (onRightHalf) {
+          tip.style.left = "auto";
+          tip.style.right = `${Math.max(6, wrapRect.width - relX + 10).toFixed(0)}px`;
+        } else {
+          tip.style.right = "auto";
+          tip.style.left = `${Math.max(6, relX + 10).toFixed(0)}px`;
+        }
+        tip.style.top = "8px";
+      }
+
+      function hideCursor() {
+        line.style.display = "none";
+        if (dot) dot.style.display = "none";
+        tip.style.display = "none";
+      }
+
+      svg.addEventListener("pointerdown", (ev) => {
+        startX = ev.clientX;
+        startY = ev.clientY;
+        startTime = Date.now();
+        if (ev.pointerType !== "mouse") {
+          activeTouch = true;
+          ep.scrubActive = true;
+          const idx = nearestIndex(clientToViewBoxX(ev.clientX));
+          showAt(idx);
+          try {
+            svg.setPointerCapture(ev.pointerId);
+          } catch {
+            // ignore
+          }
+        }
+      });
+
+      svg.addEventListener("pointermove", (ev) => {
+        if (ev.pointerType === "mouse") {
+          const idx = nearestIndex(clientToViewBoxX(ev.clientX));
+          showAt(idx);
+        } else if (activeTouch) {
+          const idx = nearestIndex(clientToViewBoxX(ev.clientX));
+          showAt(idx);
+        }
+      });
+
+      svg.addEventListener("pointerup", (ev) => {
+        const dx = Math.abs(ev.clientX - startX);
+        const dy = Math.abs(ev.clientY - startY);
+        const dt = Date.now() - startTime;
+        const isTap = dx < 9 && dy < 9 && dt < 380;
+        const idx = nearestIndex(clientToViewBoxX(ev.clientX));
+        const item = meta.items[idx];
+        activeTouch = false;
+        ep.scrubActive = false;
+
+        if (isTap && item) {
+          if (typeof meta.onTap === "function" && meta.canTap && meta.canTap(item)) {
+            meta.onTap(item);
+            return;
+          }
+          if (pinnedIdx === idx) {
+            pinnedIdx = null;
+            hideCursor();
+          } else {
+            pinnedIdx = idx;
+            showAt(idx);
+          }
+        }
+      });
+
+      svg.addEventListener("pointercancel", () => {
+        activeTouch = false;
+        ep.scrubActive = false;
+        if (pinnedIdx === null) hideCursor();
+      });
+
+      svg.addEventListener("pointerleave", (ev) => {
+        if (ev.pointerType === "mouse" && pinnedIdx === null) {
+          hideCursor();
+        }
+      });
+    });
+  }
 
   // ── 5-Node Animated SVG Energy Flow (Solar.web Clone) ─────────────────────
 
@@ -324,16 +583,9 @@
             </linearGradient>
           </defs>
 
-          <!-- Flow lines (Center GEN24 = 300,165) -->
-          <!-- PV (300,62) -> GEN24 (300,130) -->
           <path d="M 300 94 L 300 132" class="ep-flow-line ${pvActive ? "is-pv" : ""}" />
-          ${
-            pvActive
-              ? `<path d="M 300 94 L 300 132" class="ep-flow-anim is-pv" style="animation-duration:${spd(pvW)}s"/>`
-              : ""
-          }
+          ${pvActive ? `<path d="M 300 94 L 300 132" class="ep-flow-anim is-pv" style="animation-duration:${spd(pvW)}s"/>` : ""}
 
-          <!-- GEN24 (252,165) <-> BYD (146,165) -->
           <path d="M 248 165 L 154 165" class="ep-flow-line ${battFlow !== "idle" ? "is-batt" : ""}" />
           ${
             battFlow === "charge"
@@ -343,7 +595,6 @@
                 : ""
           }
 
-          <!-- GEN24 (352,165) <-> Grid (446,165) -->
           <path d="M 352 165 L 446 165" class="ep-flow-line ${gridFlow === "export" ? "is-export" : gridFlow === "import" ? "is-import" : ""}" />
           ${
             gridFlow === "export"
@@ -353,15 +604,9 @@
                 : ""
           }
 
-          <!-- GEN24 (300,198) -> Haus (300,236) -->
           <path d="M 300 198 L 300 236" class="ep-flow-line ${loadActive ? "is-load" : ""}" />
-          ${
-            loadActive
-              ? `<path d="M 300 198 L 300 236" class="ep-flow-anim is-load" style="animation-duration:${spd(loadW)}s"/>`
-              : ""
-          }
+          ${loadActive ? `<path d="M 300 198 L 300 236" class="ep-flow-anim is-load" style="animation-duration:${spd(loadW)}s"/>` : ""}
 
-          <!-- Node 1: PV 22 kWp (Top) -->
           <g transform="translate(200,12)">
             <rect width="200" height="82" rx="16" fill="url(#epPvGrad)" class="ep-node-box ${pvActive ? "is-pv" : ""}"/>
             <text x="100" y="24" text-anchor="middle" class="ep-node-lbl">☀️ PV-Anlage (${esc(String(pv.peak_kwp || 22))} kWp)</text>
@@ -369,7 +614,6 @@
             <text x="100" y="70" text-anchor="middle" class="ep-node-sub">${esc(pvSub)}</text>
           </g>
 
-          <!-- Node 2: BYD HVS 20 kWh (Left) -->
           <g transform="translate(14,122)">
             <rect width="140" height="86" rx="16" fill="url(#epBattGrad)" class="ep-node-box ${battFlow !== "idle" ? "is-batt" : ""}"/>
             <text x="70" y="22" text-anchor="middle" class="ep-node-lbl">🔋 BYD HVS 20 kWh</text>
@@ -379,7 +623,6 @@
             <text x="70" y="77" text-anchor="middle" class="ep-node-sub">${esc(battStateTxt)}</text>
           </g>
 
-          <!-- Node 3: GEN24 Inverter (Center Hub) -->
           <g transform="translate(248,132)">
             <rect width="104" height="66" rx="16" class="ep-node-box is-hub"/>
             <text x="52" y="24" text-anchor="middle" class="ep-node-lbl">⚡ GEN24</text>
@@ -387,7 +630,6 @@
             <text x="52" y="57" text-anchor="middle" class="ep-node-sub">${grid.freq_hz ? `${String(grid.freq_hz).replace(".", ",")} Hz` : "Lokal"}</text>
           </g>
 
-          <!-- Node 4: Public Grid (Right) -->
           <g transform="translate(446,122)">
             <rect width="140" height="86" rx="16" fill="url(#epGridGrad)" class="ep-node-box ${gridFlow === "export" ? "is-export" : gridFlow === "import" ? "is-import" : ""}"/>
             <text x="70" y="22" text-anchor="middle" class="ep-node-lbl">🔌 Stromnetz</text>
@@ -395,7 +637,6 @@
             <text x="70" y="72" text-anchor="middle" class="ep-node-sub">${esc(gridStateTxt)}</text>
           </g>
 
-          <!-- Node 5: Home Load (Bottom) -->
           <g transform="translate(200,236)">
             <rect width="200" height="82" rx="16" class="ep-node-box is-load"/>
             <text x="100" y="24" text-anchor="middle" class="ep-node-lbl">🏠 Hausverbrauch gesamt</text>
@@ -404,7 +645,6 @@
           </g>
         </svg>
 
-        <!-- Live Consumer Breakdown inside Home Load -->
         <div class="ep-consumers-grid">
           <div class="ep-consumer-chip">
             <div class="ep-cons-top"><span>🔥 Vitocal 250-A</span><strong>${esc(fmtW(vitW))}</strong></div>
@@ -427,40 +667,58 @@
     `;
   }
 
-  // ── Pure-SVG Offline Charts (Day 5-min Line/Area + Bar Charts) ────────────
+  // ── Pure-SVG Offline Charts with Unified Scrubbing & Right Axes ───────────
 
   function renderSolarDayCurveSvg(points) {
     if (!Array.isArray(points) || points.length < 2) {
       return `<div class="ep-empty-chart">Für diesen Tag sind noch keine 5-Minuten-Kurvendaten in der lokalen Datenbank vorhanden. (Laufende Tage werden automatisch alle 5 Min. lokal mitgeschnitten.)</div>`;
     }
     const W = 640;
-    const H = 220;
-    const padL = 44;
-    const padR = 14;
-    const padT = 14;
+    const H = 235;
+    const padL = 48;
+    const padR = 42; // Dedicated right axis for BYD SoC (0–100 %)
+    const padT = 16;
     const padB = 28;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
     let maxW = 1000;
+    let hasEv = false;
+    let hasBattPwr = false;
     const parsed = points.map((p) => {
       const dt = new Date(p.ts_utc);
       const mins = dt.getHours() * 60 + dt.getMinutes();
+      const timeLabel = `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
       const pv = Math.max(0, Number(p.pv_w || 0));
       const ld = Math.max(0, Number(p.load_w || 0));
       const exp = Math.max(0, Number(p.grid_export_w || 0));
       const imp = Math.max(0, Number(p.grid_import_w || 0));
-      maxW = Math.max(maxW, pv, ld, exp, imp);
-      return { mins, pv, ld, exp, imp, soc: p.batt_soc_pct };
+      const bCh = Math.max(0, Number(p.batt_charge_w || 0));
+      const bDis = Math.max(0, Number(p.batt_discharge_w || 0));
+      const ev = Math.max(0, Number(p.ev_w || 0));
+      if (ev > 20) hasEv = true;
+      if (bCh > 20 || bDis > 20) hasBattPwr = true;
+      maxW = Math.max(maxW, pv, ld, exp, imp, bCh, bDis, ev);
+      return {
+        mins,
+        timeLabel,
+        pv,
+        ld,
+        exp,
+        imp,
+        bCh,
+        bDis,
+        ev,
+        soc: typeof p.batt_soc_pct === "number" ? Number(p.batt_soc_pct) : null,
+      };
     });
-    // Round maxW nicely up to kW step
     const yMax = Math.ceil(maxW / 1000) * 1000;
     const xOf = (m) => padL + (m / 1440) * plotW;
     const yOf = (v) => padT + plotH - (Math.max(0, v) / yMax) * plotH;
+    const ySoc = (s) => padT + plotH - (Math.max(0, Math.min(100, s)) / 100) * plotH;
 
     const poly = (fn) => parsed.map((p) => `${xOf(p.mins).toFixed(1)},${yOf(fn(p)).toFixed(1)}`).join(" ");
     const area = (fn) => {
-      if (!parsed.length) return "";
       const firstX = xOf(parsed[0].mins).toFixed(1);
       const lastX = xOf(parsed[parsed.length - 1].mins).toFixed(1);
       const baseY = (padT + plotH).toFixed(1);
@@ -470,38 +728,73 @@
     const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
       const v = yMax * f;
       const y = yOf(v);
-      return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" class="ep-grid-line"/>
-              <text x="${padL - 6}" y="${y + 4}" text-anchor="end" class="ep-axis-lbl">${(v / 1000).toFixed(v >= 10000 ? 0 : 1)} kW</text>`;
+      const socTick = Math.round(f * 100);
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="ep-grid-line"/>
+        <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="ep-axis-lbl">${(v / 1000).toFixed(v >= 10000 ? 0 : 1)} kW</text>
+        <text x="${W - padR + 6}" y="${(y + 4).toFixed(1)}" text-anchor="start" class="ep-axis-lbl is-soc-lbl">${socTick} %</text>
+      `;
     });
     const xTicks = [0, 4, 8, 12, 16, 20, 24].map((h) => {
       const x = xOf(h * 60);
-      return `<text x="${x}" y="${H - 8}" text-anchor="middle" class="ep-axis-lbl">${String(h).padStart(2, "0")}:00</text>`;
+      return `<text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="middle" class="ep-axis-lbl">${String(h).padStart(2, "0")}:00</text>`;
     });
 
-    const socPts = parsed.filter((p) => typeof p.soc === "number");
+    const socPts = parsed.filter((p) => p.soc !== null);
     const socPath =
       socPts.length >= 2
         ? `<polyline points="${socPts
-            .map((p) => `${xOf(p.mins).toFixed(1)},${(padT + plotH - (Math.max(0, Math.min(100, p.soc)) / 100) * plotH).toFixed(1)}`)
-            .join(" ")}" fill="none" stroke="#10b981" stroke-width="1.6" stroke-dasharray="4 3"/>`
+            .map((p) => `${xOf(p.mins).toFixed(1)},${ySoc(p.soc).toFixed(1)}`)
+            .join(" ")}" fill="none" stroke="#10b981" stroke-width="2.2"/>`
         : "";
 
+    const chartId = registerChart({
+      W,
+      H,
+      padL,
+      padR,
+      padT,
+      padB,
+      items: parsed,
+      getX: (p) => xOf(p.mins),
+      getY: (p) => (p.soc !== null ? ySoc(p.soc) : yOf(p.pv)),
+      formatHtml: (p) => `
+        <div class="ep-tt-head">${esc(p.timeLabel)} Uhr</div>
+        <div class="ep-tt-row"><i style="background:#f59e0b"></i><span>PV</span><strong>${esc(fmtW(p.pv))}</strong></div>
+        <div class="ep-tt-row"><i style="background:#38bdf8"></i><span>Haus</span><strong>${esc(fmtW(p.ld))}</strong></div>
+        ${p.bCh > 0 || hasBattPwr ? `<div class="ep-tt-row"><i style="background:#06b6d4"></i><span>BYD Laden</span><strong>${esc(fmtW(p.bCh))}</strong></div>` : ""}
+        ${p.bDis > 0 || hasBattPwr ? `<div class="ep-tt-row"><i style="background:#3b82f6"></i><span>BYD Entladen</span><strong>${esc(fmtW(p.bDis))}</strong></div>` : ""}
+        <div class="ep-tt-row"><i style="background:#10b981"></i><span>BYD SoC</span><strong>${p.soc !== null ? `${Math.round(p.soc)} %` : "—"}</strong></div>
+        ${hasEv ? `<div class="ep-tt-row"><i style="background:#a855f7"></i><span>Wattpilot</span><strong>${esc(fmtW(p.ev))}</strong></div>` : ""}
+        ${p.imp > 0 ? `<div class="ep-tt-row"><i style="background:#f87171"></i><span>Netzbezug</span><strong>${esc(fmtW(p.imp))}</strong></div>` : ""}
+        ${p.exp > 0 ? `<div class="ep-tt-row"><i style="background:#fbbf24"></i><span>Einspeisung</span><strong>${esc(fmtW(p.exp))}</strong></div>` : ""}
+      `,
+    });
+
     return `
-      <div class="ep-chart-wrap">
+      <div class="ep-chart-wrap" data-ep-scrub-chart="${chartId}">
         <svg class="ep-chart-svg" viewBox="0 0 ${W} ${H}">
           ${yTicks.join("")}
           ${xTicks.join("")}
-          <polygon points="${area((p) => p.pv)}" fill="rgba(245, 158, 11, 0.24)"/>
-          <polyline points="${poly((p) => p.pv)}" fill="none" stroke="#f59e0b" stroke-width="2.2"/>
-          <polyline points="${poly((p) => p.ld)}" fill="none" stroke="#38bdf8" stroke-width="2"/>
-          <polyline points="${poly((p) => p.imp)}" fill="none" stroke="#f87171" stroke-width="1.4" opacity="0.8"/>
+          <polygon points="${area((p) => p.pv)}" fill="rgba(245, 158, 11, 0.22)"/>
+          <polyline points="${poly((p) => p.pv)}" fill="none" stroke="#f59e0b" stroke-width="2.1"/>
+          <polyline points="${poly((p) => p.ld)}" fill="none" stroke="#38bdf8" stroke-width="1.9"/>
+          ${hasBattPwr ? `<polyline points="${poly((p) => p.bCh)}" fill="none" stroke="#06b6d4" stroke-width="1.4" opacity="0.85"/>` : ""}
+          ${hasBattPwr ? `<polyline points="${poly((p) => p.bDis)}" fill="none" stroke="#3b82f6" stroke-width="1.4" opacity="0.85"/>` : ""}
+          ${hasEv ? `<polyline points="${poly((p) => p.ev)}" fill="none" stroke="#a855f7" stroke-width="1.5" opacity="0.9"/>` : ""}
+          <polyline points="${poly((p) => p.imp)}" fill="none" stroke="#f87171" stroke-width="1.3" opacity="0.8"/>
           ${socPath}
+          <line class="ep-cursor-line" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" style="display:none"/>
+          <circle class="ep-cursor-dot" cx="0" cy="0" r="4" fill="#10b981" style="display:none"/>
         </svg>
+        <div class="ep-chart-tooltip" style="display:none"></div>
         <div class="ep-legend">
           <span><i style="background:#f59e0b"></i>PV-Erzeugung</span>
           <span><i style="background:#38bdf8"></i>Hausverbrauch</span>
+          ${hasBattPwr ? `<span><i style="background:#06b6d4"></i>BYD Laden</span><span><i style="background:#3b82f6"></i>BYD Entladen</span>` : ""}
+          ${hasEv ? `<span><i style="background:#a855f7"></i>Wattpilot 1+2</span>` : ""}
           <span><i style="background:#f87171"></i>Netzbezug</span>
-          <span><i style="background:#10b981"></i>BYD SoC (%)</span>
+          <span><i style="background:#10b981"></i>BYD SoC (0–100 %)</span>
         </div>
       </div>
     `;
@@ -511,73 +804,286 @@
     if (!Array.isArray(items) || !items.length) {
       return `<div class="ep-empty-chart">Für diesen Zeitraum liegen noch keine historischen Daten vor.</div>`;
     }
+    const persp = ep.solarPerspective || "production";
+    const isEuro = persp === "profitability" || persp === "costs";
     const W = 640;
-    const H = 225;
-    const padL = 48;
-    const padR = 12;
-    const padT = 14;
+    const H = 235;
+    const padL = 54;
+    const padR = 14;
+    const padT = 16;
     const padB = 30;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
-    let maxV = 1;
-    items.forEach((it) => {
-      maxV = Math.max(maxV, Number(it.pv_kwh || 0), Number(it.load_kwh || 0));
+    const extractSegments = (it) => {
+      const pv = Math.max(0, Number(it.pv_kwh || 0));
+      const load = Math.max(0, Number(it.load_kwh || 0));
+      const exp = Math.max(0, Number(it.grid_export_kwh || 0));
+      const imp = Math.max(0, Number(it.grid_import_kwh || 0));
+      const bCh = Math.max(0, Number(it.batt_charge_kwh || 0));
+      const bDis = Math.max(0, Number(it.batt_discharge_kwh || 0));
+      const dirProd = it.direct_prod_kwh !== undefined && it.direct_prod_kwh !== null
+        ? Math.max(0, Number(it.direct_prod_kwh))
+        : Math.max(0, pv - exp - bCh);
+      const dirCons = it.direct_cons_kwh !== undefined && it.direct_cons_kwh !== null
+        ? Math.max(0, Number(it.direct_cons_kwh))
+        : Math.max(0, load > 0 ? load - imp - bDis : dirProd);
+      const feedEur = it.feedin_revenue_eur !== undefined && it.feedin_revenue_eur !== null
+        ? Math.max(0, Number(it.feedin_revenue_eur))
+        : Math.max(0, exp * Number(it.tariff_export_eur || 0.1115));
+      const savEur = it.savings_eur !== undefined && it.savings_eur !== null
+        ? Math.max(0, Number(it.savings_eur))
+        : Math.max(0, Number(it.self_consumption_kwh || 0) * Number(it.tariff_import_eur || 0.2551));
+      const costEur = it.grid_cost_eur !== undefined && it.grid_cost_eur !== null
+        ? Math.max(0, Number(it.grid_cost_eur))
+        : Math.max(0, imp * Number(it.tariff_import_eur || 0.2551));
+
+      if (persp === "consumption") {
+        return {
+          total: dirCons + bDis + imp,
+          segs: [
+            { val: dirCons, color: "#10b981", label: "Direkt verbraucht" },
+            { val: bDis, color: "#3b82f6", label: "Aus Batterie (BYD)" },
+            { val: imp, color: "#f87171", label: "Vom Netz bezogen" },
+          ],
+          meta: { pv, load, dirProd, dirCons, bCh, bDis, exp, imp, feedEur, savEur, costEur, rev: Number(it.revenue_eur || 0) },
+        };
+      }
+      if (persp === "profitability") {
+        return {
+          total: feedEur + savEur,
+          segs: [
+            { val: savEur, color: "#10b981", label: "Ersparnis (Eigenverbrauch)" },
+            { val: feedEur, color: "#f59e0b", label: "Ertrag (Einspeisung)" },
+          ],
+          meta: { pv, load, dirProd, dirCons, bCh, bDis, exp, imp, feedEur, savEur, costEur, rev: Number(it.revenue_eur || 0) },
+        };
+      }
+      if (persp === "costs") {
+        return {
+          total: savEur + costEur,
+          segs: [
+            { val: savEur, color: "#10b981", label: "Ersparnis (Direkt & BYD)" },
+            { val: costEur, color: "#ef4444", label: "Netzbezugskosten" },
+          ],
+          meta: { pv, load, dirProd, dirCons, bCh, bDis, exp, imp, feedEur, savEur, costEur, rev: Number(it.revenue_eur || 0) },
+        };
+      }
+      // Default: production
+      return {
+        total: dirProd + bCh + exp,
+        segs: [
+          { val: dirProd, color: "#10b981", label: "Direkt verbraucht" },
+          { val: bCh, color: "#06b6d4", label: "In Batterie (BYD)" },
+          { val: exp, color: "#f59e0b", label: "Ins Netz eingespeist" },
+        ],
+        meta: { pv, load, dirProd, dirCons, bCh, bDis, exp, imp, feedEur, savEur, costEur, rev: Number(it.revenue_eur || 0) },
+      };
+    };
+
+    const computed = items.map((it) => ({ it, ...extractSegments(it) }));
+    let maxV = isEuro ? 5 : 10;
+    computed.forEach((c) => {
+      maxV = Math.max(maxV, c.total);
     });
-    const yMax = maxV >= 1000 ? Math.ceil(maxV / 500) * 500 : maxV >= 50 ? Math.ceil(maxV / 25) * 25 : Math.ceil(maxV / 5) * 5;
-    const step = plotW / items.length;
-    const barW = Math.max(4, Math.min(28, step * 0.38));
+    const yMax = isEuro
+      ? (maxV >= 1000 ? Math.ceil(maxV / 500) * 500 : maxV >= 100 ? Math.ceil(maxV / 50) * 50 : Math.ceil(maxV / 10) * 10)
+      : (maxV >= 1000 ? Math.ceil(maxV / 500) * 500 : maxV >= 50 ? Math.ceil(maxV / 25) * 25 : Math.ceil(maxV / 5) * 5);
+    const step = plotW / computed.length;
+    const barW = Math.max(5, Math.min(34, step * 0.62));
 
     const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
       const v = yMax * f;
       const y = padT + plotH - f * plotH;
-      const lbl = yMax >= 5000 ? `${(v / 1000).toFixed(1)} MWh` : `${Math.round(v)} kWh`;
-      return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" class="ep-grid-line"/>
-              <text x="${padL - 6}" y="${y + 4}" text-anchor="end" class="ep-axis-lbl">${lbl}</text>`;
+      const lbl = isEuro
+        ? `${Math.round(v).toLocaleString("de-DE")} €`
+        : yMax >= 5000
+          ? `${(v / 1000).toFixed(1)} MWh`
+          : `${Math.round(v)} kWh`;
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="ep-grid-line"/>
+              <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="ep-axis-lbl">${lbl}</text>`;
     });
 
-    const bars = items.map((it, idx) => {
+    const bars = computed.map((c, idx) => {
       const cx = padL + idx * step + step / 2;
-      const pv = Math.max(0, Number(it.pv_kwh || 0));
-      const sc = Math.max(0, Math.min(pv, Number(it.self_consumption_kwh || 0)));
-      const exp = Math.max(0, pv - sc);
-      const imp = Math.max(0, Number(it.grid_import_kwh || 0));
-
-      const hSc = (sc / yMax) * plotH;
-      const hExp = (exp / yMax) * plotH;
-      const hImp = (imp / yMax) * plotH;
       const base = padT + plotH;
-
-      const lbl = labelFn(it);
-      const showLbl = items.length <= 14 || idx % Math.ceil(items.length / 10) === 0 || idx === items.length - 1;
-      const tip = `${lbl}: PV ${fmtKwh(pv, 1)} (Eigen ${fmtKwh(sc, 1)} · Einspeis. ${fmtKwh(exp, 1)}) · Netzbezug ${fmtKwh(imp, 1)} · Ertrag ${fmtEur(it.revenue_eur)}`;
-      const drillAttr =
-        clickRange && (it.date || it.ym || it.year)
-          ? `data-ep-solar-drill-range="${clickRange}" data-ep-solar-drill-date="${esc(it.date || (it.ym ? `${it.ym}-01` : `${it.year}-01-01`))}" style="cursor:pointer"`
-          : "";
-
+      let accY = base;
+      const rects = c.segs
+        .map((sg) => {
+          const h = (sg.val / yMax) * plotH;
+          if (h <= 0.1) return "";
+          accY -= h;
+          return `<rect x="${(cx - barW / 2).toFixed(1)}" y="${accY.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" fill="${sg.color}"/>`;
+        })
+        .join("");
+      const lbl = labelFn(c.it);
+      const showLbl = computed.length <= 14 || idx % Math.ceil(computed.length / 10) === 0 || idx === computed.length - 1;
+      const canDrill = Boolean(clickRange && (c.it.date || c.it.ym || c.it.year));
       return `
-        <g ${drillAttr}>
-          <title>${esc(tip)}</title>
-          <rect x="${(cx - barW - 1).toFixed(1)}" y="${(base - hSc).toFixed(1)}" width="${barW.toFixed(1)}" height="${hSc.toFixed(1)}" rx="2" fill="#10b981"/>
-          <rect x="${(cx - barW - 1).toFixed(1)}" y="${(base - hSc - hExp).toFixed(1)}" width="${barW.toFixed(1)}" height="${hExp.toFixed(1)}" rx="2" fill="#f59e0b"/>
-          <rect x="${(cx + 1).toFixed(1)}" y="${(base - hImp).toFixed(1)}" width="${barW.toFixed(1)}" height="${hImp.toFixed(1)}" rx="2" fill="#f87171" opacity="0.88"/>
+        <g style="${canDrill ? "cursor:pointer" : ""}">
+          ${rects}
           ${showLbl ? `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" class="ep-axis-lbl">${esc(lbl)}</text>` : ""}
         </g>
       `;
     });
 
+    const chartId = registerChart({
+      W,
+      H,
+      padL,
+      padR,
+      padT,
+      padB,
+      items: computed,
+      getX: (_c, idx) => padL + idx * step + step / 2,
+      getY: (c) => padT + plotH - (c.total / yMax) * plotH,
+      canTap: (c) => Boolean(clickRange && (c.it.date || c.it.ym || c.it.year)),
+      onTap: (c) => {
+        const targetDate = c.it.date || (c.it.ym ? `${c.it.ym}-01` : `${c.it.year}-01-01`);
+        if (clickRange && targetDate) {
+          ep.solarRange = clickRange;
+          ep.solarDate = targetDate;
+          loadSolar(false);
+        }
+      },
+      formatHtml: (c) => {
+        const lbl = labelFn(c.it);
+        const m = c.meta;
+        const headerTitle = c.it.date || c.it.ym || c.it.year || lbl;
+        return `
+          <div class="ep-tt-head">${esc(headerTitle)}</div>
+          ${c.segs.map((sg) => `<div class="ep-tt-row"><i style="background:${sg.color}"></i><span>${esc(sg.label)}</span><strong>${esc(isEuro ? fmtEur(sg.val) : fmtKwh(sg.val, 1))}</strong></div>`).join("")}
+          <div class="ep-tt-sep"></div>
+          <div class="ep-tt-row"><span>PV-Ertrag / Haus</span><strong>${esc(fmtKwh(m.pv, 1))} / ${esc(fmtKwh(m.load, 1))}</strong></div>
+          <div class="ep-tt-row"><span>BYD Lad / Entl</span><strong>${esc(fmtKwh(m.bCh, 1))} / ${esc(fmtKwh(m.bDis, 1))}</strong></div>
+          <div class="ep-tt-row"><span>Rentabilität</span><strong>${esc(fmtEur(m.rev))}</strong></div>
+        `;
+      },
+    });
+
+    const legendItems = computed[0].segs.map(
+      (sg) => `<span><i style="background:${sg.color}"></i>${esc(sg.label)}</span>`
+    );
+
     return `
-      <div class="ep-chart-wrap">
+      <div class="ep-chart-wrap" data-ep-scrub-chart="${chartId}">
         <svg class="ep-chart-svg" viewBox="0 0 ${W} ${H}">
           ${yTicks.join("")}
           ${bars.join("")}
+          <line class="ep-cursor-line" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" style="display:none"/>
+          <circle class="ep-cursor-dot" cx="0" cy="0" r="3.5" fill="#fff" style="display:none"/>
         </svg>
+        <div class="ep-chart-tooltip" style="display:none"></div>
         <div class="ep-legend">
-          <span><i style="background:#10b981"></i>Eigenverbrauch</span>
-          <span><i style="background:#f59e0b"></i>Einspeisung</span>
-          <span><i style="background:#f87171"></i>Netzbezug</span>
-          ${clickRange ? `<span class="ep-legend-hint">· Balken antippen zum Reinzoomen</span>` : ""}
+          ${legendItems.join("")}
+          ${clickRange ? `<span class="ep-legend-hint">· Antippen zum Reinzoomen</span>` : ""}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderVitocalDayCurveSvg(points) {
+    if (!Array.isArray(points) || points.length < 2) {
+      return `<div class="ep-empty-chart">5-Minuten-Verlauf für diesen Tag wird automatisch lokal aufgezeichnet.</div>`;
+    }
+    const W = 640;
+    const H = 230;
+    const padL = 48;
+    const padR = 42;
+    const padT = 16;
+    const padB = 28;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    let maxW = 1000;
+    const parsed = points.map((p) => {
+      const dt = new Date(p.ts_utc);
+      const mins = dt.getHours() * 60 + dt.getMinutes();
+      const timeLabel = `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
+      const th = Math.max(0, Number(p.thermal_w || 0));
+      const el = Math.max(0, Number(p.elec_w || 0));
+      maxW = Math.max(maxW, th, el);
+      return {
+        mins,
+        timeLabel,
+        th,
+        el,
+        cop: typeof p.cop === "number" ? Number(p.cop) : null,
+        outdoor: typeof p.outdoor_c === "number" ? Number(p.outdoor_c) : null,
+        flow: typeof p.flow_c === "number" ? Number(p.flow_c) : null,
+        ww: typeof p.ww_c === "number" ? Number(p.ww_c) : null,
+      };
+    });
+    const yMax = Math.ceil(maxW / 1000) * 1000;
+    const maxCop = 6.0;
+    const xOf = (m) => padL + (m / 1440) * plotW;
+    const yOf = (v) => padT + plotH - (Math.max(0, v) / yMax) * plotH;
+    const yCop = (c) => padT + plotH - (Math.max(0, Math.min(maxCop, c)) / maxCop) * plotH;
+
+    const poly = (fn) => parsed.map((p) => `${xOf(p.mins).toFixed(1)},${yOf(fn(p)).toFixed(1)}`).join(" ");
+    const area = (fn) => {
+      const firstX = xOf(parsed[0].mins).toFixed(1);
+      const lastX = xOf(parsed[parsed.length - 1].mins).toFixed(1);
+      const baseY = (padT + plotH).toFixed(1);
+      return `${firstX},${baseY} ${poly(fn)} ${lastX},${baseY}`;
+    };
+
+    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+      const v = yMax * f;
+      const y = yOf(v);
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="ep-grid-line"/>
+        <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="ep-axis-lbl">${(v / 1000).toFixed(1)} kW</text>
+        <text x="${W - padR + 6}" y="${(y + 4).toFixed(1)}" text-anchor="start" class="ep-axis-lbl is-soc-lbl">COP ${(maxCop * f).toFixed(1)}</text>
+      `;
+    });
+    const xTicks = [0, 4, 8, 12, 16, 20, 24].map((h) => {
+      const x = xOf(h * 60);
+      return `<text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="middle" class="ep-axis-lbl">${String(h).padStart(2, "0")}:00</text>`;
+    });
+    const copPts = parsed.filter((p) => p.cop !== null && p.cop > 0);
+    const copPath =
+      copPts.length >= 2
+        ? `<polyline points="${copPts.map((p) => `${xOf(p.mins).toFixed(1)},${yCop(p.cop).toFixed(1)}`).join(" ")}" fill="none" stroke="#10b981" stroke-width="2"/>`
+        : "";
+
+    const chartId = registerChart({
+      W,
+      H,
+      padL,
+      padR,
+      padT,
+      padB,
+      items: parsed,
+      getX: (p) => xOf(p.mins),
+      getY: (p) => yOf(p.th),
+      formatHtml: (p) => `
+        <div class="ep-tt-head">${esc(p.timeLabel)} Uhr</div>
+        <div class="ep-tt-row"><i style="background:#f97316"></i><span>Wärmeleistung</span><strong>${esc(fmtW(p.th))}</strong></div>
+        <div class="ep-tt-row"><i style="background:#38bdf8"></i><span>Stromaufnahme</span><strong>${esc(fmtW(p.el))}</strong></div>
+        <div class="ep-tt-row"><i style="background:#10b981"></i><span>COP live</span><strong>${esc(fmtNum(p.cop, 2))}</strong></div>
+        ${p.outdoor !== null ? `<div class="ep-tt-row"><span>Außen / Vorlauf</span><strong>${esc(fmtTemp(p.outdoor))} / ${esc(fmtTemp(p.flow))}</strong></div>` : ""}
+        ${p.ww !== null ? `<div class="ep-tt-row"><span>Warmwasser</span><strong>${esc(fmtTemp(p.ww))}</strong></div>` : ""}
+      `,
+    });
+
+    return `
+      <div class="ep-chart-wrap" data-ep-scrub-chart="${chartId}">
+        <svg class="ep-chart-svg" viewBox="0 0 ${W} ${H}">
+          ${yTicks.join("")}
+          ${xTicks.join("")}
+          <polygon points="${area((p) => p.th)}" fill="rgba(249, 115, 22, 0.22)"/>
+          <polyline points="${poly((p) => p.th)}" fill="none" stroke="#f97316" stroke-width="2"/>
+          <polyline points="${poly((p) => p.el)}" fill="none" stroke="#38bdf8" stroke-width="1.9"/>
+          ${copPath}
+          <line class="ep-cursor-line" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" style="display:none"/>
+          <circle class="ep-cursor-dot" cx="0" cy="0" r="4" fill="#f97316" style="display:none"/>
+        </svg>
+        <div class="ep-chart-tooltip" style="display:none"></div>
+        <div class="ep-legend">
+          <span><i style="background:#f97316"></i>Wärmeleistung</span>
+          <span><i style="background:#38bdf8"></i>Stromaufnahme</span>
+          <span><i style="background:#10b981"></i>COP</span>
         </div>
       </div>
     `;
@@ -588,10 +1094,10 @@
       return `<div class="ep-empty-chart">Für diesen Zeitraum liegen noch keine Vitocal-Daten vor.</div>`;
     }
     const W = 640;
-    const H = 225;
-    const padL = 48;
-    const padR = 36;
-    const padT = 14;
+    const H = 230;
+    const padL = 52;
+    const padR = 40;
+    const padT = 16;
     const padB = 30;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
@@ -609,8 +1115,8 @@
       const v = yMax * f;
       const y = padT + plotH - f * plotH;
       const lbl = yMax >= 5000 ? `${(v / 1000).toFixed(1)} MWh` : `${Math.round(v)} kWh`;
-      return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" class="ep-grid-line"/>
-              <text x="${padL - 6}" y="${y + 4}" text-anchor="end" class="ep-axis-lbl">${lbl}</text>`;
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="ep-grid-line"/>
+              <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="ep-axis-lbl">${lbl}</text>`;
     });
 
     const copPoints = [];
@@ -628,10 +1134,8 @@
       }
       const lbl = labelFn(it);
       const showLbl = items.length <= 14 || idx % Math.ceil(items.length / 10) === 0 || idx === items.length - 1;
-      const tip = `${lbl}: Strom ${fmtKwh(el, 1)} · Wärme ${ht > 0 ? fmtKwh(ht, 1) : "—"}${typeof cop === "number" ? ` · COP/JAZ ${fmtNum(cop, 2)}` : ""}`;
       return `
         <g>
-          <title>${esc(tip)}</title>
           <rect x="${(cx - barW - 1).toFixed(1)}" y="${(base - hEl).toFixed(1)}" width="${barW.toFixed(1)}" height="${hEl.toFixed(1)}" rx="2" fill="#38bdf8"/>
           <rect x="${(cx + 1).toFixed(1)}" y="${(base - hHt).toFixed(1)}" width="${barW.toFixed(1)}" height="${hHt.toFixed(1)}" rx="2" fill="#f97316" opacity="0.9"/>
           ${showLbl ? `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" class="ep-axis-lbl">${esc(lbl)}</text>` : ""}
@@ -644,11 +1148,35 @@
         ? `<polyline points="${copPoints.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" fill="none" stroke="#10b981" stroke-width="2.2"/>`
         : "";
     const copDots = copPoints
-      .map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2" fill="#10b981"><title>COP/JAZ ${fmtNum(p.cop, 2)}</title></circle>`)
+      .map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.0" fill="#10b981"/>`)
       .join("");
 
+    const chartId = registerChart({
+      W,
+      H,
+      padL,
+      padR,
+      padT,
+      padB,
+      items,
+      getX: (_it, idx) => padL + idx * step + step / 2,
+      getY: (it) => padT + plotH - (Math.max(Number(it.heat_total_kwh || 0), Number(it.elec_total_kwh || 0)) / yMax) * plotH,
+      formatHtml: (it) => {
+        const lbl = it.date || it.ym || it.year || labelFn(it);
+        const cop = it.cop ?? it.jaz;
+        return `
+          <div class="ep-tt-head">${esc(lbl)}</div>
+          <div class="ep-tt-row"><i style="background:#38bdf8"></i><span>Strom gesamt</span><strong>${esc(fmtKwh(it.elec_total_kwh, 1))}</strong></div>
+          ${it.elec_heating_kwh !== null && it.elec_heating_kwh !== undefined ? `<div class="ep-tt-row"><span>· Heizen / WW</span><strong>${esc(fmtKwh(it.elec_heating_kwh, 1))} / ${esc(fmtKwh(it.elec_dhw_kwh, 1))}</strong></div>` : ""}
+          <div class="ep-tt-row"><i style="background:#f97316"></i><span>Wärme erzeugt</span><strong>${esc(fmtKwh(it.heat_total_kwh, 1))}</strong></div>
+          <div class="ep-tt-row"><i style="background:#10b981"></i><span>COP / JAZ</span><strong>${esc(fmtNum(cop, 2))}</strong></div>
+          ${it.outdoor_avg_c !== null && it.outdoor_avg_c !== undefined ? `<div class="ep-tt-row"><span>Außen Ø / Min–Max</span><strong>${esc(fmtTemp(it.outdoor_avg_c))} (${esc(fmtNum(it.outdoor_min_c, 1))}..${esc(fmtNum(it.outdoor_max_c, 1))})</strong></div>` : ""}
+        `;
+      },
+    });
+
     return `
-      <div class="ep-chart-wrap">
+      <div class="ep-chart-wrap" data-ep-scrub-chart="${chartId}">
         <svg class="ep-chart-svg" viewBox="0 0 ${W} ${H}">
           ${yTicks.join("")}
           ${bars.join("")}
@@ -656,12 +1184,276 @@
           ${copDots}
           <text x="${W - 4}" y="${padT + 8}" text-anchor="end" class="ep-axis-lbl" fill="#10b981">COP 6</text>
           <text x="${W - 4}" y="${padT + plotH / 2 + 4}" text-anchor="end" class="ep-axis-lbl" fill="#10b981">COP 3</text>
+          <line class="ep-cursor-line" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" style="display:none"/>
+          <circle class="ep-cursor-dot" cx="0" cy="0" r="3.5" fill="#10b981" style="display:none"/>
         </svg>
+        <div class="ep-chart-tooltip" style="display:none"></div>
         <div class="ep-legend">
           <span><i style="background:#38bdf8"></i>Stromverbrauch (kWh)</span>
           <span><i style="background:#f97316"></i>Erzeugte Wärme (kWh)</span>
           <span><i style="background:#10b981"></i>COP / JAZ</span>
         </div>
+      </div>
+    `;
+  }
+
+  function renderVitocalReportChartSvg(report) {
+    const items = (report && report.items) || [];
+    if (!items.length) {
+      return `<div class="ep-empty-chart">Für den gewählten Zeitraum und diese Granularität liegen keine Daten vor.</div>`;
+    }
+    const metric = report.metric === "heat" ? "heat" : "elec";
+    const valKey = metric === "heat" ? "heat_total_kwh" : "elec_total_kwh";
+    const barColor = metric === "heat" ? "#f97316" : "#38bdf8";
+
+    const W = 640;
+    const H = 250;
+    const padL = 52;
+    const padR = 44;
+    const padT = 18;
+    const padB = 34;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    let maxE = 5;
+    let minT = Infinity;
+    let maxT = -Infinity;
+    items.forEach((it) => {
+      maxE = Math.max(maxE, Number(it[valKey] || 0));
+      [it.outdoor_min_c, it.outdoor_avg_c, it.outdoor_max_c].forEach((tv) => {
+        if (typeof tv === "number") {
+          minT = Math.min(minT, tv);
+          maxT = Math.max(maxT, tv);
+        }
+      });
+    });
+    const yMaxE = maxE >= 1000 ? Math.ceil(maxE / 500) * 500 : maxE >= 100 ? Math.ceil(maxE / 25) * 25 : maxE >= 10 ? Math.ceil(maxE / 5) * 5 : Math.ceil(maxE);
+    const hasTemps = Number.isFinite(minT) && Number.isFinite(maxT);
+    const tMinScale = hasTemps ? Math.floor((minT - 2) / 5) * 5 : -10;
+    const tMaxScale = hasTemps ? Math.ceil((maxT + 2) / 5) * 5 : 35;
+    const tSpan = Math.max(5, tMaxScale - tMinScale);
+
+    const step = plotW / items.length;
+    const barW = Math.max(2, Math.min(28, step * 0.56));
+    const xOf = (idx) => padL + idx * step + step / 2;
+    const yE = (v) => padT + plotH - (Math.max(0, v) / yMaxE) * plotH;
+    const yT = (t) => padT + plotH - ((t - tMinScale) / tSpan) * plotH;
+
+    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+      const vE = yMaxE * f;
+      const vT = tMinScale + tSpan * f;
+      const y = padT + plotH - f * plotH;
+      const lblE = yMaxE >= 5000 ? `${(vE / 1000).toFixed(1)} MWh` : `${Math.round(vE)} kWh`;
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="ep-grid-line"/>
+        <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="ep-axis-lbl">${lblE}</text>
+        ${hasTemps ? `<text x="${W - padR + 6}" y="${(y + 4).toFixed(1)}" text-anchor="start" class="ep-axis-lbl">${Math.round(vT)} °C</text>` : ""}
+      `;
+    });
+
+    const zeroLine =
+      hasTemps && tMinScale < 0 && tMaxScale > 0
+        ? `<line x1="${padL}" y1="${yT(0).toFixed(1)}" x2="${W - padR}" y2="${yT(0).toFixed(1)}" stroke="rgba(148,163,184,0.45)" stroke-dasharray="2 3" stroke-width="1"/>`
+        : "";
+
+    const bars = items.map((it, idx) => {
+      const cx = xOf(idx);
+      const val = Math.max(0, Number(it[valKey] || 0));
+      const h = (val / yMaxE) * plotH;
+      const showLbl = items.length <= 12 || idx % Math.ceil(items.length / 9) === 0 || idx === items.length - 1;
+      return `
+        <g>
+          ${val > 0 ? `<rect x="${(cx - barW / 2).toFixed(1)}" y="${(padT + plotH - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" fill="${barColor}" opacity="0.86"/>` : ""}
+          ${showLbl ? `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" class="ep-axis-lbl">${esc(it.label || it.key)}</text>` : ""}
+        </g>
+      `;
+    });
+
+    // Temperature band polygon + Max / Avg(dashed) / Min lines
+    let bandPoly = "";
+    let maxLine = "";
+    let avgLine = "";
+    let minLine = "";
+    if (hasTemps) {
+      const bandPts = [];
+      const maxPts = [];
+      const avgPts = [];
+      const minPts = [];
+      items.forEach((it, idx) => {
+        const cx = xOf(idx);
+        const mx = typeof it.outdoor_max_c === "number" ? it.outdoor_max_c : it.outdoor_avg_c;
+        const mn = typeof it.outdoor_min_c === "number" ? it.outdoor_min_c : it.outdoor_avg_c;
+        const av = it.outdoor_avg_c;
+        if (typeof mx === "number" && typeof mn === "number") {
+          bandPts.push({ x: cx, yMax: yT(mx), yMin: yT(mn) });
+        }
+        if (typeof it.outdoor_max_c === "number") maxPts.push(`${cx.toFixed(1)},${yT(it.outdoor_max_c).toFixed(1)}`);
+        if (typeof av === "number") avgPts.push(`${cx.toFixed(1)},${yT(av).toFixed(1)}`);
+        if (typeof it.outdoor_min_c === "number") minPts.push(`${cx.toFixed(1)},${yT(it.outdoor_min_c).toFixed(1)}`);
+      });
+      if (bandPts.length >= 2) {
+        const topEdge = bandPts.map((p) => `${p.x.toFixed(1)},${p.yMax.toFixed(1)}`);
+        const botEdge = [...bandPts].reverse().map((p) => `${p.x.toFixed(1)},${p.yMin.toFixed(1)}`);
+        bandPoly = `<polygon points="${topEdge.concat(botEdge).join(" ")}" fill="rgba(96, 165, 250, 0.22)"/>`;
+      }
+      if (maxPts.length >= 2) maxLine = `<polyline points="${maxPts.join(" ")}" fill="none" stroke="#ef4444" stroke-width="1.6"/>`;
+      if (avgPts.length >= 2) avgLine = `<polyline points="${avgPts.join(" ")}" fill="none" stroke="#facc15" stroke-width="1.8" stroke-dasharray="5 3"/>`;
+      if (minPts.length >= 2) minLine = `<polyline points="${minPts.join(" ")}" fill="none" stroke="#60a5fa" stroke-width="1.6"/>`;
+    }
+
+    const chartId = registerChart({
+      W,
+      H,
+      padL,
+      padR,
+      padT,
+      padB,
+      items,
+      getX: (_it, idx) => xOf(idx),
+      getY: (it) => (it[valKey] !== null && it[valKey] !== undefined ? yE(it[valKey]) : (typeof it.outdoor_avg_c === "number" ? yT(it.outdoor_avg_c) : padT + plotH / 2)),
+      formatHtml: (it) => `
+        <div class="ep-tt-head">${esc(it.label || it.key)} <small>(${esc(it.key)})</small></div>
+        <div class="ep-tt-row"><i style="background:#38bdf8"></i><span>Strom gesamt</span><strong>${esc(fmtKwh(it.elec_total_kwh, 1))}</strong></div>
+        ${it.elec_heating_kwh !== null && it.elec_heating_kwh !== undefined ? `<div class="ep-tt-row"><span>· Heizen / WW</span><strong>${esc(fmtKwh(it.elec_heating_kwh, 1))} / ${esc(fmtKwh(it.elec_dhw_kwh, 1))}</strong></div>` : ""}
+        <div class="ep-tt-row"><i style="background:#f97316"></i><span>Wärme erzeugt</span><strong>${esc(fmtKwh(it.heat_total_kwh, 1))}</strong></div>
+        <div class="ep-tt-row"><i style="background:#10b981"></i><span>COP / JAZ</span><strong>${esc(fmtNum(it.cop, 2))}</strong></div>
+        <div class="ep-tt-sep"></div>
+        <div class="ep-tt-row"><i style="background:#ef4444"></i><span>Außen Max</span><strong>${esc(fmtTemp(it.outdoor_max_c))}</strong></div>
+        <div class="ep-tt-row"><i style="background:#facc15"></i><span>Außen Ø</span><strong>${esc(fmtTemp(it.outdoor_avg_c))}</strong></div>
+        <div class="ep-tt-row"><i style="background:#60a5fa"></i><span>Außen Min</span><strong>${esc(fmtTemp(it.outdoor_min_c))}</strong></div>
+      `,
+    });
+
+    return `
+      <div class="ep-chart-wrap" data-ep-scrub-chart="${chartId}">
+        <svg class="ep-chart-svg" viewBox="0 0 ${W} ${H}">
+          ${yTicks.join("")}
+          ${zeroLine}
+          ${bandPoly}
+          ${bars.join("")}
+          ${minLine}
+          ${avgLine}
+          ${maxLine}
+          <line class="ep-cursor-line" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" style="display:none"/>
+          <circle class="ep-cursor-dot" cx="0" cy="0" r="3.8" fill="#facc15" style="display:none"/>
+        </svg>
+        <div class="ep-chart-tooltip" style="display:none"></div>
+        <div class="ep-legend">
+          <span><i style="background:${barColor}"></i>${metric === "heat" ? "Erzeugte Wärme (kWh)" : "Stromverbrauch (kWh)"}</span>
+          <span><i style="background:#ef4444"></i>Außen Max (°C)</span>
+          <span><i style="background:#facc15"></i>Außen Ø (°C, gestrichelt)</span>
+          <span><i style="background:#60a5fa"></i>Außen Min (°C)</span>
+        </div>
+      </div>
+    `;
+  }
+
+  // ── Google Drive Backup Status Card ───────────────────────────────────────
+
+  function renderBackupCard() {
+    const bd = ep.backupData;
+    const ro = isFamilyMode();
+    if (!bd) {
+      return `
+        <div class="detail-section ep-card ep-backup-card">
+          <div class="detail-section-head">
+            <span class="detail-section-title">☁️ Automatische Cloud-Sicherung (Google Drive)</span>
+            <span class="caretaker-pill is-neutral">Lade Status…</span>
+          </div>
+        </div>
+      `;
+    }
+    const st = bd.status || {};
+    const haBk = bd.ha_backup || {};
+    const addon = haBk.sabeechen_addon || {};
+    const latestHa = haBk.ha_latest_backup || null;
+
+    const driveBadge = bd.drive_configured
+      ? `<span class="caretaker-pill is-ok">✅ Drive aktiv${bd.account_email ? ` (${esc(bd.account_email)})` : ""}</span>`
+      : `<span class="caretaker-pill is-warn">⚠️ Drive-Login ausstehend</span>`;
+
+    const addonBadge = addon.installed
+      ? `<span class="caretaker-pill ${addon.state === "started" ? "is-ok" : "is-warn"}">${addon.state === "started" ? "✅ HA Drive Add-on aktiv" : `⚠️ HA Add-on (${esc(addon.state)})`}</span>`
+      : `<span class="caretaker-pill is-neutral">HA Drive Add-on nicht installiert</span>`;
+
+    const setupDrawerHtml =
+      ep.backupSetupOpen && !ro
+        ? `<div class="ep-subcard" style="margin-top:8px">
+            <div class="detail-section-head">
+              <span class="detail-section-title">🔐 Google Drive OAuth2 für direkten Energie-Sync</span>
+            </div>
+            <p class="ep-muted-note">
+              Lege in der Google Cloud Console einen OAuth-Client (Desktop-App, Drive API aktiv) an, erzeuge die Freigabe-URL und füge den Auth-Code (oder direkt ein Refresh-Token) ein. Zielordner: <code>${esc(bd.folder_name || "HomeAssistant_Energy_Backup")}</code>.
+            </p>
+            <div class="ep-backup-form">
+              <input type="text" placeholder="Google OAuth Client-ID" value="${esc(ep.backupAuthDraft.client_id)}" data-ep-bk-field="client_id">
+              <input type="password" placeholder="Google OAuth Client-Secret" value="${esc(ep.backupAuthDraft.client_secret)}" data-ep-bk-field="client_secret">
+              <div class="ep-tariff-actions">
+                <button type="button" class="caretaker-mini-btn" data-ep-action="bk-auth-url">🔗 Google Auth-URL erzeugen</button>
+              </div>
+              ${
+                ep.backupAuthDraft.auth_url
+                  ? `<div class="ep-muted-note">1× öffnen &amp; bestätigen: <a href="${esc(ep.backupAuthDraft.auth_url)}" target="_blank" rel="noopener noreferrer">Google Drive Freigabe öffnen ↗</a></div>`
+                  : ""
+              }
+              <input type="text" placeholder="Auth-Code von Google hier einfügen" value="${esc(ep.backupAuthDraft.code)}" data-ep-bk-field="code">
+              <input type="password" placeholder="Alternativ: fertiges Refresh-Token" value="${esc(ep.backupAuthDraft.refresh_token)}" data-ep-bk-field="refresh_token">
+              <div class="ep-tariff-actions">
+                <button type="button" class="detail-pill active" data-ep-action="bk-save-auth">✅ Google Drive verknüpfen</button>
+                ${bd.drive_configured ? `<button type="button" class="caretaker-mini-btn is-danger" data-ep-action="bk-disconnect">Trennen</button>` : ""}
+                <button type="button" class="caretaker-mini-btn" data-ep-action="toggle-backup-setup">Schließen</button>
+              </div>
+            </div>
+          </div>`
+        : "";
+
+    return `
+      <div class="detail-section ep-card ep-backup-card">
+        <div class="detail-section-head">
+          <span class="detail-section-title">☁️ Automatische Sicherung nach Google Drive</span>
+          <div class="ep-head-badges">
+            ${driveBadge}
+            ${addonBadge}
+          </div>
+        </div>
+
+        <div class="ep-balance-grid">
+          <div class="ep-bal-item">
+            <span>Letztes Energie-Archiv</span>
+            <strong>${esc(fmtIsoShort(st.last_run_at))}</strong>
+          </div>
+          <div class="ep-bal-item">
+            <span>DB + CSV Größe</span>
+            <strong>${st.last_local_size_mb !== null && st.last_local_size_mb !== undefined ? `${fmtNum(st.last_local_size_mb, 2)} MB` : "—"}</strong>
+          </div>
+          <div class="ep-bal-item">
+            <span>Letzter Drive-Upload</span>
+            <strong>${st.last_drive_upload_at ? esc(fmtIsoShort(st.last_drive_upload_at)) : bd.drive_configured ? "Ausstehend" : "Lokal aktiv (03:30)"}</strong>
+          </div>
+          <div class="ep-bal-item">
+            <span>HA Voll-Snapshots (${Number(haBk.ha_backups_count || 0)})</span>
+            <strong>${latestHa ? `${esc(fmtIsoShort(latestHa.date))}${latestHa.size_mb ? ` (${Math.round(latestHa.size_mb)} MB)` : ""}` : "—"}</strong>
+          </div>
+        </div>
+
+        ${st.last_error ? `<div class="ep-muted-note" style="color:var(--danger,#f87171)">⚠️ Letzter Drive-Hinweis: ${esc(st.last_error)}</div>` : ""}
+
+        <div class="ep-backup-actions">
+          ${
+            !ro
+              ? `<button type="button" class="detail-pill active" data-ep-action="run-backup" ${ep.backupBusy ? "disabled" : ""}>
+                  ${ep.backupBusy ? "⏳ Sichere…" : "☁️ Jetzt auf Drive sichern"}
+                 </button>
+                 <button type="button" class="caretaker-mini-btn" data-ep-action="toggle-backup-setup">⚙️ Drive-Sync einrichten</button>
+                 ${
+                   !addon.installed
+                     ? `<button type="button" class="caretaker-mini-btn" data-ep-action="install-ha-addon">🧩 HA Drive Backup installieren</button>`
+                     : ""
+                 }`
+              : `<span class="ep-muted-note">Tägliche Sicherung: 03:30 Uhr nach <code>${esc(bd.folder_name || "HomeAssistant_Energy_Backup")}</code></span>`
+          }
+        </div>
+        ${setupDrawerHtml}
       </div>
     `;
   }
@@ -693,6 +1485,23 @@
     } else {
       chartHtml = renderSolarBarChartSvg(hist.years || [], (y) => String(y.year || ""), "year");
     }
+
+    const perspectiveBarHtml =
+      ep.solarRange !== "day"
+        ? `<div class="ep-perspective-bar" role="tablist" aria-label="Analyse-Perspektive">
+            ${[
+              ["production", "☀️ Produktion"],
+              ["consumption", "🏠 Verbrauch"],
+              ["profitability", "💶 Rentabilität"],
+              ["costs", "🔌 Kosten"],
+            ]
+              .map(
+                ([pk, lbl]) =>
+                  `<button type="button" class="ep-persp-btn ${ep.solarPerspective === pk ? "is-active" : ""}" data-ep-solar-persp="${pk}">${lbl}</button>`
+              )
+              .join("")}
+          </div>`
+        : "";
 
     const pvVal = Number(sum.pv_kwh || 0);
     const scVal = Number(sum.self_consumption_kwh || 0);
@@ -734,7 +1543,7 @@
       ep.solarRange === "total" && Array.isArray(hist.years) && hist.years.length
         ? `<div class="ep-table-wrap">
             <table class="ep-table">
-              <thead><tr><th>Jahr</th><th>PV-Ertrag</th><th>Eigenverbrauch</th><th>Einspeisung</th><th>Netzbezug</th><th>Autarkie</th><th>Ertrag (€)</th></tr></thead>
+              <thead><tr><th>Jahr</th><th>PV-Ertrag</th><th>Eigenverbrauch</th><th>Einspeisung</th><th>BYD Lad / Entl</th><th>Netzbezug</th><th>Autarkie</th><th>Ertrag (€)</th></tr></thead>
               <tbody>
                 ${hist.years
                   .map(
@@ -743,6 +1552,7 @@
                       <td>${esc(fmtKwh(y.pv_kwh, 0))}</td>
                       <td>${esc(fmtKwh(y.self_consumption_kwh, 0))}</td>
                       <td>${esc(fmtKwh(y.grid_export_kwh, 0))}</td>
+                      <td>${esc(fmtKwh(y.batt_charge_kwh, 0))} / ${esc(fmtKwh(y.batt_discharge_kwh, 0))}</td>
                       <td>${esc(fmtKwh(y.grid_import_kwh, 0))}</td>
                       <td>${esc(fmtPct(y.autarky_pct))}</td>
                       <td><strong>${esc(fmtEur(y.revenue_eur))}</strong></td>
@@ -755,7 +1565,6 @@
         : "";
 
     return `
-      <!-- Live 5-Node Flow -->
       <div class="detail-section ep-card">
         <div class="detail-section-head">
           <span class="detail-section-title">☀️ Live-Energiefluss (100 % lokal)</span>
@@ -764,7 +1573,6 @@
         <div data-ep-flow-container>${renderSolarFlowSvg(live)}</div>
       </div>
 
-      <!-- Today's Snapshot KPIs -->
       <div class="ep-kpi-grid">
         <div class="ep-kpi">
           <span class="ep-kpi-lbl">PV heute</span>
@@ -788,7 +1596,6 @@
         </div>
       </div>
 
-      <!-- Historical Balance & Charts -->
       <div class="detail-section ep-card">
         <div class="ep-toolbar">
           <div class="ep-seg" role="tablist" aria-label="Zeitraum Solar">
@@ -820,16 +1627,16 @@
           </div>
         </div>
 
+        ${perspectiveBarHtml}
         ${tariffEditorHtml}
 
-        <!-- Period Summary Strip -->
         <div class="ep-balance-grid">
-          <div class="ep-bal-item"><span>Erzeugung</span><strong class="is-pv">${esc(fmtKwh(sum.pv_kwh, 1))}</strong></div>
-          <div class="ep-bal-item"><span>Eigenverbrauch</span><strong class="is-ok">${esc(fmtKwh(sum.self_consumption_kwh, 1))} (${scBarPct} %)</strong></div>
-          <div class="ep-bal-item"><span>Einspeisung</span><strong>${esc(fmtKwh(sum.grid_export_kwh, 1))}</strong></div>
-          <div class="ep-bal-item"><span>Netzbezug</span><strong class="is-crit">${esc(fmtKwh(sum.grid_import_kwh, 1))}</strong></div>
-          <div class="ep-bal-item"><span>Autarkiegrad</span><strong class="is-ok">${esc(fmtPct(sum.autarky_pct))}</strong></div>
-          <div class="ep-bal-item"><span>Ertrag (EUR)</span><strong class="is-ok">${esc(fmtEur(sum.revenue_eur))}</strong></div>
+          <div class="ep-bal-item"><span>Erzeugung (Direkt / BYD / Netz)</span><strong class="is-pv">${esc(fmtKwh(sum.pv_kwh, 1))}</strong></div>
+          <div class="ep-bal-item"><span>BYD Speicher (Lad / Entl)</span><strong class="is-info">${esc(fmtKwh(sum.batt_charge_kwh, 1))} / ${esc(fmtKwh(sum.batt_discharge_kwh, 1))}</strong></div>
+          <div class="ep-bal-item"><span>Eigenverbrauch (${scBarPct} %)</span><strong class="is-ok">${esc(fmtKwh(sum.self_consumption_kwh, 1))}</strong></div>
+          <div class="ep-bal-item"><span>Einspeisung (${esc(fmtEur(sum.feedin_revenue_eur))})</span><strong>${esc(fmtKwh(sum.grid_export_kwh, 1))}</strong></div>
+          <div class="ep-bal-item"><span>Netzbezug (${esc(fmtEur(sum.grid_cost_eur))})</span><strong class="is-crit">${esc(fmtKwh(sum.grid_import_kwh, 1))}</strong></div>
+          <div class="ep-bal-item"><span>Ertrag &amp; Ersparnis (Autarkie ${esc(fmtPct(sum.autarky_pct))})</span><strong class="is-ok">${esc(fmtEur(sum.revenue_eur))}</strong></div>
         </div>
 
         <div class="ep-ratio-bars">
@@ -848,10 +1655,97 @@
         ${chartHtml}
         ${yearsTableHtml}
       </div>
+
+      ${renderBackupCard()}
     `;
   }
 
   // ── Vitocal / ViCare Tab Renderer ─────────────────────────────────────────
+
+  function renderVitocalReportPanel() {
+    if (ep.reportLoading && !ep.reportData) {
+      return `<div class="ep-loading">⏳ Lade Erweiterte Berichte &amp; Außentemperaturen…</div>`;
+    }
+    const r = ep.reportData;
+    const vs = (r && r.view_stats) || {};
+    const ts = (r && r.total_stats) || {};
+    const activeStats = ep.reportDetailScope === "total" ? ts : vs;
+    const en = activeStats.energy || {};
+    const od = activeStats.outdoor || {};
+
+    return `
+      <div class="ep-report-controls">
+        <div class="ep-report-presets">
+          <button type="button" class="ep-persp-btn" data-ep-report-preset="30d">30 Tage</button>
+          <button type="button" class="ep-persp-btn" data-ep-report-preset="12m">12 Monate</button>
+          <button type="button" class="ep-persp-btn" data-ep-report-preset="2026">2026</button>
+          <button type="button" class="ep-persp-btn" data-ep-report-preset="all">Seit IBN 2023</button>
+        </div>
+        <div class="ep-report-dates">
+          <label>Von <input type="date" value="${esc(ep.reportFrom)}" data-ep-report-from></label>
+          <label>Bis <input type="date" value="${esc(ep.reportTo)}" data-ep-report-to></label>
+        </div>
+        <div class="ep-report-row">
+          <div class="ep-seg" role="tablist" aria-label="Granularität">
+            ${[
+              ["hour", "Stündlich"],
+              ["day", "Täglich"],
+              ["week", "Wöchentlich"],
+              ["month", "Monatlich"],
+              ["year", "Jährlich"],
+            ]
+              .map(
+                ([gk, lbl]) =>
+                  `<button type="button" class="ep-seg-btn ${ep.reportGranularity === gk ? "is-active" : ""}" data-ep-report-gran="${gk}">${lbl}</button>`
+              )
+              .join("")}
+          </div>
+          <div class="ep-seg" role="tablist" aria-label="Kennzahl">
+            <button type="button" class="ep-seg-btn ${ep.reportMetric === "elec" ? "is-active" : ""}" data-ep-report-metric="elec">⚡ Strom</button>
+            <button type="button" class="ep-seg-btn ${ep.reportMetric === "heat" ? "is-active" : ""}" data-ep-report-metric="heat">🔥 Wärme</button>
+          </div>
+        </div>
+      </div>
+
+      ${
+        r && r.effective_from && r.effective_from !== r.date_from
+          ? `<div class="ep-muted-note">ℹ️ Stündliche Darstellung auf max. 14 Tage begrenzt (ab ${esc(r.effective_from)}).</div>`
+          : ""
+      }
+
+      ${r ? renderVitocalReportChartSvg(r) : `<div class="ep-empty-chart">Lade Daten…</div>`}
+
+      <div class="ep-details-box">
+        <div class="ep-toolbar" style="margin-bottom:8px">
+          <div class="ep-seg">
+            <button type="button" class="ep-seg-btn ${ep.reportDetailScope === "view" ? "is-active" : ""}" data-ep-detail-scope="view">Aktuelle Chart-Ansicht</button>
+            <button type="button" class="ep-seg-btn ${ep.reportDetailScope === "total" ? "is-active" : ""}" data-ep-detail-scope="total">Gesamter Zeitraum</button>
+          </div>
+          <div class="ep-seg">
+            <button type="button" class="ep-seg-btn ${ep.reportDetailDim === "energy" ? "is-active" : ""}" data-ep-detail-dim="energy">⚡ Energie</button>
+            <button type="button" class="ep-seg-btn ${ep.reportDetailDim === "temp" ? "is-active" : ""}" data-ep-detail-dim="temp">🌡️ Außentemperatur</button>
+          </div>
+        </div>
+
+        ${
+          ep.reportDetailDim === "temp"
+            ? `<div class="ep-balance-grid">
+                <div class="ep-bal-item"><span>Ø Außentemperatur</span><strong>${esc(fmtTemp(od.avg_c))}</strong></div>
+                <div class="ep-bal-item"><span>Max-Wert${od.max_label ? ` (${esc(od.max_label)})` : ""}</span><strong class="is-crit">${esc(fmtTemp(od.max_c))}</strong></div>
+                <div class="ep-bal-item"><span>Min-Wert${od.min_label ? ` (${esc(od.min_label)})` : ""}</span><strong class="is-info">${esc(fmtTemp(od.min_c))}</strong></div>
+              </div>`
+            : `<div class="ep-balance-grid">
+                <div class="ep-bal-item"><span>Gesamt-${ep.reportMetric === "heat" ? "Wärme" : "Strom"}</span><strong class="${ep.reportMetric === "heat" ? "is-pv" : "is-info"}">${esc(fmtKwh(en.selected_total_kwh, 1))}</strong></div>
+                <div class="ep-bal-item"><span>Strom / Wärme gesamt</span><strong>${esc(fmtKwh(en.elec_total_kwh, 1))} / ${esc(fmtKwh(en.heat_total_kwh, 1))}</strong></div>
+                <div class="ep-bal-item"><span>JAZ / COP</span><strong class="is-ok">${esc(fmtNum(en.jaz, 2))}</strong></div>
+                <div class="ep-bal-item"><span>Max-Wert${en.selected_max_label ? ` (${esc(en.selected_max_label)})` : ""}</span><strong>${esc(fmtKwh(en.selected_max_kwh, 1))}</strong></div>
+                <div class="ep-bal-item"><span>Min-Wert${en.selected_min_label ? ` (${esc(en.selected_min_label)})` : ""}</span><strong>${esc(fmtKwh(en.selected_min_kwh, 1))}</strong></div>
+                <div class="ep-bal-item"><span>Ø pro Intervall</span><strong>${esc(fmtKwh(en.selected_avg_kwh, 1))}</strong></div>
+              </div>`
+        }
+      </div>
+    `;
+  }
 
   function renderVitocalTab() {
     const data = ep.vitocalData;
@@ -878,32 +1772,19 @@
       off: "Aus",
     };
 
-    let chartHtml = "";
+    let standardChartHtml = "";
     if (ep.vitocalRange === "day") {
-      const pts = hist.points || [];
-      if (pts.length >= 2) {
-        chartHtml = renderSolarDayCurveSvg(
-          pts.map((p) => ({
-            ts_utc: p.ts_utc,
-            pv_w: p.thermal_w || 0,
-            load_w: p.elec_w || 0,
-            grid_import_w: 0,
-            batt_soc_pct: typeof p.cop === "number" ? Math.min(100, p.cop * 16) : null,
-          }))
-        ).replace("PV-Erzeugung", "Wärmeleistung").replace("Hausverbrauch", "Stromaufnahme").replace("BYD SoC (%)", "COP-Trend");
-      } else {
-        chartHtml = `<div class="ep-empty-chart">5-Minuten-Verlauf für diesen Tag wird ab sofort automatisch lokal alle 5 Min. aufgezeichnet. Tages-Summe: Strom ${fmtKwh(sum.elec_total_kwh, 1)} · Wärme ${fmtKwh(sum.heat_total_kwh, 1)}.</div>`;
-      }
+      standardChartHtml = renderVitocalDayCurveSvg(hist.points || []);
     } else if (ep.vitocalRange === "month") {
-      chartHtml = renderVitocalBarChartSvg(hist.days || [], (d) => String(d.date || "").slice(8, 10));
+      standardChartHtml = renderVitocalBarChartSvg(hist.days || [], (d) => String(d.date || "").slice(8, 10));
     } else if (ep.vitocalRange === "year") {
       const mShort = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
-      chartHtml = renderVitocalBarChartSvg(
+      standardChartHtml = renderVitocalBarChartSvg(
         hist.months || [],
         (m) => mShort[Math.max(0, Math.min(11, Number(String(m.ym || "01").slice(5, 7)) - 1))]
       );
     } else {
-      chartHtml = renderVitocalBarChartSvg(hist.years || [], (y) => String(y.year || ""));
+      standardChartHtml = renderVitocalBarChartSvg(hist.years || [], (y) => String(y.year || ""));
     }
 
     const providerSwitchHtml = ep.providerEditorOpen && !ro
@@ -928,7 +1809,6 @@
     const wwTarget = typeof lv.ww_target_c === "number" ? lv.ww_target_c : 48;
 
     return `
-      <!-- Live Status & Refrigeration Circuit -->
       <div class="detail-section ep-card">
         <div class="detail-section-head">
           <span class="detail-section-title">🔥 Vitocal 250-A Live-Status &amp; Kältekreis</span>
@@ -944,7 +1824,6 @@
 
         ${providerSwitchHtml}
 
-        <!-- Primary Thermal & Efficiency KPIs -->
         <div class="ep-kpi-grid">
           <div class="ep-kpi">
             <span class="ep-kpi-lbl">Verdichter</span>
@@ -968,7 +1847,6 @@
           </div>
         </div>
 
-        <!-- Secondary Hydraulic & SCOP Strip -->
         <div class="ep-balance-grid">
           <div class="ep-bal-item"><span>SCOP / JAZ gesamt</span><strong class="is-ok">${esc(fmtNum(lv.scop_total, 2))}</strong></div>
           <div class="ep-bal-item"><span>SCOP Heizen / WW</span><strong>${esc(fmtNum(lv.scop_heating, 2))} / ${esc(fmtNum(lv.scop_dhw, 2))}</strong></div>
@@ -995,7 +1873,6 @@
         </details>
       </div>
 
-      <!-- Direct Quick Controls -->
       <div class="detail-section ep-card">
         <div class="detail-section-head">
           <span class="detail-section-title">🎛️ Schnellsteuerung Vitocal 250-A</span>
@@ -1058,47 +1935,63 @@
         </div>
       </div>
 
-      <!-- Energy & Heat Production Statistics -->
       <div class="detail-section ep-card">
         <div class="ep-toolbar">
-          <div class="ep-seg" role="tablist" aria-label="Zeitraum Vitocal">
-            ${[
-              ["day", "Tag"],
-              ["month", "Monat"],
-              ["year", "Jahr"],
-              ["total", "Gesamt"],
-            ]
-              .map(
-                ([rk, lbl]) =>
-                  `<button type="button" class="ep-seg-btn ${ep.vitocalRange === rk ? "is-active" : ""}" data-ep-vc-range="${rk}">${lbl}</button>`
-              )
-              .join("")}
+          <div class="ep-seg" role="tablist" aria-label="Analyse-Ansicht">
+            <button type="button" class="ep-seg-btn ${ep.vitocalView === "standard" ? "is-active" : ""}" data-ep-vc-view="standard">Standard</button>
+            <button type="button" class="ep-seg-btn ${ep.vitocalView === "report" ? "is-active" : ""}" data-ep-vc-view="report">📊 Erweiterte Berichte</button>
           </div>
-          <div class="ep-date-nav">
-            ${
-              ep.vitocalRange !== "total"
-                ? `<button type="button" class="caretaker-mini-btn" data-ep-vc-step="-1" title="Zurück">◀</button>
-                   <span class="ep-period-lbl">${esc(formatPeriodLabel(ep.vitocalDate, ep.vitocalRange))}</span>
-                   <button type="button" class="caretaker-mini-btn" data-ep-vc-step="1" title="Vor">▶</button>`
-                : `<span class="ep-period-lbl">Gesamt-Archiv</span>`
-            }
-          </div>
+          ${
+            ep.vitocalView === "standard"
+              ? `<div class="ep-seg" role="tablist" aria-label="Zeitraum Vitocal">
+                  ${[
+                    ["day", "Tag"],
+                    ["month", "Monat"],
+                    ["year", "Jahr"],
+                    ["total", "Gesamt"],
+                  ]
+                    .map(
+                      ([rk, lbl]) =>
+                        `<button type="button" class="ep-seg-btn ${ep.vitocalRange === rk ? "is-active" : ""}" data-ep-vc-range="${rk}">${lbl}</button>`
+                    )
+                    .join("")}
+                </div>`
+              : `<span class="ep-period-lbl">Energie vs. Außentemperatur</span>`
+          }
         </div>
 
-        <div class="ep-balance-grid">
-          <div class="ep-bal-item"><span>Strom gesamt</span><strong class="is-info">${esc(fmtKwh(sum.elec_total_kwh, 1))}</strong></div>
-          <div class="ep-bal-item"><span>Strom Heizen / WW</span><strong>${esc(fmtKwh(sum.elec_heating_kwh, 1))} / ${esc(fmtKwh(sum.elec_dhw_kwh, 1))}</strong></div>
-          <div class="ep-bal-item"><span>Wärme erzeugt</span><strong class="is-pv">${esc(fmtKwh(sum.heat_total_kwh, 1))}</strong></div>
-          <div class="ep-bal-item"><span>Arbeitszahl (COP / JAZ)</span><strong class="is-ok">${esc(fmtNum(sum.cop ?? sum.jaz, 2))}</strong></div>
-        </div>
-
-        ${chartHtml}
+        ${
+          ep.vitocalView === "report"
+            ? renderVitocalReportPanel()
+            : `
+              <div class="ep-date-nav" style="margin-bottom:8px">
+                ${
+                  ep.vitocalRange !== "total"
+                    ? `<button type="button" class="caretaker-mini-btn" data-ep-vc-step="-1" title="Zurück">◀</button>
+                       <span class="ep-period-lbl">${esc(formatPeriodLabel(ep.vitocalDate, ep.vitocalRange))}</span>
+                       <button type="button" class="caretaker-mini-btn" data-ep-vc-step="1" title="Vor">▶</button>`
+                    : `<span class="ep-period-lbl">Gesamt-Archiv (ab 21.09.2023)</span>`
+                }
+              </div>
+              <div class="ep-balance-grid">
+                <div class="ep-bal-item"><span>Strom gesamt</span><strong class="is-info">${esc(fmtKwh(sum.elec_total_kwh, 1))}</strong></div>
+                <div class="ep-bal-item"><span>Strom Heizen / WW</span><strong>${esc(fmtKwh(sum.elec_heating_kwh, 1))} / ${esc(fmtKwh(sum.elec_dhw_kwh, 1))}</strong></div>
+                <div class="ep-bal-item"><span>Wärme erzeugt</span><strong class="is-pv">${esc(fmtKwh(sum.heat_total_kwh, 1))}</strong></div>
+                <div class="ep-bal-item"><span>Arbeitszahl (COP / JAZ)</span><strong class="is-ok">${esc(fmtNum(sum.cop ?? sum.jaz, 2))}</strong></div>
+              </div>
+              ${standardChartHtml}
+            `
+        }
       </div>
+
+      ${renderBackupCard()}
     `;
   }
 
   function render() {
     if (!ep.open) return;
+    ep.chartRegistry = {};
+    ep.chartSeq = 0;
     if (elSubtitle) {
       elSubtitle.textContent =
         ep.tab === "solar"
@@ -1117,6 +2010,7 @@
     `;
     const bodyHtml = ep.tab === "solar" ? renderSolarTab() : renderVitocalTab();
     elBody.innerHTML = tabsHtml + bodyHtml;
+    wireChartScrubbers();
   }
 
   // ── Event Wiring ──────────────────────────────────────────────────────────
@@ -1153,6 +2047,13 @@
       return;
     }
 
+    const sPersp = ev.target.closest("[data-ep-solar-persp]");
+    if (sPersp) {
+      ep.solarPerspective = sPersp.dataset.epSolarPersp || "production";
+      render();
+      return;
+    }
+
     const sStep = ev.target.closest("[data-ep-solar-step]");
     if (sStep) {
       ep.solarDate = shiftDate(ep.solarDate, ep.solarRange, Number(sStep.dataset.epSolarStep || 0));
@@ -1165,6 +2066,65 @@
       ep.solarRange = sDrill.dataset.epSolarDrillRange || "day";
       ep.solarDate = sDrill.dataset.epSolarDrillDate || ep.solarDate;
       loadSolar(false);
+      return;
+    }
+
+    const vView = ev.target.closest("[data-ep-vc-view]");
+    if (vView) {
+      ep.vitocalView = vView.dataset.epVcView === "report" ? "report" : "standard";
+      render();
+      if (ep.vitocalView === "report") {
+        loadVitocalReport(false);
+      }
+      return;
+    }
+
+    const rPreset = ev.target.closest("[data-ep-report-preset]");
+    if (rPreset) {
+      const p = rPreset.dataset.epReportPreset;
+      ep.reportTo = isoToday();
+      if (p === "30d") {
+        ep.reportFrom = isoDaysAgo(29);
+        ep.reportGranularity = "day";
+      } else if (p === "12m") {
+        ep.reportFrom = isoDaysAgo(365);
+        ep.reportGranularity = "month";
+      } else if (p === "2026") {
+        ep.reportFrom = "2026-01-01";
+        ep.reportGranularity = "month";
+      } else {
+        ep.reportFrom = "2023-09-21";
+        ep.reportGranularity = "month";
+      }
+      loadVitocalReport(false);
+      return;
+    }
+
+    const rGran = ev.target.closest("[data-ep-report-gran]");
+    if (rGran) {
+      ep.reportGranularity = rGran.dataset.epReportGran || "month";
+      loadVitocalReport(false);
+      return;
+    }
+
+    const rMet = ev.target.closest("[data-ep-report-metric]");
+    if (rMet) {
+      ep.reportMetric = rMet.dataset.epReportMetric === "heat" ? "heat" : "elec";
+      loadVitocalReport(false);
+      return;
+    }
+
+    const dScope = ev.target.closest("[data-ep-detail-scope]");
+    if (dScope) {
+      ep.reportDetailScope = dScope.dataset.epDetailScope === "total" ? "total" : "view";
+      render();
+      return;
+    }
+
+    const dDim = ev.target.closest("[data-ep-detail-dim]");
+    if (dDim) {
+      ep.reportDetailDim = dDim.dataset.epDetailDim === "temp" ? "temp" : "energy";
+      render();
       return;
     }
 
@@ -1223,6 +2183,123 @@
       if (act === "toggle-provider") {
         ep.providerEditorOpen = !ep.providerEditorOpen;
         render();
+        return;
+      }
+      if (act === "toggle-backup-setup") {
+        ep.backupSetupOpen = !ep.backupSetupOpen;
+        render();
+        return;
+      }
+      if (act === "run-backup") {
+        if (isFamilyMode() || ep.backupBusy) return;
+        ep.backupBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/backup/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ upload_to_drive: true }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          if (data.backup) ep.backupData = data.backup;
+          if (data.drive) {
+            toast(`Google-Drive-Backup gespeichert (${data.drive.file_name})`, "success");
+          } else if (data.drive_pending_auth) {
+            toast(`Lokal-Snapshot (${data.local.size_mb} MB) erstellt — für Drive-Upload bitte einmalig verknüpfen`, "info");
+          } else {
+            toast("Lokale Sicherung abgeschlossen", "success");
+          }
+        } catch (err) {
+          toast(`Backup fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.backupBusy = false;
+          await loadBackupStatus(false);
+        }
+        return;
+      }
+      if (act === "bk-auth-url") {
+        try {
+          const resp = await fetch("./api/energy/backup/auth", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "auth_url",
+              client_id: ep.backupAuthDraft.client_id,
+              redirect_uri: ep.backupAuthDraft.redirect_uri,
+            }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.backupAuthDraft.auth_url = data.auth_url || "";
+          render();
+          if (ep.backupAuthDraft.auth_url) {
+            window.open(ep.backupAuthDraft.auth_url, "_blank", "noopener");
+          }
+        } catch (err) {
+          toast(`Auth-URL fehlgeschlagen: ${err.message}`, "error");
+        }
+        return;
+      }
+      if (act === "bk-save-auth") {
+        try {
+          const useCode = Boolean(ep.backupAuthDraft.code && ep.backupAuthDraft.code.trim());
+          const resp = await fetch("./api/energy/backup/auth", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: useCode ? "exchange_code" : "save",
+              client_id: ep.backupAuthDraft.client_id,
+              client_secret: ep.backupAuthDraft.client_secret,
+              code: ep.backupAuthDraft.code,
+              refresh_token: ep.backupAuthDraft.refresh_token,
+              redirect_uri: ep.backupAuthDraft.redirect_uri,
+              folder_id: ep.backupAuthDraft.folder_id || null,
+            }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          if (data.backup) ep.backupData = data.backup;
+          ep.backupSetupOpen = false;
+          ep.backupAuthDraft.code = "";
+          ep.backupAuthDraft.refresh_token = "";
+          ep.backupAuthDraft.client_secret = "";
+          toast("Google Drive Sync verknüpft!", "success");
+          render();
+        } catch (err) {
+          toast(`Google Drive Verknüpfung fehlgeschlagen: ${err.message}`, "error");
+        }
+        return;
+      }
+      if (act === "bk-disconnect") {
+        try {
+          const resp = await fetch("./api/energy/backup/auth", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "disconnect" }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          if (data.backup) ep.backupData = data.backup;
+          toast("Google Drive Sync getrennt", "info");
+          render();
+        } catch (err) {
+          toast(`Trennen fehlgeschlagen: ${err.message}`, "error");
+        }
+        return;
+      }
+      if (act === "install-ha-addon") {
+        try {
+          toast("Installiere Home Assistant Google Drive Backup Add-on…", "info");
+          const resp = await fetch("./api/energy/backup/install-ha-addon", { method: "POST" });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          if (data.backup) ep.backupData = data.backup;
+          toast("HA Google Drive Backup Add-on installiert & gestartet", "success");
+          render();
+        } catch (err) {
+          toast(`Add-on Installation fehlgeschlagen: ${err.message}`, "error");
+        }
         return;
       }
     }
@@ -1284,14 +2361,30 @@
     }
   });
 
+  elBody.addEventListener("change", (ev) => {
+    const t = ev.target;
+    if (!t) return;
+    if (t.hasAttribute("data-ep-report-from")) {
+      ep.reportFrom = t.value || "2023-09-21";
+      loadVitocalReport(false);
+    } else if (t.hasAttribute("data-ep-report-to")) {
+      ep.reportTo = t.value || isoToday();
+      loadVitocalReport(false);
+    }
+  });
+
   elBody.addEventListener("input", (ev) => {
     const t = ev.target;
-    if (!t || t.dataset.epTariffIdx === undefined) return;
-    const idx = Number(t.dataset.epTariffIdx);
-    const field = t.dataset.epTariffField;
-    if (ep.tariffDraft[idx] && field) {
-      ep.tariffDraft[idx][field] =
-        field.endsWith("_kwh") ? Number(t.value) : String(t.value || "");
+    if (!t) return;
+    if (t.dataset.epTariffIdx !== undefined) {
+      const idx = Number(t.dataset.epTariffIdx);
+      const field = t.dataset.epTariffField;
+      if (ep.tariffDraft[idx] && field) {
+        ep.tariffDraft[idx][field] =
+          field.endsWith("_kwh") ? Number(t.value) : String(t.value || "");
+      }
+    } else if (t.dataset.epBkField) {
+      ep.backupAuthDraft[t.dataset.epBkField] = String(t.value || "");
     }
   });
 })();

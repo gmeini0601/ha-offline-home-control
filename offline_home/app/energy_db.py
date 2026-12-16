@@ -224,8 +224,22 @@ class EnergyHistoryDB:
                         rod_kwh REAL,
                         cop REAL,
                         outdoor_avg_c REAL,
+                        outdoor_min_c REAL,
+                        outdoor_max_c REAL,
                         source TEXT NOT NULL DEFAULT 'vicare_cloud'
                     );
+
+                    CREATE TABLE IF NOT EXISTS outdoor_hourly (
+                        ts_utc TEXT PRIMARY KEY,
+                        date_local TEXT NOT NULL,
+                        hour_local TEXT NOT NULL,
+                        temp_avg_c REAL,
+                        temp_min_c REAL,
+                        temp_max_c REAL,
+                        source TEXT NOT NULL DEFAULT 'ha_recorder'
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_outdoor_hourly_date ON outdoor_hourly(date_local);
+                    CREATE INDEX IF NOT EXISTS idx_outdoor_hourly_hour ON outdoor_hourly(hour_local);
 
                     CREATE TABLE IF NOT EXISTS vitocal_yearly (
                         year TEXT PRIMARY KEY,
@@ -262,6 +276,15 @@ class EnergyHistoryDB:
                     );
                     """
                 )
+                for tbl, col, cdef in (
+                    ("vitocal_daily", "outdoor_min_c", "REAL"),
+                    ("vitocal_daily", "outdoor_max_c", "REAL"),
+                    ("vitocal_monthly", "outdoor_min_c", "REAL"),
+                    ("vitocal_monthly", "outdoor_max_c", "REAL"),
+                ):
+                    cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                    if col not in cols:
+                        conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {cdef}")
                 cnt = conn.execute("SELECT COUNT(*) FROM solar_tariffs").fetchone()[0]
                 if cnt == 0:
                     for t in DEFAULT_TARIFFS:
@@ -647,6 +670,8 @@ class EnergyHistoryDB:
                     _f(r.get("rod_kwh"), 2),
                     cop,
                     _f(r.get("outdoor_avg_c"), 1),
+                    _f(r.get("outdoor_min_c"), 1),
+                    _f(r.get("outdoor_max_c"), 1),
                     _f(r.get("flow_avg_c"), 1),
                     _f(r.get("return_avg_c"), 1),
                     _f(r.get("comp_hours"), 1),
@@ -664,8 +689,9 @@ class EnergyHistoryDB:
                     INSERT INTO vitocal_daily (
                         date, elec_heating_kwh, elec_dhw_kwh, elec_total_kwh,
                         heat_heating_kwh, heat_dhw_kwh, heat_total_kwh, rod_kwh, cop,
-                        outdoor_avg_c, flow_avg_c, return_avg_c, comp_hours, comp_starts, source
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        outdoor_avg_c, outdoor_min_c, outdoor_max_c,
+                        flow_avg_c, return_avg_c, comp_hours, comp_starts, source
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(date) DO UPDATE SET
                         elec_heating_kwh = COALESCE(excluded.elec_heating_kwh, vitocal_daily.elec_heating_kwh),
                         elec_dhw_kwh = COALESCE(excluded.elec_dhw_kwh, vitocal_daily.elec_dhw_kwh),
@@ -676,6 +702,8 @@ class EnergyHistoryDB:
                         rod_kwh = COALESCE(excluded.rod_kwh, vitocal_daily.rod_kwh),
                         cop = COALESCE(excluded.cop, vitocal_daily.cop),
                         outdoor_avg_c = COALESCE(excluded.outdoor_avg_c, vitocal_daily.outdoor_avg_c),
+                        outdoor_min_c = COALESCE(excluded.outdoor_min_c, vitocal_daily.outdoor_min_c),
+                        outdoor_max_c = COALESCE(excluded.outdoor_max_c, vitocal_daily.outdoor_max_c),
                         flow_avg_c = COALESCE(excluded.flow_avg_c, vitocal_daily.flow_avg_c),
                         return_avg_c = COALESCE(excluded.return_avg_c, vitocal_daily.return_avg_c),
                         comp_hours = COALESCE(excluded.comp_hours, vitocal_daily.comp_hours),
@@ -722,6 +750,8 @@ class EnergyHistoryDB:
                     _f(r.get("rod_kwh"), 2),
                     cop,
                     _f(r.get("outdoor_avg_c"), 1),
+                    _f(r.get("outdoor_min_c"), 1),
+                    _f(r.get("outdoor_max_c"), 1),
                     str(r.get("source") or "vicare_cloud"),
                 )
             )
@@ -735,8 +765,8 @@ class EnergyHistoryDB:
                     INSERT INTO vitocal_monthly (
                         ym, elec_heating_kwh, elec_dhw_kwh, elec_total_kwh,
                         heat_heating_kwh, heat_dhw_kwh, heat_total_kwh, rod_kwh, cop,
-                        outdoor_avg_c, source
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        outdoor_avg_c, outdoor_min_c, outdoor_max_c, source
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(ym) DO UPDATE SET
                         elec_heating_kwh = COALESCE(excluded.elec_heating_kwh, vitocal_monthly.elec_heating_kwh),
                         elec_dhw_kwh = COALESCE(excluded.elec_dhw_kwh, vitocal_monthly.elec_dhw_kwh),
@@ -747,6 +777,8 @@ class EnergyHistoryDB:
                         rod_kwh = COALESCE(excluded.rod_kwh, vitocal_monthly.rod_kwh),
                         cop = COALESCE(excluded.cop, vitocal_monthly.cop),
                         outdoor_avg_c = COALESCE(excluded.outdoor_avg_c, vitocal_monthly.outdoor_avg_c),
+                        outdoor_min_c = COALESCE(excluded.outdoor_min_c, vitocal_monthly.outdoor_min_c),
+                        outdoor_max_c = COALESCE(excluded.outdoor_max_c, vitocal_monthly.outdoor_max_c),
                         source = excluded.source
                     """,
                     payload,
@@ -867,6 +899,143 @@ class EnergyHistoryDB:
             finally:
                 conn.close()
 
+    def upsert_outdoor_hourly(self, rows: list[dict[str, Any]]) -> int:
+        if not rows:
+            return 0
+        payload = []
+        for r in rows:
+            ts = str(r.get("ts_utc") or "").strip()
+            dl = str(r.get("date_local") or ts[:10]).strip()[:10]
+            hl = str(r.get("hour_local") or "").strip()[:16]
+            if not ts or len(dl) != 10 or not hl:
+                continue
+            avg_c = _f(r.get("temp_avg_c"), 1)
+            min_c = _f(r.get("temp_min_c"), 1)
+            max_c = _f(r.get("temp_max_c"), 1)
+            if avg_c is None and min_c is None and max_c is None:
+                continue
+            if min_c is None:
+                min_c = avg_c
+            if max_c is None:
+                max_c = avg_c
+            if avg_c is None and min_c is not None and max_c is not None:
+                avg_c = round((min_c + max_c) / 2.0, 1)
+            payload.append(
+                (
+                    ts,
+                    dl,
+                    hl,
+                    avg_c,
+                    min_c,
+                    max_c,
+                    str(r.get("source") or "ha_recorder"),
+                )
+            )
+        if not payload:
+            return 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.executemany(
+                    """
+                    INSERT INTO outdoor_hourly (
+                        ts_utc, date_local, hour_local, temp_avg_c, temp_min_c, temp_max_c, source
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(ts_utc) DO UPDATE SET
+                        date_local = excluded.date_local,
+                        hour_local = excluded.hour_local,
+                        temp_avg_c = CASE
+                            WHEN outdoor_hourly.source IN ('ha_recorder', 'local') AND excluded.source = 'open_meteo'
+                                THEN COALESCE(outdoor_hourly.temp_avg_c, excluded.temp_avg_c)
+                            ELSE COALESCE(excluded.temp_avg_c, outdoor_hourly.temp_avg_c)
+                        END,
+                        temp_min_c = CASE
+                            WHEN outdoor_hourly.source IN ('ha_recorder', 'local') AND excluded.source = 'open_meteo'
+                                THEN COALESCE(outdoor_hourly.temp_min_c, excluded.temp_min_c)
+                            ELSE COALESCE(excluded.temp_min_c, outdoor_hourly.temp_min_c)
+                        END,
+                        temp_max_c = CASE
+                            WHEN outdoor_hourly.source IN ('ha_recorder', 'local') AND excluded.source = 'open_meteo'
+                                THEN COALESCE(outdoor_hourly.temp_max_c, excluded.temp_max_c)
+                            ELSE COALESCE(excluded.temp_max_c, outdoor_hourly.temp_max_c)
+                        END,
+                        source = CASE
+                            WHEN outdoor_hourly.source IN ('ha_recorder', 'local') AND excluded.source = 'open_meteo'
+                                THEN outdoor_hourly.source
+                            ELSE excluded.source
+                        END
+                    """,
+                    payload,
+                )
+                conn.commit()
+                return len(payload)
+            finally:
+                conn.close()
+
+    def record_live_outdoor_temp(self, ts_utc_slot: str, temp_c: float | None) -> None:
+        """Update hourly and daily outdoor min/avg/max from a 5-min Vitocal reading."""
+        val = _f(temp_c, 1)
+        if val is None:
+            return
+        try:
+            dt_utc = datetime.fromisoformat(ts_utc_slot.replace("Z", "+00:00"))
+        except ValueError:
+            dt_utc = datetime.now(timezone.utc)
+        dt_loc = dt_utc.astimezone(BERLIN_TZ)
+        hour_utc = dt_utc.replace(minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:00:00Z")
+        date_loc = dt_loc.strftime("%Y-%m-%d")
+        hour_loc = dt_loc.strftime("%Y-%m-%d %H:00")
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur_h = conn.execute(
+                    "SELECT temp_avg_c, temp_min_c, temp_max_c FROM outdoor_hourly WHERE ts_utc = ?",
+                    (hour_utc,),
+                ).fetchone()
+                if cur_h is None:
+                    h_min = h_max = h_avg = val
+                else:
+                    h_min = min(val, _f(cur_h["temp_min_c"], 1) if cur_h["temp_min_c"] is not None else val)
+                    h_max = max(val, _f(cur_h["temp_max_c"], 1) if cur_h["temp_max_c"] is not None else val)
+                    h_avg = round(((_f(cur_h["temp_avg_c"], 1) if cur_h["temp_avg_c"] is not None else val) + val) / 2.0, 1)
+                conn.execute(
+                    """
+                    INSERT INTO outdoor_hourly (ts_utc, date_local, hour_local, temp_avg_c, temp_min_c, temp_max_c, source)
+                    VALUES (?, ?, ?, ?, ?, ?, 'local')
+                    ON CONFLICT(ts_utc) DO UPDATE SET
+                        temp_avg_c = excluded.temp_avg_c,
+                        temp_min_c = excluded.temp_min_c,
+                        temp_max_c = excluded.temp_max_c,
+                        source = 'local'
+                    """,
+                    (hour_utc, date_loc, hour_loc, h_avg, h_min, h_max),
+                )
+                day_stats = conn.execute(
+                    "SELECT AVG(temp_avg_c) AS avg_c, MIN(temp_min_c) AS min_c, MAX(temp_max_c) AS max_c "
+                    "FROM outdoor_hourly WHERE date_local = ?",
+                    (date_loc,),
+                ).fetchone()
+                if day_stats and day_stats["avg_c"] is not None:
+                    conn.execute(
+                        """
+                        INSERT INTO vitocal_daily (date, outdoor_avg_c, outdoor_min_c, outdoor_max_c, source)
+                        VALUES (?, ?, ?, ?, 'local')
+                        ON CONFLICT(date) DO UPDATE SET
+                            outdoor_avg_c = excluded.outdoor_avg_c,
+                            outdoor_min_c = excluded.outdoor_min_c,
+                            outdoor_max_c = excluded.outdoor_max_c
+                        """,
+                        (
+                            date_loc,
+                            round(float(day_stats["avg_c"]), 1),
+                            round(float(day_stats["min_c"]), 1) if day_stats["min_c"] is not None else val,
+                            round(float(day_stats["max_c"]), 1) if day_stats["max_c"] is not None else val,
+                        ),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
     def log_migration(self, source: str, status: str, details: dict[str, Any]) -> None:
         ts = datetime.now(timezone.utc).isoformat()
         with self._lock:
@@ -899,6 +1068,16 @@ class EnergyHistoryDB:
         out["tariff_export_eur"] = exp_p
         load = _f0(out.get("load_kwh"))
         imp = _f0(out.get("grid_import_kwh"))
+        batt_ch = max(0.0, _f0(out.get("batt_charge_kwh")))
+        batt_dis = max(0.0, _f0(out.get("batt_discharge_kwh")))
+        # Stacked bar breakdown fields (v1.36.0 Solar.web perspectives)
+        direct_prod = max(0.0, pv - ex - batt_ch)
+        direct_cons = max(0.0, load - imp - batt_dis) if load > 0 else direct_prod
+        out["direct_prod_kwh"] = round(direct_prod, 3)
+        out["direct_cons_kwh"] = round(direct_cons, 3)
+        out["feedin_revenue_eur"] = round(ex * exp_p, 2)
+        out["savings_eur"] = round(max(0.0, sc) * imp_p, 2)
+        out["grid_cost_eur"] = round(max(0.0, imp) * imp_p, 2)
         if load > 0:
             out["autarky_pct"] = round(max(0.0, min(100.0, (1.0 - imp / load) * 100.0)), 1)
         if pv > 0:
@@ -1062,9 +1241,32 @@ class EnergyHistoryDB:
         b_dis = round(sum(_f0(r.get("batt_discharge_kwh")) for r in rows), 2)
         ev = round(sum(_f0(r.get("ev_kwh")) for r in rows), 2)
         rev = round(sum(_f0(r.get("revenue_eur")) for r in rows), 2)
+        imp_p, exp_p = lookup_tariff_for_date(key, tariffs)
         if rev == 0.0 and (sc > 0 or exp > 0):
-            imp_p, exp_p = lookup_tariff_for_date(key, tariffs)
             rev = compute_solar_revenue_eur(sc, exp, imp_p, exp_p)
+        d_prod = round(
+            sum(
+                _f(r.get("direct_prod_kwh")) if r.get("direct_prod_kwh") is not None else max(0.0, _f0(r.get("pv_kwh")) - _f0(r.get("grid_export_kwh")) - _f0(r.get("batt_charge_kwh")))
+                for r in rows
+            ),
+            2,
+        )
+        d_cons = round(
+            sum(
+                _f(r.get("direct_cons_kwh")) if r.get("direct_cons_kwh") is not None else max(0.0, _f0(r.get("load_kwh")) - _f0(r.get("grid_import_kwh")) - _f0(r.get("batt_discharge_kwh")))
+                for r in rows
+            ),
+            2,
+        )
+        feed_eur = round(sum(_f0(r.get("feedin_revenue_eur")) for r in rows), 2)
+        if feed_eur == 0.0 and exp > 0:
+            feed_eur = round(exp * exp_p, 2)
+        sav_eur = round(sum(_f0(r.get("savings_eur")) for r in rows), 2)
+        if sav_eur == 0.0 and sc > 0:
+            sav_eur = round(sc * imp_p, 2)
+        cost_eur = round(sum(_f0(r.get("grid_cost_eur")) for r in rows), 2)
+        if cost_eur == 0.0 and imp > 0:
+            cost_eur = round(imp * imp_p, 2)
         autarky = (
             round(max(0.0, min(100.0, (1.0 - imp / load) * 100.0)), 1)
             if load > 0
@@ -1082,10 +1284,15 @@ class EnergyHistoryDB:
             "grid_import_kwh": imp,
             "batt_charge_kwh": b_ch,
             "batt_discharge_kwh": b_dis,
+            "direct_prod_kwh": d_prod,
+            "direct_cons_kwh": d_cons,
             "ev_kwh": ev,
             "autarky_pct": autarky,
             "self_consumption_pct": sc_pct,
             "revenue_eur": rev,
+            "feedin_revenue_eur": feed_eur,
+            "savings_eur": sav_eur,
+            "grid_cost_eur": cost_eur,
         }
 
     # ── Vitocal Queries ───────────────────────────────────────────────────────
@@ -1225,6 +1432,483 @@ class EnergyHistoryDB:
         }
         return {"years": years, "summary": summary}
 
+    def _summarize_report_series(
+        self,
+        items: list[dict[str, Any]],
+        metric: str,
+        *,
+        override_elec_total: float | None = None,
+        override_heat_total: float | None = None,
+    ) -> dict[str, Any]:
+        sel_key = "heat_total_kwh" if metric == "heat" else "elec_total_kwh"
+        el_vals = [float(it["elec_total_kwh"]) for it in items if it.get("elec_total_kwh") is not None]
+        ht_vals = [float(it["heat_total_kwh"]) for it in items if it.get("heat_total_kwh") is not None]
+        et = round(override_elec_total if override_elec_total is not None else sum(el_vals), 1)
+        ht = (
+            round(override_heat_total, 1)
+            if override_heat_total is not None
+            else (round(sum(ht_vals), 1) if ht_vals else None)
+        )
+        jaz = round(ht / et, 2) if (ht is not None and et > 0) else None
+
+        sel_pairs = [
+            (float(it[sel_key]), str(it.get("label") or it.get("key") or ""))
+            for it in items
+            if it.get(sel_key) is not None
+        ]
+        sel_total = round(sum(v for v, _ in sel_pairs), 1) if sel_pairs else None
+        if override_elec_total is not None and metric == "elec":
+            sel_total = et
+        elif override_heat_total is not None and metric == "heat":
+            sel_total = ht
+        sel_max = max(sel_pairs, key=lambda p: p[0]) if sel_pairs else None
+        sel_min = min(sel_pairs, key=lambda p: p[0]) if sel_pairs else None
+        sel_avg = round(sum(v for v, _ in sel_pairs) / len(sel_pairs), 1) if sel_pairs else None
+
+        t_avgs = [float(it["outdoor_avg_c"]) for it in items if it.get("outdoor_avg_c") is not None]
+        t_maxs = [
+            (float(it["outdoor_max_c"]), str(it.get("label") or it.get("key") or ""))
+            for it in items
+            if it.get("outdoor_max_c") is not None
+        ]
+        t_mins = [
+            (float(it["outdoor_min_c"]), str(it.get("label") or it.get("key") or ""))
+            for it in items
+            if it.get("outdoor_min_c") is not None
+        ]
+        t_avg = round(sum(t_avgs) / len(t_avgs), 1) if t_avgs else None
+        t_max = max(t_maxs, key=lambda p: p[0]) if t_maxs else None
+        t_min = min(t_mins, key=lambda p: p[0]) if t_mins else None
+
+        return {
+            "energy": {
+                "elec_total_kwh": et,
+                "heat_total_kwh": ht,
+                "jaz": jaz,
+                "selected_metric": metric,
+                "selected_total_kwh": sel_total,
+                "selected_max_kwh": round(sel_max[0], 1) if sel_max else None,
+                "selected_max_label": sel_max[1] if sel_max else None,
+                "selected_min_kwh": round(sel_min[0], 1) if sel_min else None,
+                "selected_min_label": sel_min[1] if sel_min else None,
+                "selected_avg_kwh": sel_avg,
+                "bucket_count": len(sel_pairs),
+            },
+            "outdoor": {
+                "avg_c": t_avg,
+                "max_c": round(t_max[0], 1) if t_max else None,
+                "max_label": t_max[1] if t_max else None,
+                "min_c": round(t_min[0], 1) if t_min else None,
+                "min_label": t_min[1] if t_min else None,
+                "sample_count": max(len(t_avgs), len(t_maxs), len(t_mins)),
+            },
+        }
+
+    def query_vitocal_report(
+        self,
+        *,
+        date_from: str = "2023-09-21",
+        date_to: str | None = None,
+        granularity: str = "month",
+        metric: str = "elec",
+    ) -> dict[str, Any]:
+        """Flexible ViCare 'Erweiterte Berichte' query with energy + outdoor min/avg/max correlation."""
+        today_loc = datetime.now(BERLIN_TZ).date()
+        try:
+            d0 = date.fromisoformat((date_from or "2023-09-21")[:10])
+        except ValueError:
+            d0 = date(2023, 9, 21)
+        try:
+            d1 = date.fromisoformat((date_to or today_loc.isoformat())[:10])
+        except ValueError:
+            d1 = today_loc
+        if d0 > d1:
+            d0, d1 = d1, d0
+
+        gran = (granularity or "month").strip().lower()
+        if gran not in ("hour", "day", "week", "month", "year"):
+            gran = "month"
+        met = "heat" if (metric or "").strip().lower() == "heat" else "elec"
+
+        d0_str = d0.isoformat()
+        d1_str = d1.isoformat()
+        clamped_from: str | None = None
+        eff_d0 = d0
+        if gran == "hour" and (d1 - d0).days > 14:
+            eff_d0 = d1 - timedelta(days=13)
+            clamped_from = eff_d0.isoformat()
+        eff_d0_str = eff_d0.isoformat()
+
+        items: list[dict[str, Any]] = []
+        with self._lock:
+            conn = self._connect()
+            try:
+                if gran == "hour":
+                    oh_rows = conn.execute(
+                        "SELECT ts_utc, date_local, hour_local, temp_avg_c, temp_min_c, temp_max_c "
+                        "FROM outdoor_hourly WHERE date_local BETWEEN ? AND ? ORDER BY hour_local ASC",
+                        (eff_d0_str, d1_str),
+                    ).fetchall()
+                    v5_rows = conn.execute(
+                        "SELECT ts_utc, date_local, elec_w, thermal_w, cop, outdoor_c "
+                        "FROM vitocal_5min WHERE date_local BETWEEN ? AND ? ORDER BY ts_utc ASC",
+                        (eff_d0_str, d1_str),
+                    ).fetchall()
+
+                    by_hour: dict[str, dict[str, Any]] = {}
+                    for r in oh_rows:
+                        hl = str(r["hour_local"])
+                        by_hour[hl] = {
+                            "key": hl,
+                            "label": f"{hl[8:10]}.{hl[5:7]} {hl[11:16]}",
+                            "date_from": str(r["date_local"]),
+                            "date_to": str(r["date_local"]),
+                            "elec_total_kwh": None,
+                            "elec_heating_kwh": None,
+                            "elec_dhw_kwh": None,
+                            "heat_total_kwh": None,
+                            "heat_heating_kwh": None,
+                            "heat_dhw_kwh": None,
+                            "cop": None,
+                            "outdoor_avg_c": _f(r["temp_avg_c"], 1),
+                            "outdoor_min_c": _f(r["temp_min_c"], 1),
+                            "outdoor_max_c": _f(r["temp_max_c"], 1),
+                        }
+                    e_acc: dict[str, dict[str, Any]] = {}
+                    factor = 5.0 / 60.0 / 1000.0
+                    for r in v5_rows:
+                        ts_raw = str(r["ts_utc"])
+                        try:
+                            dt_loc = datetime.fromisoformat(ts_raw.replace("Z", "+00:00")).astimezone(BERLIN_TZ)
+                            hl = dt_loc.strftime("%Y-%m-%d %H:00")
+                            dl = dt_loc.strftime("%Y-%m-%d")
+                        except ValueError:
+                            hl = f"{r['date_local']} 00:00"
+                            dl = str(r["date_local"])
+                        b = e_acc.setdefault(hl, {"dl": dl, "el": 0.0, "ht": 0.0, "has_el": False, "has_ht": False, "temps": []})
+                        if r["elec_w"] is not None:
+                            b["el"] += max(0.0, float(r["elec_w"])) * factor
+                            b["has_el"] = True
+                        if r["thermal_w"] is not None:
+                            b["ht"] += max(0.0, float(r["thermal_w"])) * factor
+                            b["has_ht"] = True
+                        if r["outdoor_c"] is not None:
+                            b["temps"].append(float(r["outdoor_c"]))
+                    for hl, b in e_acc.items():
+                        it = by_hour.setdefault(
+                            hl,
+                            {
+                                "key": hl,
+                                "label": f"{hl[8:10]}.{hl[5:7]} {hl[11:16]}",
+                                "date_from": b["dl"],
+                                "date_to": b["dl"],
+                                "elec_total_kwh": None,
+                                "elec_heating_kwh": None,
+                                "elec_dhw_kwh": None,
+                                "heat_total_kwh": None,
+                                "heat_heating_kwh": None,
+                                "heat_dhw_kwh": None,
+                                "cop": None,
+                                "outdoor_avg_c": round(sum(b["temps"]) / len(b["temps"]), 1) if b["temps"] else None,
+                                "outdoor_min_c": round(min(b["temps"]), 1) if b["temps"] else None,
+                                "outdoor_max_c": round(max(b["temps"]), 1) if b["temps"] else None,
+                            },
+                        )
+                        if b["has_el"]:
+                            it["elec_total_kwh"] = round(b["el"], 2)
+                        if b["has_ht"]:
+                            it["heat_total_kwh"] = round(b["ht"], 2)
+                        if it["heat_total_kwh"] and it["elec_total_kwh"] and it["elec_total_kwh"] > 0.05:
+                            it["cop"] = round(it["heat_total_kwh"] / it["elec_total_kwh"], 2)
+                    items = [by_hour[k] for k in sorted(by_hour.keys())]
+
+                elif gran in ("day", "week"):
+                    d_rows = {
+                        str(r["date"]): dict(r)
+                        for r in conn.execute(
+                            "SELECT * FROM vitocal_daily WHERE date BETWEEN ? AND ? ORDER BY date ASC",
+                            (d0_str, d1_str),
+                        ).fetchall()
+                    }
+                    oh_day = {
+                        str(r["date_local"]): dict(r)
+                        for r in conn.execute(
+                            "SELECT date_local, AVG(temp_avg_c) AS avg_c, MIN(temp_min_c) AS min_c, MAX(temp_max_c) AS max_c "
+                            "FROM outdoor_hourly WHERE date_local BETWEEN ? AND ? GROUP BY date_local",
+                            (d0_str, d1_str),
+                        ).fetchall()
+                    }
+                    all_days = sorted(set(d_rows.keys()) | set(oh_day.keys()))
+                    daily_items: list[dict[str, Any]] = []
+                    for ds in all_days:
+                        dr = d_rows.get(ds) or {}
+                        oh = oh_day.get(ds) or {}
+                        o_avg = _f(dr.get("outdoor_avg_c"), 1)
+                        if o_avg is None:
+                            o_avg = _f(oh.get("avg_c"), 1)
+                        o_min = _f(dr.get("outdoor_min_c"), 1)
+                        if o_min is None:
+                            o_min = _f(oh.get("min_c"), 1)
+                        o_max = _f(dr.get("outdoor_max_c"), 1)
+                        if o_max is None:
+                            o_max = _f(oh.get("max_c"), 1)
+                        el = _f(dr.get("elec_total_kwh"), 2)
+                        ht = _f(dr.get("heat_total_kwh"), 2)
+                        cop = _f(dr.get("cop"), 2)
+                        if cop is None and ht is not None and el is not None and el > 0.2:
+                            cop = round(ht / el, 2)
+                        daily_items.append(
+                            {
+                                "key": ds,
+                                "label": f"{ds[8:10]}.{ds[5:7]}.{ds[2:4]}",
+                                "date_from": ds,
+                                "date_to": ds,
+                                "elec_total_kwh": el,
+                                "elec_heating_kwh": _f(dr.get("elec_heating_kwh"), 2),
+                                "elec_dhw_kwh": _f(dr.get("elec_dhw_kwh"), 2),
+                                "heat_total_kwh": ht,
+                                "heat_heating_kwh": _f(dr.get("heat_heating_kwh"), 2),
+                                "heat_dhw_kwh": _f(dr.get("heat_dhw_kwh"), 2),
+                                "cop": cop,
+                                "outdoor_avg_c": o_avg,
+                                "outdoor_min_c": o_min,
+                                "outdoor_max_c": o_max,
+                            }
+                        )
+                    if gran == "day":
+                        items = daily_items
+                    else:
+                        wk_map: dict[str, list[dict[str, Any]]] = {}
+                        for it in daily_items:
+                            iso_y, iso_w, _ = date.fromisoformat(it["key"]).isocalendar()
+                            wk = f"{iso_y}-W{iso_w:02d}"
+                            wk_map.setdefault(wk, []).append(it)
+                        for wk in sorted(wk_map.keys()):
+                            grp = wk_map[wk]
+                            el_l = [float(x["elec_total_kwh"]) for x in grp if x["elec_total_kwh"] is not None]
+                            eh_l = [float(x["elec_heating_kwh"]) for x in grp if x["elec_heating_kwh"] is not None]
+                            ed_l = [float(x["elec_dhw_kwh"]) for x in grp if x["elec_dhw_kwh"] is not None]
+                            ht_l = [float(x["heat_total_kwh"]) for x in grp if x["heat_total_kwh"] is not None]
+                            hh_l = [float(x["heat_heating_kwh"]) for x in grp if x["heat_heating_kwh"] is not None]
+                            hd_l = [float(x["heat_dhw_kwh"]) for x in grp if x["heat_dhw_kwh"] is not None]
+                            t_a = [float(x["outdoor_avg_c"]) for x in grp if x["outdoor_avg_c"] is not None]
+                            t_mn = [float(x["outdoor_min_c"]) for x in grp if x["outdoor_min_c"] is not None]
+                            t_mx = [float(x["outdoor_max_c"]) for x in grp if x["outdoor_max_c"] is not None]
+                            et_s = round(sum(el_l), 1) if el_l else None
+                            ht_s = round(sum(ht_l), 1) if ht_l else None
+                            items.append(
+                                {
+                                    "key": wk,
+                                    "label": f"KW {wk[6:]} '{wk[2:4]}",
+                                    "date_from": grp[0]["key"],
+                                    "date_to": grp[-1]["key"],
+                                    "elec_total_kwh": et_s,
+                                    "elec_heating_kwh": round(sum(eh_l), 1) if eh_l else None,
+                                    "elec_dhw_kwh": round(sum(ed_l), 1) if ed_l else None,
+                                    "heat_total_kwh": ht_s,
+                                    "heat_heating_kwh": round(sum(hh_l), 1) if hh_l else None,
+                                    "heat_dhw_kwh": round(sum(hd_l), 1) if hd_l else None,
+                                    "cop": round(ht_s / et_s, 2) if (ht_s and et_s and et_s > 0.5) else None,
+                                    "outdoor_avg_c": round(sum(t_a) / len(t_a), 1) if t_a else None,
+                                    "outdoor_min_c": round(min(t_mn), 1) if t_mn else None,
+                                    "outdoor_max_c": round(max(t_mx), 1) if t_mx else None,
+                                }
+                            )
+
+                elif gran == "month":
+                    ym0, ym1 = d0_str[:7], d1_str[:7]
+                    m_rows = {
+                        str(r["ym"]): dict(r)
+                        for r in conn.execute(
+                            "SELECT * FROM vitocal_monthly WHERE ym BETWEEN ? AND ? ORDER BY ym ASC",
+                            (ym0, ym1),
+                        ).fetchall()
+                    }
+                    d_temp = {
+                        str(r["ym"]): dict(r)
+                        for r in conn.execute(
+                            "SELECT substr(date, 1, 7) AS ym, AVG(outdoor_avg_c) AS avg_c, "
+                            "MIN(outdoor_min_c) AS min_c, MAX(outdoor_max_c) AS max_c "
+                            "FROM vitocal_daily WHERE substr(date, 1, 7) BETWEEN ? AND ? GROUP BY substr(date, 1, 7)",
+                            (ym0, ym1),
+                        ).fetchall()
+                    }
+                    oh_temp = {
+                        str(r["ym"]): dict(r)
+                        for r in conn.execute(
+                            "SELECT substr(date_local, 1, 7) AS ym, AVG(temp_avg_c) AS avg_c, "
+                            "MIN(temp_min_c) AS min_c, MAX(temp_max_c) AS max_c "
+                            "FROM outdoor_hourly WHERE substr(date_local, 1, 7) BETWEEN ? AND ? GROUP BY substr(date_local, 1, 7)",
+                            (ym0, ym1),
+                        ).fetchall()
+                    }
+                    m_names = ["", "Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
+                    for ym in sorted(set(m_rows.keys()) | set(d_temp.keys()) | set(oh_temp.keys())):
+                        mr = m_rows.get(ym) or {}
+                        dt_r = d_temp.get(ym) or {}
+                        oh_r = oh_temp.get(ym) or {}
+                        o_avg = _f(mr.get("outdoor_avg_c"), 1)
+                        if o_avg is None:
+                            o_avg = _f(dt_r.get("avg_c"), 1) or _f(oh_r.get("avg_c"), 1)
+                        o_min = _f(mr.get("outdoor_min_c"), 1)
+                        if o_min is None:
+                            o_min = _f(dt_r.get("min_c"), 1) or _f(oh_r.get("min_c"), 1)
+                        o_max = _f(mr.get("outdoor_max_c"), 1)
+                        if o_max is None:
+                            o_max = _f(dt_r.get("max_c"), 1) or _f(oh_r.get("max_c"), 1)
+                        el = _f(mr.get("elec_total_kwh"), 1)
+                        ht = _f(mr.get("heat_total_kwh"), 1)
+                        cop = _f(mr.get("cop"), 2)
+                        if cop is None and ht is not None and el is not None and el > 0.5:
+                            cop = round(ht / el, 2)
+                        m_idx = int(ym[5:7]) if len(ym) == 7 and ym[5:7].isdigit() else 0
+                        m_lbl = f"{m_names[m_idx] if 1 <= m_idx <= 12 else ym[5:7]} {ym[2:4]}"
+                        items.append(
+                            {
+                                "key": ym,
+                                "label": m_lbl,
+                                "date_from": f"{ym}-01",
+                                "date_to": f"{ym}-31",
+                                "elec_total_kwh": el,
+                                "elec_heating_kwh": _f(mr.get("elec_heating_kwh"), 1),
+                                "elec_dhw_kwh": _f(mr.get("elec_dhw_kwh"), 1),
+                                "heat_total_kwh": ht,
+                                "heat_heating_kwh": _f(mr.get("heat_heating_kwh"), 1),
+                                "heat_dhw_kwh": _f(mr.get("heat_dhw_kwh"), 1),
+                                "cop": cop,
+                                "outdoor_avg_c": o_avg,
+                                "outdoor_min_c": o_min,
+                                "outdoor_max_c": o_max,
+                            }
+                        )
+
+                else:  # year
+                    y0, y1 = d0_str[:4], d1_str[:4]
+                    tot_data = self.query_vitocal_total()
+                    y_rows = {
+                        str(r["year"]): dict(r)
+                        for r in (tot_data.get("years") or [])
+                        if y0 <= str(r.get("year") or "") <= y1
+                    }
+                    d_temp = {
+                        str(r["yr"]): dict(r)
+                        for r in conn.execute(
+                            "SELECT substr(date, 1, 4) AS yr, AVG(outdoor_avg_c) AS avg_c, "
+                            "MIN(outdoor_min_c) AS min_c, MAX(outdoor_max_c) AS max_c "
+                            "FROM vitocal_daily WHERE substr(date, 1, 4) BETWEEN ? AND ? GROUP BY substr(date, 1, 4)",
+                            (y0, y1),
+                        ).fetchall()
+                    }
+                    m_temp = {
+                        str(r["yr"]): dict(r)
+                        for r in conn.execute(
+                            "SELECT substr(ym, 1, 4) AS yr, AVG(outdoor_avg_c) AS avg_c, "
+                            "MIN(outdoor_min_c) AS min_c, MAX(outdoor_max_c) AS max_c "
+                            "FROM vitocal_monthly WHERE substr(ym, 1, 4) BETWEEN ? AND ? GROUP BY substr(ym, 1, 4)",
+                            (y0, y1),
+                        ).fetchall()
+                    }
+                    for yr in sorted(set(y_rows.keys()) | set(d_temp.keys()) | set(m_temp.keys())):
+                        yr_r = y_rows.get(yr) or {}
+                        dt_r = d_temp.get(yr) or {}
+                        mt_r = m_temp.get(yr) or {}
+                        o_avg = _f(dt_r.get("avg_c"), 1)
+                        if o_avg is None:
+                            o_avg = _f(mt_r.get("avg_c"), 1)
+                        o_min = _f(dt_r.get("min_c"), 1)
+                        if o_min is None:
+                            o_min = _f(mt_r.get("min_c"), 1)
+                        o_max = _f(dt_r.get("max_c"), 1)
+                        if o_max is None:
+                            o_max = _f(mt_r.get("max_c"), 1)
+                        el = _f(yr_r.get("elec_total_kwh"), 1)
+                        ht = _f(yr_r.get("heat_total_kwh"), 1)
+                        cop = _f(yr_r.get("jaz"), 2) or _f(yr_r.get("cop"), 2)
+                        if cop is None and ht is not None and el is not None and el > 1.0:
+                            cop = round(ht / el, 2)
+                        items.append(
+                            {
+                                "key": yr,
+                                "label": yr,
+                                "date_from": f"{yr}-01-01",
+                                "date_to": f"{yr}-12-31",
+                                "elec_total_kwh": el,
+                                "elec_heating_kwh": _f(yr_r.get("elec_heating_kwh"), 1),
+                                "elec_dhw_kwh": _f(yr_r.get("elec_dhw_kwh"), 1),
+                                "heat_total_kwh": ht,
+                                "heat_heating_kwh": _f(yr_r.get("heat_heating_kwh"), 1),
+                                "heat_dhw_kwh": _f(yr_r.get("heat_dhw_kwh"), 1),
+                                "cop": cop,
+                                "outdoor_avg_c": o_avg,
+                                "outdoor_min_c": o_min,
+                                "outdoor_max_c": o_max,
+                            }
+                        )
+
+                # All-time outdoor extremes & total stats (independent of view filter)
+                all_m_rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT ym, elec_total_kwh, heat_total_kwh, outdoor_avg_c, outdoor_min_c, outdoor_max_c "
+                        "FROM vitocal_monthly ORDER BY ym ASC"
+                    ).fetchall()
+                ]
+                all_d_temp = conn.execute(
+                    "SELECT AVG(outdoor_avg_c) AS avg_c, MIN(outdoor_min_c) AS min_c, MAX(outdoor_max_c) AS max_c "
+                    "FROM vitocal_daily WHERE outdoor_avg_c IS NOT NULL OR outdoor_min_c IS NOT NULL OR outdoor_max_c IS NOT NULL"
+                ).fetchone()
+                all_d_min_row = conn.execute(
+                    "SELECT date, outdoor_min_c FROM vitocal_daily WHERE outdoor_min_c IS NOT NULL ORDER BY outdoor_min_c ASC LIMIT 1"
+                ).fetchone()
+                all_d_max_row = conn.execute(
+                    "SELECT date, outdoor_max_c FROM vitocal_daily WHERE outdoor_max_c IS NOT NULL ORDER BY outdoor_max_c DESC LIMIT 1"
+                ).fetchone()
+            finally:
+                conn.close()
+
+        tot_summary = (self.query_vitocal_total() or {}).get("summary") or {}
+        # Build all-time items list from monthly archive for max/min bucket stats, overriding exact annual totals & daily extremes
+        all_m_items = [
+            {
+                "key": r["ym"],
+                "label": r["ym"],
+                "elec_total_kwh": _f(r.get("elec_total_kwh"), 1),
+                "heat_total_kwh": _f(r.get("heat_total_kwh"), 1),
+                "outdoor_avg_c": _f(r.get("outdoor_avg_c"), 1),
+                "outdoor_min_c": _f(r.get("outdoor_min_c"), 1),
+                "outdoor_max_c": _f(r.get("outdoor_max_c"), 1),
+            }
+            for r in all_m_rows
+        ]
+        total_stats = self._summarize_report_series(
+            all_m_items,
+            met,
+            override_elec_total=_f(tot_summary.get("elec_total_kwh"), 1),
+            override_heat_total=_f(tot_summary.get("heat_total_kwh"), 1),
+        )
+        if all_d_temp and all_d_temp["avg_c"] is not None:
+            total_stats["outdoor"]["avg_c"] = round(float(all_d_temp["avg_c"]), 1)
+        if all_d_min_row and all_d_min_row["outdoor_min_c"] is not None:
+            d_m = str(all_d_min_row["date"])
+            total_stats["outdoor"]["min_c"] = round(float(all_d_min_row["outdoor_min_c"]), 1)
+            total_stats["outdoor"]["min_label"] = f"{d_m[8:10]}.{d_m[5:7]}.{d_m[:4]}"
+        if all_d_max_row and all_d_max_row["outdoor_max_c"] is not None:
+            d_x = str(all_d_max_row["date"])
+            total_stats["outdoor"]["max_c"] = round(float(all_d_max_row["outdoor_max_c"]), 1)
+            total_stats["outdoor"]["max_label"] = f"{d_x[8:10]}.{d_x[5:7]}.{d_x[:4]}"
+
+        view_stats = self._summarize_report_series(items, met)
+        return {
+            "date_from": d0_str,
+            "date_to": d1_str,
+            "effective_from": clamped_from or d0_str,
+            "granularity": gran,
+            "metric": met,
+            "items": items,
+            "view_stats": view_stats,
+            "total_stats": total_stats,
+        }
+
     # ── Status & Diagnostics ──────────────────────────────────────────────────
 
     def stats_overview(self) -> dict[str, Any]:
@@ -1241,6 +1925,7 @@ class EnergyHistoryDB:
                     ("vitocal_monthly", "ym"),
                     ("vitocal_yearly", "year"),
                     ("vitocal_timeseries", "period_key"),
+                    ("outdoor_hourly", "date_local"),
                 ):
                     r = conn.execute(
                         f"SELECT COUNT(*) AS cnt, MIN({col}) AS first_k, MAX({col}) AS last_k FROM {tbl}"

@@ -10923,6 +10923,96 @@ def test_vitocal_reference_backfill_and_tsv(tmp_path: Path) -> None:
     assert (tmp_path / "vicare_yearly.csv").is_file()
 
 
+def test_byd_perspectives_vitocal_report_and_backup_archive(tmp_path: Path) -> None:
+    import tarfile
+    from app.energy_db import EnergyHistoryDB
+    from app.gdrive_backup import create_energy_backup_archive
+
+    db = EnergyHistoryDB(tmp_path / "energy_history.db")
+    db.upsert_solar_daily(
+        [
+            {
+                "date": "2026-06-15",
+                "pv_kwh": 60.0,
+                "load_kwh": 24.0,
+                "self_consumption_kwh": 20.0,
+                "grid_export_kwh": 40.0,
+                "grid_import_kwh": 4.0,
+                "batt_charge_kwh": 8.0,
+                "batt_discharge_kwh": 7.0,
+                "source": "solarweb",
+            }
+        ]
+    )
+    yr = db.query_solar_year("2026")
+    s = yr["summary"]
+    assert abs(s["direct_prod_kwh"] - 12.0) < 0.01  # 60 - 40 - 8
+    assert abs(s["direct_cons_kwh"] - 13.0) < 0.01  # 24 - 4 - 7
+    assert s["feedin_revenue_eur"] > 0
+    assert s["savings_eur"] > 0
+    assert s["grid_cost_eur"] > 0
+
+    db.upsert_outdoor_hourly(
+        [
+            {
+                "ts_utc": "2026-01-15T10:00:00Z",
+                "date_local": "2026-01-15",
+                "hour_local": "2026-01-15 11:00",
+                "temp_avg_c": -1.5,
+                "temp_min_c": -3.0,
+                "temp_max_c": 0.2,
+                "source": "ha_recorder",
+            }
+        ]
+    )
+    db.upsert_vitocal_daily(
+        [
+            {
+                "date": "2026-01-15",
+                "elec_total_kwh": 32.0,
+                "heat_total_kwh": 112.0,
+                "outdoor_avg_c": -1.8,
+                "outdoor_min_c": -5.2,
+                "outdoor_max_c": 1.4,
+                "source": "pyvicare",
+            }
+        ]
+    )
+    db.upsert_vitocal_monthly(
+        [
+            {
+                "ym": "2026-01",
+                "elec_total_kwh": 950.0,
+                "heat_total_kwh": 3200.0,
+                "outdoor_avg_c": -0.9,
+                "outdoor_min_c": -9.5,
+                "outdoor_max_c": 7.1,
+                "source": "pyvicare",
+            }
+        ]
+    )
+    rep_m = db.query_vitocal_report(date_from="2026-01-01", date_to="2026-01-31", granularity="month", metric="elec")
+    assert len(rep_m["items"]) == 1
+    assert rep_m["items"][0]["outdoor_min_c"] == -9.5
+    assert rep_m["items"][0]["outdoor_max_c"] == 7.1
+    assert rep_m["view_stats"]["outdoor"]["max_c"] == 7.1
+    assert rep_m["total_stats"]["energy"]["elec_total_kwh"] == 950.0
+
+    rep_w = db.query_vitocal_report(date_from="2026-01-01", date_to="2026-01-31", granularity="week", metric="heat")
+    assert len(rep_w["items"]) == 1
+    assert rep_w["items"][0]["heat_total_kwh"] == 112.0
+
+    (tmp_path / "solarweb").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "solarweb" / "sample.csv").write_text("date,pv_kwh\n2026-06-15,60\n", encoding="utf-8")
+    snap = create_energy_backup_archive(db, tmp_path)
+    assert snap["size_bytes"] > 0
+    with tarfile.open(snap["archive_path"], "r:gz") as tf:
+        names = tf.getnames()
+        assert "energy_history.db" in names
+        assert "manifest.json" in names
+        assert "solarweb/sample.csv" in names
+
+
 
 
 

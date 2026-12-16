@@ -1983,3 +1983,255 @@ def backfill_vitocal_reference_history(
     return res_out
 
 
+def _parse_ha_stat_dt(raw_start: Any) -> datetime | None:
+    if raw_start is None:
+        return None
+    if isinstance(raw_start, (int, float)):
+        ts = float(raw_start)
+        if ts > 1e12:
+            ts /= 1000.0
+        return datetime.fromtimestamp(ts, tz=timezone.utc)
+    s = str(raw_start).strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+async def backfill_outdoor_temperatures(
+    *,
+    db: EnergyHistoryDB,
+    ha_client: Any,
+    lat: float = 48.69,
+    lon: float = 10.93,
+    start_date: str = "2023-09-21",
+    ha_sensor_id: str = "sensor.e3_vitocal_aussentemperatur",
+) -> dict[str, Any]:
+    """Backfill hourly & daily outdoor min/avg/max temperatures since commissioning.
+
+    Combines:
+    1) Open-Meteo Archive API (2023-09-21 .. 2025-05-30) for the period before HA Recorder.
+    2) Local Home Assistant Recorder `sensor.e3_vitocal_aussentemperatur` (2025-05-31 .. now).
+    3) Monthly AVG/MIN/MAX rollups into `vitocal_monthly`.
+    """
+    today_loc = datetime.now(BERLIN_TZ).date()
+    om_end = min(date(2025, 5, 30), today_loc).isoformat()
+
+    open_meteo_hours = 0
+    open_meteo_days = 0
+    open_meteo_error: str | None = None
+
+    # 1) Open-Meteo Archive (2023-09-21 .. 2025-05-30)
+    if start_date <= om_end:
+        url = "https://archive-api.open-meteo.com/v1/archive"
+        params = {
+            "latitude": f"{lat:.4f}",
+            "longitude": f"{lon:.4f}",
+            "start_date": start_date,
+            "end_date": om_end,
+            "daily": "temperature_2m_max,temperature_2m_min,temperature_2m_mean",
+            "hourly": "temperature_2m",
+            "timezone": "Europe/Berlin",
+        }
+        try:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=45)
+            ) as sess:
+                async with sess.get(url, params=params) as resp:
+                    if resp.status == 200:
+                        payload = await resp.json()
+                    else:
+                        open_meteo_error = f"HTTP {resp.status}"
+                        payload = None
+            if isinstance(payload, dict):
+                hourly = payload.get("hourly") or {}
+                h_times = hourly.get("time") or []
+                h_temps = hourly.get("temperature_2m") or []
+                h_rows: list[dict[str, Any]] = []
+                for ts_raw, t_val in zip(h_times, h_temps):
+                    fv = _f(t_val, 1)
+                    if fv is None:
+                        continue
+                    try:
+                        dt_loc = datetime.fromisoformat(str(ts_raw)).replace(tzinfo=BERLIN_TZ)
+                    except ValueError:
+                        continue
+                    dt_utc = dt_loc.astimezone(timezone.utc)
+                    h_rows.append(
+                        {
+                            "ts_utc": dt_utc.strftime("%Y-%m-%dT%H:00:00Z"),
+                            "date_local": dt_loc.strftime("%Y-%m-%d"),
+                            "hour_local": dt_loc.strftime("%Y-%m-%d %H:00"),
+                            "temp_avg_c": fv,
+                            "temp_min_c": fv,
+                            "temp_max_c": fv,
+                            "source": "open_meteo",
+                        }
+                    )
+                open_meteo_hours = db.upsert_outdoor_hourly(h_rows)
+
+                daily = payload.get("daily") or {}
+                d_times = daily.get("time") or []
+                d_means = daily.get("temperature_2m_mean") or []
+                d_mins = daily.get("temperature_2m_min") or []
+                d_maxs = daily.get("temperature_2m_max") or []
+                d_rows: list[dict[str, Any]] = []
+                for idx, ds in enumerate(d_times):
+                    t_mean = _f(d_means[idx], 1) if idx < len(d_means) else None
+                    t_min = _f(d_mins[idx], 1) if idx < len(d_mins) else None
+                    t_max = _f(d_maxs[idx], 1) if idx < len(d_maxs) else None
+                    if t_mean is None and t_min is None and t_max is None:
+                        continue
+                    d_rows.append(
+                        {
+                            "date": str(ds)[:10],
+                            "outdoor_avg_c": t_mean,
+                            "outdoor_min_c": t_min,
+                            "outdoor_max_c": t_max,
+                            "source": "open_meteo",
+                        }
+                    )
+                open_meteo_days = db.upsert_vitocal_daily(d_rows)
+        except Exception as exc:  # noqa: BLE001
+            open_meteo_error = str(exc)
+            logger.warning("Open-Meteo Temperatur-Backfill fehlgeschlagen: %s", exc)
+
+    # 2) Home Assistant Recorder statistics (2025-05-31 .. now)
+    ha_hours = 0
+    ha_days = 0
+    if ha_client and getattr(ha_client, "enabled", False):
+        ha_start = datetime(2025, 5, 31, 0, 0, tzinfo=BERLIN_TZ).astimezone(timezone.utc)
+        ha_end = datetime.now(timezone.utc)
+        try:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=60)
+            ) as sess:
+                stat_h = await ha_client.fetch_statistics(
+                    sess,
+                    [ha_sensor_id],
+                    start=ha_start,
+                    end=ha_end,
+                    period="hour",
+                    types=["mean", "min", "max"],
+                    timeout=30.0,
+                )
+                stat_d = await ha_client.fetch_statistics(
+                    sess,
+                    [ha_sensor_id],
+                    start=ha_start,
+                    end=ha_end,
+                    period="day",
+                    types=["mean", "min", "max"],
+                    timeout=30.0,
+                )
+            if isinstance(stat_h, dict) and stat_h.get(ha_sensor_id):
+                h_rows = []
+                for item in stat_h[ha_sensor_id]:
+                    dt_utc = _parse_ha_stat_dt(item.get("start"))
+                    if dt_utc is None:
+                        continue
+                    t_avg = _f(item.get("mean"), 1)
+                    t_min = _f(item.get("min"), 1)
+                    t_max = _f(item.get("max"), 1)
+                    if t_avg is None and t_min is None and t_max is None:
+                        continue
+                    dt_loc = dt_utc.astimezone(BERLIN_TZ)
+                    h_rows.append(
+                        {
+                            "ts_utc": dt_utc.strftime("%Y-%m-%dT%H:00:00Z"),
+                            "date_local": dt_loc.strftime("%Y-%m-%d"),
+                            "hour_local": dt_loc.strftime("%Y-%m-%d %H:00"),
+                            "temp_avg_c": t_avg,
+                            "temp_min_c": t_min if t_min is not None else t_avg,
+                            "temp_max_c": t_max if t_max is not None else t_avg,
+                            "source": "ha_recorder",
+                        }
+                    )
+                ha_hours = db.upsert_outdoor_hourly(h_rows)
+
+            if isinstance(stat_d, dict) and stat_d.get(ha_sensor_id):
+                d_rows = []
+                for item in stat_d[ha_sensor_id]:
+                    dt_utc = _parse_ha_stat_dt(item.get("start"))
+                    if dt_utc is None:
+                        continue
+                    t_avg = _f(item.get("mean"), 1)
+                    t_min = _f(item.get("min"), 1)
+                    t_max = _f(item.get("max"), 1)
+                    if t_avg is None and t_min is None and t_max is None:
+                        continue
+                    dt_loc = dt_utc.astimezone(BERLIN_TZ)
+                    d_rows.append(
+                        {
+                            "date": dt_loc.strftime("%Y-%m-%d"),
+                            "outdoor_avg_c": t_avg,
+                            "outdoor_min_c": t_min if t_min is not None else t_avg,
+                            "outdoor_max_c": t_max if t_max is not None else t_avg,
+                            "source": "ha_recorder",
+                        }
+                    )
+                ha_days = db.upsert_vitocal_daily(d_rows)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("HA Recorder Außentemperatur-Import fehlgeschlagen: %s", exc)
+
+    # 3) Rollup monthly outdoor min/avg/max from vitocal_daily (+ outdoor_hourly fallback)
+    months_updated = 0
+    with db._lock:
+        conn = db._connect()
+        try:
+            agg_rows = conn.execute(
+                """
+                SELECT substr(date, 1, 7) AS ym,
+                       AVG(outdoor_avg_c) AS avg_c,
+                       MIN(outdoor_min_c) AS min_c,
+                       MAX(outdoor_max_c) AS max_c
+                FROM vitocal_daily
+                WHERE date >= ?
+                  AND (outdoor_avg_c IS NOT NULL OR outdoor_min_c IS NOT NULL OR outdoor_max_c IS NOT NULL)
+                GROUP BY substr(date, 1, 7)
+                ORDER BY ym ASC
+                """,
+                (start_date,),
+            ).fetchall()
+            existing_m = {
+                r["ym"]: r["source"]
+                for r in conn.execute("SELECT ym, source FROM vitocal_monthly").fetchall()
+            }
+        finally:
+            conn.close()
+
+    m_payload: list[dict[str, Any]] = []
+    for r in agg_rows:
+        ym = str(r["ym"])
+        m_payload.append(
+            {
+                "ym": ym,
+                "outdoor_avg_c": _f(r["avg_c"], 1),
+                "outdoor_min_c": _f(r["min_c"], 1),
+                "outdoor_max_c": _f(r["max_c"], 1),
+                "source": existing_m.get(ym) or "outdoor_rollup",
+            }
+        )
+    if m_payload:
+        months_updated = db.upsert_vitocal_monthly(m_payload)
+
+    res = {
+        "start_date": start_date,
+        "open_meteo_hours": open_meteo_hours,
+        "open_meteo_days": open_meteo_days,
+        "open_meteo_error": open_meteo_error,
+        "ha_recorder_hours": ha_hours,
+        "ha_recorder_days": ha_days,
+        "months_updated": months_updated,
+        "stats": db.stats_overview(),
+    }
+    db.log_migration("outdoor_temps", "ok", res)
+    return res
+
+
+

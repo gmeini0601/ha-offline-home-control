@@ -324,6 +324,8 @@ class EnergyPortalManager:
 
         # Record Vitocal 5-min snapshot & today's running vitocal_daily row
         vsnap = extract_vitocal_live_snapshot(state_map, self.vitocal_provider)
+        if vsnap.get("outdoor_c") is not None:
+            self.db.record_live_outdoor_temp(slot_key, vsnap.get("outdoor_c"))
         if vsnap.get("online") or vsnap.get("elec_power_w") is not None:
             self.db.upsert_vitocal_5min(
                 [
@@ -413,6 +415,7 @@ class EnergyPortalManager:
                     for k in ("pv_kwh", "load_kwh", "self_consumption_kwh", "grid_import_kwh", "grid_export_kwh", "batt_charge_kwh", "batt_discharge_kwh", "ev_kwh", "autarky_pct", "self_consumption_pct", "revenue_eur"):
                         if td.get(k) is not None:
                             history["summary"][k] = td[k]
+                    history["summary"] = self.db._enrich_solar_revenue(history["summary"], d_key, tariffs)
         elif rk == "month":
             ym_key = (ref_date or today_str)[:7]
             history = self.db.query_solar_month(ym_key)
@@ -481,3 +484,18 @@ class EnergyPortalManager:
             "winter_comparison": (winter_payload or {}).get("winter_comparison"),
             "db_stats": self.db.stats_overview(),
         }
+
+    def build_vitocal_report_payload(
+        self,
+        *,
+        date_from: str = "2023-09-21",
+        date_to: str | None = None,
+        granularity: str = "month",
+        metric: str = "elec",
+    ) -> dict[str, Any]:
+        return self.db.query_vitocal_report(
+            date_from=date_from,
+            date_to=date_to,
+            granularity=granularity,
+            metric=metric,
+        )

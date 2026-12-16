@@ -38,6 +38,7 @@ from .caretaker import (
 from .config import AppSettings, load_settings
 from .controllers import ClientWSManager, DeviceControllerManager
 from .energy_portal import EnergyPortalManager
+from .gdrive_backup import GoogleDriveBackupManager
 from .vitocal_provider import execute_vitocal_command
 from .google_assistant import (
     PLACEHOLDER_PIN,
@@ -169,6 +170,20 @@ class ViCareReferenceBackfillRequest(BaseModel):
     yearly_refs: list[dict[str, Any]] | None = None
 
 
+class DriveBackupRunRequest(BaseModel):
+    upload_to_drive: bool = True
+
+
+class DriveBackupAuthRequest(BaseModel):
+    action: str = "save"  # "auth_url" | "exchange_code" | "save" | "disconnect"
+    client_id: str = ""
+    client_secret: str = ""
+    refresh_token: str = ""
+    code: str = ""
+    redirect_uri: str = "urn:ietf:wg:oauth:2.0:oob"
+    folder_id: str | None = None
+
+
 class RecordingTriggerRequest(BaseModel):
     camera_id: str
     duration_seconds: int | None = None
@@ -298,7 +313,14 @@ class AppRuntime:
             data_dir=settings.data_dir,
             ha_config_dir=settings.ha_config_dir,
         )
+        self.gdrive_backup = GoogleDriveBackupManager(
+            data_dir=settings.data_dir,
+            backup_root=self.energy_portal.backup_root,
+            supervisor_token=settings.supervisor_token,
+            supervisor_api_base=settings.supervisor_api_base,
+        )
         self._energy_sampler_task: asyncio.Task | None = None
+        self._daily_backup_task: asyncio.Task | None = None
         self._migration_task: asyncio.Task | None = None
         self.scan_lock = asyncio.Lock()
         self.scanning = False
@@ -390,6 +412,21 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 logger.debug("Energy 5-Min Sampler Fehler: %s", exc)
             await asyncio.sleep(60)
 
+    async def _daily_backup_loop() -> None:
+        await asyncio.sleep(45)
+        while True:
+            try:
+                if runtime.gdrive_backup.should_run_daily_now():
+                    await runtime.gdrive_backup.run_backup(
+                        runtime.energy_portal.db,
+                        upload_to_drive=runtime.gdrive_backup.is_drive_configured(),
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Tägliches Energie-Backup Fehler: %s", exc)
+            await asyncio.sleep(300)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         _sync_bundled_lovelace_cards()
@@ -400,6 +437,9 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         await runtime.ha_system.start()
         runtime._energy_sampler_task = asyncio.create_task(
             _energy_sampler_loop(), name="energy-5min-sampler"
+        )
+        runtime._daily_backup_task = asyncio.create_task(
+            _daily_backup_loop(), name="daily-energy-backup"
         )
         if runtime.ha_client.enabled:
             runtime._startup_camera_task = asyncio.create_task(
@@ -415,7 +455,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         try:
             yield
         finally:
-            for t in (runtime._startup_camera_task, runtime._energy_sampler_task, runtime._migration_task):
+            for t in (
+                runtime._startup_camera_task,
+                runtime._energy_sampler_task,
+                runtime._daily_backup_task,
+                runtime._migration_task,
+            ):
                 if t and not t.done():
                     t.cancel()
                     try:
@@ -669,6 +714,20 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             ref_date=date,
         )
 
+    @application.get("/api/energy/vitocal/report")
+    async def get_energy_vitocal_report(
+        date_from: str = "2023-09-21",
+        date_to: str | None = None,
+        granularity: str = "month",
+        metric: str = "elec",
+    ) -> dict[str, Any]:
+        return runtime.energy_portal.build_vitocal_report_payload(
+            date_from=date_from,
+            date_to=date_to,
+            granularity=granularity,
+            metric=metric,
+        )
+
     @application.post("/api/energy/vitocal/control")
     async def control_energy_vitocal(body: VitocalControlRequest) -> dict[str, Any]:
         if not runtime.ha_client.enabled:
@@ -897,6 +956,79 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             {"filename": body.filename, "timezone": body.timezone_identifier},
         )
         return {"status": "ok", "filename": body.filename}
+
+    @application.post("/api/energy/migration/outdoor-temps")
+    async def run_outdoor_temp_backfill_api() -> dict[str, Any]:
+        from .cloud_migration import backfill_outdoor_temperatures
+
+        try:
+            res = await backfill_outdoor_temperatures(
+                db=runtime.energy_portal.db,
+                ha_client=runtime.ha_client,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", "result": res}
+
+    @application.get("/api/energy/backup/status")
+    async def get_energy_backup_status_api() -> dict[str, Any]:
+        return await runtime.gdrive_backup.build_status_payload()
+
+    @application.post("/api/energy/backup/run")
+    async def run_energy_backup_api(
+        body: DriveBackupRunRequest | None = None,
+    ) -> dict[str, Any]:
+        try:
+            res = await runtime.gdrive_backup.run_backup(
+                runtime.energy_portal.db,
+                upload_to_drive=bool(body.upload_to_drive if body else True),
+            )
+            status_payload = await runtime.gdrive_backup.build_status_payload()
+            res["backup"] = status_payload
+            return res
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @application.post("/api/energy/backup/auth")
+    async def configure_energy_backup_auth_api(body: DriveBackupAuthRequest) -> dict[str, Any]:
+        act = (body.action or "save").strip().lower()
+        try:
+            if act == "auth_url":
+                url = runtime.gdrive_backup.build_oauth_url(
+                    body.client_id, body.redirect_uri
+                )
+                return {"status": "ok", "auth_url": url}
+            if act == "exchange_code":
+                res = await runtime.gdrive_backup.exchange_auth_code(
+                    client_id=body.client_id,
+                    client_secret=body.client_secret,
+                    code=body.code,
+                    redirect_uri=body.redirect_uri,
+                    folder_id=body.folder_id,
+                )
+                return {"status": "ok", **res, "backup": await runtime.gdrive_backup.build_status_payload()}
+            if act == "disconnect":
+                runtime.gdrive_backup.disconnect()
+                return {"status": "ok", "backup": await runtime.gdrive_backup.build_status_payload()}
+            res = await runtime.gdrive_backup.save_credentials(
+                client_id=body.client_id,
+                client_secret=body.client_secret,
+                refresh_token=body.refresh_token,
+                folder_id=body.folder_id,
+            )
+            return {"status": "ok", **res, "backup": await runtime.gdrive_backup.build_status_payload()}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @application.post("/api/energy/backup/install-ha-addon")
+    async def install_sabeechen_addon_api() -> dict[str, Any]:
+        try:
+            ha_status = await runtime.gdrive_backup.install_sabeechen_gdrive_addon()
+            return {"status": "ok", "ha_backup": ha_status, "backup": await runtime.gdrive_backup.build_status_payload()}
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @application.get("/api/vitocal/history")
     async def get_vitocal_history() -> dict[str, Any]:

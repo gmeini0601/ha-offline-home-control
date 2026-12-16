@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.36.0
+- **Solar.web BYD-Perspektiven & 5-Min-SoC (`energy_db.py`, `energy_portal.js`, `styles.css`):** Gestapelte Balken-Perspektiven (*Produktion*, *Verbrauch*, *Rentabilität €*, *Kosten €*) mit BYD Ladung/Entladung sowie eigene rechte SoC-Achse (`0–100 %`) in der 5-Minuten-Tageskurve.
+- **ViCare „Erweiterte Berichte“ & Unified Hover-/Touch-Scrubbing (`energy_db.py`, `cloud_migration.py`, `energy_portal.js`, `main.py`):** Freier Zeitraum & 5 Granularitäten (`Stündlich..Jährlich`), schattiertes Außentemperatur-Band (`Min / Ø gestrichelt / Max`), Detail-Ansicht (*Gesamter Zeitraum* vs. *Chart-Ansicht*) und schwebender Live-Cursor auf allen Charts.
+- **Google-Drive-Backup (`gdrive_backup.py`, `main.py`, `energy_portal.js`):** Täglicher SQLite-Hot-Snapshot + CSV-Sync um `03:30 Uhr` nach `HomeAssistant_Energy_Backup` mit Status-Anzeige, Sofort-Button & HA-Drive-Backup-Add-on-Integration.
+
 ## 1.35.4
 - **Vitocal 250-A Historien-Lückenschluss ab IBN 21.09.2023 (`cloud_migration.py`, `main.py`):** Ergänzt fehlende Monate `2023-09..2026-03` exakt nach ViCare-Jahresreferenzen (VDI-2067-gewichtet) in SQLite & CSV und erzeugt Tages-Deltas für Strom & Wärme bis `2023-09-21` in `ohc_history_delta_import.tsv`.
 
