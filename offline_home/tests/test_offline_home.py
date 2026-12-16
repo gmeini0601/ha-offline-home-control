@@ -11112,7 +11112,7 @@ def test_ha_full_backup_config_scheduler_and_rotation(tmp_path):
     assert cfg["time"] == "03:00"
     assert cfg["max_local_backups"] == 2
     assert cfg["max_drive_backups"] == 5
-    assert cfg["drive_folder_name"] == "HomeAssistant_Full_Backups"
+    assert cfg["drive_folder_name"] == "Home Assistant"
 
     # 2) Sanitization & validation
     updated = sanitize_ha_backup_config(
@@ -11168,6 +11168,49 @@ def test_ha_full_backup_config_scheduler_and_rotation(tmp_path):
     pruned = asyncio.run(mgr.prune_local_full_backups(2))
     assert len(pruned) == 1
     assert deleted_calls == [("DELETE", "/backups/full_old")]
+
+    # 6) Google Drive pruning only deletes excess .tar snapshots and never touches emergency_kit
+    async def fake_list_drive(*_args, **_kwargs):
+        return [
+            {"id": "f3", "name": "ha_full_backup_3.tar", "size_mb": 1200.0},
+            {"id": "f2", "name": "ha_full_backup_2.tar", "size_mb": 1190.0},
+            {"id": "f1", "name": "ha_full_backup_1.tar", "size_mb": 1180.0},
+            {"id": "ek", "name": "home_assistant_backup_emergency_kit_old_3.12.2026_18_52.txt", "size_mb": 0.0},
+        ]
+
+    drive_deleted: list[str] = []
+
+    class _FakeResp:
+        status = 200
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_a):
+            return False
+
+    class _FakeSess:
+        def delete(self, url, **_kwargs):
+            drive_deleted.append(url.rsplit("/", 1)[-1])
+            return _FakeResp()
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_a):
+            return False
+
+    async def fake_token(*_a, **_k):
+        return "tok"
+
+    drive_mgr._write_auth({"client_id": "cid", "client_secret": "csec", "refresh_token": "rtok"})
+    drive_mgr.list_drive_folder_files = fake_list_drive  # type: ignore[method-assign]
+    drive_mgr._fetch_access_token = fake_token  # type: ignore[method-assign]
+    import aiohttp as _aiohttp
+    orig_cs = _aiohttp.ClientSession
+    _aiohttp.ClientSession = lambda **_k: _FakeSess()  # type: ignore[assignment]
+    try:
+        pruned_drv = asyncio.run(drive_mgr.prune_drive_folder("Home Assistant", max_keep=2, name_suffix=".tar"))
+    finally:
+        _aiohttp.ClientSession = orig_cs  # type: ignore[assignment]
+    assert pruned_drv == ["ha_full_backup_1.tar"]
+    assert drive_deleted == ["f1"]
 
 
 def test_ha_backup_api_roundtrip(tmp_path, monkeypatch):

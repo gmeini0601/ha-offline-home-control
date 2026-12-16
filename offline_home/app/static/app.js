@@ -5647,7 +5647,7 @@
       time: "03:00",
       max_local_backups: 2,
       max_drive_backups: 5,
-      drive_folder_name: "HomeAssistant_Full_Backups",
+      drive_folder_name: "Home Assistant",
     };
   }
 
@@ -5662,7 +5662,7 @@
         time: String(cfg.time || "03:00"),
         max_local_backups: Number(cfg.max_local_backups || 2),
         max_drive_backups: Number(cfg.max_drive_backups || 5),
-        drive_folder_name: String(cfg.drive_folder_name || "HomeAssistant_Full_Backups"),
+        drive_folder_name: String(cfg.drive_folder_name || "Home Assistant"),
       };
     }
     return haBackupDraft;
@@ -5681,7 +5681,7 @@
         time: String(cfg.time || "03:00"),
         max_local_backups: Number(cfg.max_local_backups || 2),
         max_drive_backups: Number(cfg.max_drive_backups || 5),
-        drive_folder_name: String(cfg.drive_folder_name || "HomeAssistant_Full_Backups"),
+        drive_folder_name: String(cfg.drive_folder_name || "Home Assistant"),
       };
       haBackupDirty = false;
     }
@@ -5968,7 +5968,7 @@
         ? `${lastFullSize.toLocaleString("de-DE", { maximumFractionDigits: 1 })} MB`
         : "–";
     const backupRunning = Boolean(bkProg.running) || isBusy("backup-run-now") || isBusy("backup");
-    const folderName = bk.drive_folder_name || bkCfg.drive_folder_name || "HomeAssistant_Full_Backups";
+    const folderName = bk.drive_folder_name || bkCfg.drive_folder_name || "Home Assistant";
     const pct = Math.max(0, Math.min(100, Math.round(Number(bkProg.progress_pct || 0))));
 
     const backupScheduleSubHtml =
@@ -6365,7 +6365,7 @@
       } else if (action === "backup-run-now") {
         requestInlineConfirm({
           kind: "backup-run-now",
-          title: "Jetzt ein Vollbackup erstellen, auf Google Drive hochladen & rotieren?",
+          title: "Jetzt ein Vollbackup erstellen, in den Google-Drive-Ordner „Home Assistant“ hochladen & rotieren?",
           requiresPin: false,
           danger: false,
         });

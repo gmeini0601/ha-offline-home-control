@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 BERLIN_TZ = ZoneInfo("Europe/Berlin")
 SABEECHEN_REPO_URL = "https://github.com/sabeechen/hassio-google-drive-backup"
 DEFAULT_DRIVE_FOLDER_NAME = "HomeAssistant_Energy_Backup"
-DEFAULT_FULL_BACKUP_FOLDER_NAME = "HomeAssistant_Full_Backups"
+DEFAULT_FULL_BACKUP_FOLDER_NAME = "Home Assistant"
 GOOGLE_OAUTH_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
@@ -495,7 +495,7 @@ class GoogleDriveBackupManager:
             ) as resp:
                 if resp.status == 200:
                     meta = await resp.json()
-                    if not meta.get("trashed"):
+                    if not meta.get("trashed") and str(meta.get("name") or "") == folder_name:
                         return str(meta["id"])
 
         safe_name = folder_name.replace("'", "\\'")
@@ -505,7 +505,12 @@ class GoogleDriveBackupManager:
         )
         async with sess.get(
             GOOGLE_DRIVE_FILES_URL,
-            params={"q": q, "fields": "files(id,name)", "pageSize": 5},
+            params={
+                "q": q,
+                "orderBy": "createdTime asc",
+                "fields": "files(id,name)",
+                "pageSize": 5,
+            },
             headers=headers,
             timeout=aiohttp.ClientTimeout(total=15),
         ) as resp:
@@ -565,7 +570,7 @@ class GoogleDriveBackupManager:
             async with sess.get(
                 GOOGLE_DRIVE_FILES_URL,
                 params={
-                    "q": f"'{folder_id}' in parents and trashed=false",
+                    "q": f"'{folder_id}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false",
                     "orderBy": "createdTime desc",
                     "fields": "files(id,name,size,createdTime)",
                     "pageSize": 50,
@@ -577,7 +582,10 @@ class GoogleDriveBackupManager:
                 out: list[dict[str, Any]] = []
                 for f in (await list_resp.json()).get("files") or []:
                     nm = str(f.get("name") or "")
-                    if name_suffix and not nm.lower().endswith(name_suffix.lower()):
+                    nm_low = nm.lower()
+                    if "emergency_kit" in nm_low:
+                        continue
+                    if name_suffix and not nm_low.endswith(name_suffix.lower()):
                         continue
                     sz_raw = f.get("size")
                     sz_b = int(sz_raw) if str(sz_raw or "").isdigit() else None
@@ -617,6 +625,9 @@ class GoogleDriveBackupManager:
                 sess, client_id=cid, client_secret=csec, refresh_token=rtok
             )
             for old in items[max(1, max_keep) :]:
+                nm_low = str(old.get("name") or "").lower()
+                if "emergency_kit" in nm_low or not nm_low.endswith(".tar"):
+                    continue
                 fid = old.get("id")
                 if not fid:
                     continue
@@ -1125,9 +1136,13 @@ class HAFullBackupManager:
         tmp.replace(path)
 
     def get_config(self) -> dict[str, Any]:
-        return sanitize_ha_backup_config(
+        cfg = sanitize_ha_backup_config(
             self._read_json(self.config_file, DEFAULT_HA_BACKUP_CONFIG)
         )
+        if cfg.get("drive_folder_name") == "HomeAssistant_Full_Backups":
+            cfg["drive_folder_name"] = DEFAULT_FULL_BACKUP_FOLDER_NAME
+            self._write_json(self.config_file, cfg)
+        return cfg
 
     def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
         cur = self.get_config()
@@ -1218,6 +1233,171 @@ class HAFullBackupManager:
                 if st in (200, 204):
                     pruned.append(f"{old.get('name') or slug} ({slug})")
         return pruned
+
+    async def prune_local_all_snapshots(
+        self, max_keep: int, *, preserve_slugs: set[str] | None = None
+    ) -> list[str]:
+        """Keep at most `max_keep` newest local snapshots overall, always keeping `preserve_slugs`."""
+        all_bks = await self._list_supervisor_backups()
+        keep_n = max(1, int(max_keep))
+        if len(all_bks) <= keep_n:
+            return []
+        keep_set: set[str] = set()
+        for b in all_bks:
+            s = str(b.get("slug") or "")
+            if s and preserve_slugs and s in preserve_slugs and len(keep_set) < keep_n:
+                keep_set.add(s)
+        for b in all_bks:
+            if len(keep_set) >= keep_n:
+                break
+            s = str(b.get("slug") or "")
+            if s:
+                keep_set.add(s)
+
+        pruned: list[str] = []
+        async with aiohttp.ClientSession() as sess:
+            for old in all_bks:
+                slug = str(old.get("slug") or "")
+                if not slug or slug in keep_set:
+                    continue
+                st, _ = await self.drive._sup_req(sess, "DELETE", f"/backups/{slug}", timeout=30.0)
+                if st in (200, 204):
+                    pruned.append(f"{old.get('name') or slug} ({slug})")
+        return pruned
+
+    async def sync_existing_backup_to_drive(
+        self, *, slug: str | None = None, prune_all_local_to_max: bool = False
+    ) -> dict[str, Any]:
+        """Upload an existing Supervisor full snapshot to Drive folder `Home Assistant` and prune."""
+        if self._job_lock.locked():
+            return {
+                "status": "busy",
+                "message": "Backup-/Sync-Vorgang läuft bereits.",
+                "progress": dict(self._progress),
+            }
+
+        async with self._job_lock:
+            cfg = self.get_config()
+            now_loc = datetime.now(BERLIN_TZ)
+            target_folder = str(cfg.get("drive_folder_name") or DEFAULT_FULL_BACKUP_FOLDER_NAME)
+            self._progress = {
+                "running": True,
+                "step": "uploading",
+                "step_label": "1/2 · Suche bestehenden HA-Voll-Snapshot…",
+                "progress_pct": 10,
+                "started_at": now_loc.isoformat(),
+                "detail": target_folder,
+            }
+            try:
+                if not self.drive.supervisor_token:
+                    raise RuntimeError("Supervisor-API nicht verfügbar.")
+                all_bks = await self._list_supervisor_backups()
+                target = (
+                    next((b for b in all_bks if b.get("slug") == slug), None)
+                    if slug
+                    else next((b for b in all_bks if b.get("type") == "full"), None)
+                )
+                if not target or not target.get("slug"):
+                    raise RuntimeError("Kein passender lokaler HA-Voll-Snapshot gefunden.")
+                use_slug = str(target["slug"])
+                size_mb = target.get("size_mb")
+                b_name = str(target.get("name") or use_slug)
+
+                if not self.drive.is_drive_configured():
+                    raise RuntimeError("Google Drive Zugangsdaten nicht eingerichtet.")
+
+                self._progress.update(
+                    {
+                        "step": "uploading",
+                        "step_label": f"1/2 · Lade '{b_name}' ({size_mb or '?'} MB) nach Google Drive…",
+                        "progress_pct": 20,
+                        "detail": f"Ziel: {target_folder}",
+                    }
+                )
+
+                def _on_prog(done_b: int, tot_b: int | None) -> None:
+                    if tot_b and tot_b > 0:
+                        frac = min(1.0, done_b / float(tot_b))
+                        self._progress["progress_pct"] = int(20 + round(frac * 65))
+                        self._progress["detail"] = (
+                            f"{round(done_b / (1024 * 1024), 1)} / {round(tot_b / (1024 * 1024), 1)} MB"
+                        )
+
+                date_part = str(target.get("date") or "")[:10] or now_loc.strftime("%Y-%m-%d")
+                drive_fname = f"ha_full_backup_{date_part}_{use_slug}.tar"
+                drive_res = await self.drive.stream_supervisor_backup_to_drive(
+                    slug=use_slug,
+                    filename=drive_fname,
+                    folder_name=target_folder,
+                    auth_key="full_backup_folder_id",
+                    progress_cb=_on_prog,
+                )
+
+                self._progress.update(
+                    {
+                        "step": "pruning",
+                        "step_label": "2/2 · Bereinige lokale Snapshots & Google Drive…",
+                        "progress_pct": 92,
+                        "detail": f"Lokal max. {cfg['max_local_backups']} · Drive max. {cfg['max_drive_backups']}",
+                    }
+                )
+                pruned_local = (
+                    await self.prune_local_all_snapshots(
+                        int(cfg["max_local_backups"]), preserve_slugs={use_slug}
+                    )
+                    if prune_all_local_to_max
+                    else await self.prune_local_full_backups(int(cfg["max_local_backups"]))
+                )
+                pruned_drive = await self.drive.prune_drive_folder(
+                    target_folder,
+                    auth_key="full_backup_folder_id",
+                    max_keep=int(cfg["max_drive_backups"]),
+                    name_suffix=".tar",
+                )
+                self._drive_cache = None
+
+                patch: dict[str, Any] = {
+                    "last_run_at": str(target.get("date") or now_loc.isoformat()),
+                    "last_trigger": "sync_existing",
+                    "last_backup_slug": use_slug,
+                    "last_backup_name": b_name,
+                    "last_backup_size_mb": size_mb,
+                    "last_drive_upload_at": drive_res["uploaded_at"],
+                    "last_drive_file_name": drive_res["file_name"],
+                    "last_drive_file_id": drive_res["file_id"],
+                    "last_pruned_local": pruned_local,
+                    "last_pruned_drive": pruned_drive,
+                    "last_error": None,
+                }
+                status_info = self._write_status(patch)
+                self._progress = {
+                    "running": False,
+                    "step": "done",
+                    "step_label": f"Fertig · '{b_name}' ({size_mb or '?'} MB) nach '{target_folder}' gesichert",
+                    "progress_pct": 100,
+                    "started_at": now_loc.isoformat(),
+                    "detail": f"Bereinigt: {len(pruned_local)} lokal, {len(pruned_drive)} Drive",
+                }
+                return {
+                    "status": "ok",
+                    "slug": use_slug,
+                    "drive": drive_res,
+                    "pruned_local": pruned_local,
+                    "pruned_drive": pruned_drive,
+                    "status_info": status_info,
+                }
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("HA Bestands-Sync fehlgeschlagen: %s", exc)
+                self._write_status({"last_error": str(exc)})
+                self._progress = {
+                    "running": False,
+                    "step": "error",
+                    "step_label": f"Fehler: {exc}",
+                    "progress_pct": 0,
+                    "started_at": now_loc.isoformat(),
+                    "detail": str(exc),
+                }
+                raise
 
     async def run_full_backup(self, *, trigger: str = "manual") -> dict[str, Any]:
         if self._job_lock.locked():

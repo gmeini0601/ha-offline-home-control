@@ -535,7 +535,7 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
                 "heading": "⬆️ B · Updates & Automatische Vollbackups",
                 "items": [
                     "<strong>Update-Übersicht:</strong> Fasst offene Updates für HA Core, HA OS, Supervisor, Add-ons und Integrationen zusammen.",
-                    "<strong>Zeitplan &amp; Rotation:</strong> Steuert automatische Vollbackups (Standard: <em>Wöchentlich · Montag · 03:00 Uhr</em>), lädt fertige Snapshots direkt in Google Drive (<code>HomeAssistant_Full_Backups</code>) und bereinigt alte Vollbackups (Standard: lokal max. <code>2</code>, Google Drive max. <code>5</code> — Teilbackups werden nie gelöscht).",
+                    "<strong>Zeitplan &amp; Rotation:</strong> Steuert automatische Vollbackups (Standard: <em>Wöchentlich · Montag · 03:00 Uhr</em>), lädt fertige Snapshots direkt in den bestehenden Google-Drive-Ordner <code>Home Assistant</code> hoch und bereinigt alte <code>.tar</code>-Vollbackups (Standard: lokal max. <code>2</code>, Google Drive max. <code>5</code> — Teilbackups und andere Dateien wie das <code>backup_emergency_kit</code> bleiben unberührt).",
                     "<strong>Vollbackup jetzt starten:</strong> Startet sofort ein komplettes Supervisor-Backup inklusive Google-Drive-Upload und Rotation (einfache Inline-Bestätigung, ohne PIN).",
                 ],
             },

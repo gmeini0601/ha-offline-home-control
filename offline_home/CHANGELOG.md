@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.38.1
+- **Bestehender Drive-Ordner „Home Assistant“ & Schutz für `backup_emergency_kit`:** Vollbackups & `.tar`-Rotation nutzen direkt den bestehenden Google-Drive-Ordner `Home Assistant`, lassen Nicht-`.tar`-Dateien (z. B. `backup_emergency_kit`) unangetastet und ergänzen `POST /api/ha/backup/sync-existing` für den einmaligen Upload bestehender Voll-Snapshots.
+
 ## 1.38.0
 - **Home-Assistant-Kachel: Automatisches Vollbackup, Google Drive Sync & Rotation (`gdrive_backup.py`, `main.py`, `app.js`, `styles.css`):** Persistenter Zeitplan (**Wöchentlich · Montag · 03:00 Uhr**, **2 lokal / 5 Google Drive** sofort aktiv) mit Wöchentlich/Monatlich-Umschaltung, direktem 8-MiB-Streaming nach `HomeAssistant_Full_Backups`, sauberer Vollbackup-Rotation (`type == "full"`) sowie Status-Karten, Fortschrittsbalken & Sofort-Button in der HA-Kachel (`/api/ha/backup/config`, `/api/ha/backup/run-now`).
 

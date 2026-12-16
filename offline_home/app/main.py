@@ -208,6 +208,12 @@ class HAFullBackupConfigRequest(BaseModel):
     time: str | None = None
     max_local_backups: int | None = None
     max_drive_backups: int | None = None
+    drive_folder_name: str | None = None
+
+
+class HAFullBackupSyncExistingRequest(BaseModel):
+    slug: str | None = None
+    prune_all_local_to_max: bool = False
 
 
 class RecordingTriggerRequest(BaseModel):
@@ -705,6 +711,36 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
         runtime._ha_full_backup_run_task = asyncio.create_task(
             _bg_full_backup(), name="ha-full-backup-manual"
+        )
+        await asyncio.sleep(0.15)
+        return {
+            "status": "started",
+            "backup": await runtime.ha_full_backup.build_config_payload(),
+        }
+
+    @application.post("/api/ha/backup/sync-existing")
+    async def sync_existing_ha_backup_api(
+        body: HAFullBackupSyncExistingRequest | None = None,
+    ) -> dict[str, Any]:
+        if runtime.ha_full_backup._job_lock.locked():
+            return {
+                "status": "running",
+                "backup": await runtime.ha_full_backup.build_config_payload(),
+            }
+        req = body or HAFullBackupSyncExistingRequest()
+
+        async def _bg_sync_existing() -> None:
+            try:
+                await runtime.ha_full_backup.sync_existing_backup_to_drive(
+                    slug=req.slug,
+                    prune_all_local_to_max=req.prune_all_local_to_max,
+                )
+                await runtime.ha_system.refresh(include_logs=False)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("HA Bestands-Sync fehlgeschlagen: %s", exc)
+
+        runtime._ha_full_backup_run_task = asyncio.create_task(
+            _bg_sync_existing(), name="ha-full-backup-sync-existing"
         )
         await asyncio.sleep(0.15)
         return {
