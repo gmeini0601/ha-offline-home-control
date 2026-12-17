@@ -11373,6 +11373,31 @@ def test_dhw_auto_api_roundtrip(tmp_path, monkeypatch):
     assert r_ev.json()["tick"]["dry_run"] is True
 
 
+def test_select_vitocal_iot_target_skips_gateway_and_roomcontrol():
+    """Ensure Viessmann IoT v2 command targeting chooses heatpump device id='0' over gateway/RoomControl."""
+    from app.vitocal_provider import _select_vitocal_iot_target
+
+    payload = {
+        "data": [
+            {
+                "id": "inst1",
+                "gateways": [
+                    {
+                        "serial": "gw1",
+                        "devices": [
+                            {"id": "gateway", "modelId": "E3_TCU10_x16", "roles": ["type:gateway;TCU300"]},
+                            {"id": "RoomControl-1", "modelId": "E3_RoomControl_One_05", "roles": ["type:virtual;smartRoomControl"]},
+                            {"id": "0", "modelId": "E3_Vitocal_16", "deviceType": "heating", "roles": ["type:heatpump", "type:dhw;integrated"]},
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    assert _select_vitocal_iot_target(payload) == ("inst1", "gw1", "0")
+
+
+
 
 
 

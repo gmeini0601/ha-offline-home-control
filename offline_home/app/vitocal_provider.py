@@ -879,6 +879,47 @@ def _collect_features_map(diag_payload: dict[str, Any] | None) -> dict[str, dict
     return feats
 
 
+def _select_vitocal_iot_target(payload: dict[str, Any]) -> tuple[str, str, str] | None:
+    """Pick the heatpump IoT device (e.g. id='0', E3_Vitocal_16) instead of gateway or RoomControl."""
+    best: tuple[int, tuple[str, str, str]] | None = None
+    for inst in payload.get("data") or []:
+        inst_id = str(inst.get("id") or "")
+        for gw in inst.get("gateways") or []:
+            gw_serial = str(gw.get("serial") or "")
+            if not (inst_id and gw_serial):
+                continue
+            for dev in gw.get("devices") or []:
+                dev_id = str(dev.get("id") or "")
+                dev_type = str(dev.get("deviceType") or "").lower()
+                model_id = str(dev.get("modelId") or "").lower()
+                roles_txt = " ".join(str(r).lower() for r in (dev.get("roles") or []))
+                if (
+                    not dev_id
+                    or dev_id.lower() == "gateway"
+                    or dev_type == "gateway"
+                    or "roomcontrol" in dev_id.lower()
+                    or "roomcontrol" in model_id
+                    or "smartroomcontrol" in roles_txt
+                ):
+                    continue
+                score = 0
+                if (
+                    "vitocal" in model_id
+                    or "type:heatpump" in roles_txt
+                    or "type:dhw" in roles_txt
+                    or "type:heating" in roles_txt
+                ):
+                    score += 100
+                if dev_id == "0":
+                    score += 50
+                if dev_type == "heating":
+                    score += 30
+                cand = (score, (inst_id, gw_serial, dev_id))
+                if best is None or cand[0] > best[0]:
+                    best = cand
+    return best[1] if best is not None else None
+
+
 class VitocalScheduleService:
     """Reads & writes Vitocal 250-A weekly schedules and hygiene settings (Cloud + open3e)."""
 
@@ -930,15 +971,10 @@ class VitocalScheduleService:
             if resp.status != 200:
                 return None
             payload = await resp.json()
-        for inst in payload.get("data") or []:
-            inst_id = str(inst.get("id") or "")
-            for gw in inst.get("gateways") or []:
-                gw_serial = str(gw.get("serial") or "")
-                for dev in gw.get("devices") or []:
-                    dev_id = str(dev.get("id") or "0")
-                    if inst_id and gw_serial and dev.get("deviceType") != "gateway":
-                        self._iot_target_cache = (inst_id, gw_serial, dev_id)
-                        return self._iot_target_cache
+        target = _select_vitocal_iot_target(payload)
+        if target is not None:
+            self._iot_target_cache = target
+            return self._iot_target_cache
         return None
 
     async def _execute_vicare_iot_command(

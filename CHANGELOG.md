@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.39.1
+- **Fix Viessmann IoT v2 Geräteauswahl für Zeitprogramme & Hygiene (`vitocal_provider.py`):** `_select_vitocal_iot_target()` überspringt `gateway` (`E3_TCU10_x16`) sowie virtuelle Raumregler (`RoomControl-*`) und adressiert gezielt das Wärmepumpen-Gerät `id='0'` (`E3_Vitocal_16`), sodass `heating.dhw.schedule` und `heating.dhw.hygiene` zuverlässig geschrieben werden.
+
 ## 1.39.0
 - **Smarte Warmwasser-Automatik & aktiver Heizstab-Wächter (`dhw_automation.py`, `main.py`, `energy_portal.js`, `styles.css`, `help_registry.py`):**
   - **Datenbasierte WW-Optimierung (600-l-Vitocell-140-E + Frischwasserstation + Schichtbetrieb):** Basisbetrieb auf `49 °C`, breite Hysterese (`7,0 K Ein / 1,0 K Aus` → `42–50 °C`), 24/7-Zeitfenster (`00:00–24:00`) und vollständige Deaktivierung des wöchentlichen 60-°C-Hygieneprogramms (Kalk- & Wärmetauscherschutz).
