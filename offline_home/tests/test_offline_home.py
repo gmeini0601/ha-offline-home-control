@@ -11259,6 +11259,121 @@ def test_ha_backup_api_roundtrip(tmp_path, monkeypatch):
     assert runtime.ha_full_backup.get_config()["max_drive_backups"] == 6
 
 
+def test_dhw_automation_decisions_and_heizstab_guard(tmp_path):
+    """Test Smart DHW automation: PV boost, hysteresis, midday charge, Notstrom pause, and Heizstab guard."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.dhw_automation import (
+        DEFAULT_DHW_AUTO_CONFIG,
+        DEFAULT_DHW_AUTO_STATE,
+        evaluate_dhw_automation,
+        sanitize_dhw_auto_config,
+    )
+
+    tz = ZoneInfo("Europe/Berlin")
+    cfg = sanitize_dhw_auto_config(DEFAULT_DHW_AUTO_CONFIG)
+    assert cfg["base_temp_c"] == 49
+    assert cfg["pv_boost_temp_c"] == 53
+
+    # Validation checks (limits limescale <= 55 C and keeps soc_off < soc_on)
+    fixed = sanitize_dhw_auto_config({"pv_soc_on_pct": 82, "pv_soc_off_pct": 85})
+    assert fixed["pv_soc_off_pct"] < fixed["pv_soc_on_pct"]
+
+    base_sensors = {
+        "ww_temp_c": 45.0,
+        "ww_target_c": 49.0,
+        "ww_mode": "efficient",
+        "ww_boost_active": False,
+        "outdoor_temp_c": 8.0,
+        "byd_soc_pct": 90.0,
+        "pv_power_w": 2200.0,
+        "heizstab_starts": 90,
+        "heizstab_hours": 18.0,
+    }
+
+    # 1) PV Boost activates at BYD 90% & PV 2200W
+    t1 = datetime(2026, 12, 17, 13, 30, tzinfo=tz)
+    ev1 = evaluate_dhw_automation(cfg, dict(DEFAULT_DHW_AUTO_STATE), base_sensors, now_loc=t1)
+    assert ev1["mode"] == "pv_boost"
+    assert ev1["action"] == "set_temp"
+    assert ev1["target_value"] == 53
+
+    st1 = {**DEFAULT_DHW_AUTO_STATE, **ev1["state_patch"]}
+
+    # 2) In hysteresis band (BYD 80%, PV 900W) boost holds without flapping
+    t2 = datetime(2026, 12, 17, 14, 0, tzinfo=tz)
+    ev2 = evaluate_dhw_automation(
+        cfg, st1, {**base_sensors, "byd_soc_pct": 80.0, "pv_power_w": 900.0, "ww_target_c": 53.0}, now_loc=t2
+    )
+    assert ev2["mode"] == "pv_boost"
+    assert ev2["action"] is None
+
+    # 3) Below off threshold (BYD 75%) after cooldown -> restores base 49 C
+    ev3 = evaluate_dhw_automation(
+        cfg, st1, {**base_sensors, "byd_soc_pct": 75.0, "pv_power_w": 900.0, "ww_target_c": 53.0}, now_loc=t2
+    )
+    assert ev3["mode"] == "base"
+    assert ev3["action"] == "set_temp"
+    assert ev3["target_value"] == 49
+
+    # 4) Active Heizstab-Waechter stops & locks out if heizstab_starts increments during boost
+    ev_hz = evaluate_dhw_automation(
+        cfg, st1, {**base_sensors, "heizstab_starts": 91}, now_loc=t2
+    )
+    assert ev_hz["mode"] == "heizstab_lockout"
+    assert ev_hz["action"] == "emergency_stop_boost"
+    assert ev_hz["urgent"] is True
+    assert ev_hz["state_patch"]["heizstab_lockout"] is True
+
+    # 5) Midday main charge runs once/day in [13:00, 15:30] when WW < 46.5 C and no PV boost
+    ev_mid = evaluate_dhw_automation(
+        cfg,
+        dict(DEFAULT_DHW_AUTO_STATE),
+        {**base_sensors, "byd_soc_pct": 40.0, "pv_power_w": 400.0, "ww_temp_c": 44.2},
+        now_loc=t1,
+    )
+    assert ev_mid["mode"] == "midday_charge"
+    assert ev_mid["action"] == "ww_boost_start"
+
+    # 6) Notstrom pauses automation immediately
+    ev_ns = evaluate_dhw_automation(cfg, dict(DEFAULT_DHW_AUTO_STATE), base_sensors, now_loc=t1, notstrom_active=True)
+    assert ev_ns["mode"] == "paused_notstrom"
+    assert ev_ns["action"] is None
+
+
+def test_dhw_auto_api_roundtrip(tmp_path, monkeypatch):
+    """Test GET/POST /api/energy/vitocal/dhw-auto and /evaluate."""
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("HA_TOKEN", raising=False)
+    monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+
+    from app.main import app
+
+    client = TestClient(app)
+    r_get = client.get("/api/energy/vitocal/dhw-auto")
+    assert r_get.status_code == 200
+    b = r_get.json()
+    assert b["config"]["base_temp_c"] == 49
+    assert b["config"]["heizstab_guard_enabled"] is True
+
+    r_post = client.post(
+        "/api/energy/vitocal/dhw-auto",
+        json={"base_temp_c": 48, "pv_boost_temp_c": 52, "midday_trigger_below_c": 46.0},
+    )
+    assert r_post.status_code == 200
+    b2 = r_post.json()
+    assert b2["config"]["base_temp_c"] == 48
+    assert b2["config"]["pv_boost_temp_c"] == 52
+
+    r_ev = client.post("/api/energy/vitocal/dhw-auto/evaluate", json={"dry_run": True})
+    assert r_ev.status_code == 200
+    assert r_ev.json()["tick"]["dry_run"] is True
+
+
+
 
 
 

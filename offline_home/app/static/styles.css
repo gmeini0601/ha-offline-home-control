@@ -11531,3 +11531,170 @@ html[data-theme="light"] .ep-slot-mode-tag {
   font-size: 0.74rem;
   cursor: pointer;
 }
+
+/* ==========================================================================
+   Smarte Warmwasser-Automatik (v1.39.0)
+   ========================================================================== */
+.ep-dhw-auto-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ep-dhw-auto-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ep-dhw-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ep-dhw-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  border: 1px solid var(--border-subtle);
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-primary);
+}
+.ep-dhw-pill.is-ok {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+.ep-dhw-pill.is-info {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: #7dd3fc;
+}
+.ep-dhw-pill.is-warn {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+}
+.ep-dhw-pill.is-danger {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+}
+html[data-theme="light"] .ep-dhw-pill.is-ok { background: #d1fae5; color: #047857; }
+html[data-theme="light"] .ep-dhw-pill.is-info { background: #e0f2fe; color: #0369a1; }
+html[data-theme="light"] .ep-dhw-pill.is-warn { background: #fef3c7; color: #b45309; }
+html[data-theme="light"] .ep-dhw-pill.is-danger { background: #fee2e2; color: #b91c1c; }
+
+.ep-dhw-telemetry {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 7px;
+}
+.ep-dhw-tel-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.35);
+}
+.ep-dhw-tel-item span {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+.ep-dhw-tel-item strong {
+  font-size: 0.86rem;
+  color: var(--text-primary);
+}
+.ep-dhw-reason {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.ep-dhw-lockout-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.14);
+  font-size: 0.78rem;
+  color: #fca5a5;
+}
+.ep-dhw-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px 10px;
+  align-items: end;
+  padding: 10px;
+  border-radius: 11px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.28);
+}
+.ep-dhw-chk {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  padding: 5px 2px;
+  cursor: pointer;
+}
+.ep-dhw-chk input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: #0ea5e9;
+}
+.ep-dhw-fld {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+.ep-dhw-fld input {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.7);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+}
+.ep-dhw-pair {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ep-dhw-pair input {
+  min-width: 0;
+  flex: 1;
+}
+.ep-dhw-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ep-dhw-readonly-hint {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+html[data-theme="light"] .ep-dhw-tel-item,
+html[data-theme="light"] .ep-dhw-form {
+  background: #f8fafc;
+}
+html[data-theme="light"] .ep-dhw-fld input {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+html[data-theme="light"] .ep-dhw-lockout-bar {
+  color: #b91c1c;
+}

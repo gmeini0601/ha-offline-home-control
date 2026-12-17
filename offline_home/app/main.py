@@ -37,6 +37,7 @@ from .caretaker import (
 )
 from .config import AppSettings, load_settings
 from .controllers import ClientWSManager, DeviceControllerManager
+from .dhw_automation import DHWAutomationManager
 from .energy_portal import EnergyPortalManager
 from .gdrive_backup import GoogleDriveBackupManager, HAFullBackupManager
 from .vitocal_provider import execute_vitocal_command
@@ -141,6 +142,30 @@ class VitocalControlRequest(BaseModel):
 class VitocalProviderRequest(BaseModel):
     mode: str | None = None
     open3e_overrides: dict[str, str] | None = None
+
+
+class DHWAutoConfigRequest(BaseModel):
+    enabled: bool | None = None
+    base_temp_c: int | None = None
+    pv_boost_enabled: bool | None = None
+    pv_boost_temp_c: int | None = None
+    pv_soc_on_pct: int | None = None
+    pv_soc_off_pct: int | None = None
+    pv_power_min_w: int | None = None
+    pv_power_off_w: int | None = None
+    midday_charge_enabled: bool | None = None
+    midday_start: str | None = None
+    midday_end: str | None = None
+    midday_trigger_below_c: float | None = None
+    min_switch_interval_min: int | None = None
+    heizstab_guard_enabled: bool | None = None
+    notify_enabled: bool | None = None
+    notify_service: str | None = None
+
+
+class DHWAutoEvaluateRequest(BaseModel):
+    dry_run: bool = False
+    reset_heizstab_lockout: bool = False
 
 
 class VitocalScheduleRequest(BaseModel):
@@ -355,10 +380,12 @@ class AppRuntime:
             data_dir=settings.data_dir,
             drive_manager=self.gdrive_backup,
         )
+        self.dhw_auto = DHWAutomationManager(data_dir=settings.data_dir)
         self._energy_sampler_task: asyncio.Task | None = None
         self._daily_backup_task: asyncio.Task | None = None
         self._ha_full_backup_task: asyncio.Task | None = None
         self._ha_full_backup_run_task: asyncio.Task | None = None
+        self._dhw_auto_task: asyncio.Task | None = None
         self._migration_task: asyncio.Task | None = None
         self.scan_lock = asyncio.Lock()
         self.scanning = False
@@ -478,6 +505,36 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 logger.warning("Geplantes HA-Vollbackup Fehler: %s", exc)
             await asyncio.sleep(60)
 
+    def _is_notstrom_active() -> bool:
+        ct = getattr(runtime.controllers, "caretaker", None)
+        return bool(ct is not None and ct.is_notstrom_fast_poll())
+
+    async def _dhw_auto_loop() -> None:
+        await asyncio.sleep(35)
+        while True:
+            try:
+                ha_states = state_map_from(runtime.controllers._last_ha_states)
+                if not ha_states and runtime.ha_client.enabled:
+                    async with aiohttp.ClientSession() as sess:
+                        raw_st = await runtime.ha_client.fetch_all_states(sess, timeout=6.0) or []
+                        if raw_st:
+                            runtime.controllers._last_ha_states = raw_st
+                            ha_states = state_map_from(raw_st)
+                if ha_states:
+                    await runtime.dhw_auto.tick(
+                        ha_client=runtime.ha_client,
+                        provider=runtime.energy_portal.vitocal_provider,
+                        sync_lock=runtime.energy_portal.vitocal_sync,
+                        state_map=ha_states,
+                        notstrom_active=_is_notstrom_active(),
+                        dry_run=False,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Smarte WW-Automatik Fehler: %s", exc)
+            await asyncio.sleep(60)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         _sync_bundled_lovelace_cards()
@@ -494,6 +551,9 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         )
         runtime._ha_full_backup_task = asyncio.create_task(
             _ha_full_backup_loop(), name="ha-full-backup-scheduler"
+        )
+        runtime._dhw_auto_task = asyncio.create_task(
+            _dhw_auto_loop(), name="dhw-smart-automation"
         )
         if runtime.ha_client.enabled:
             runtime._startup_camera_task = asyncio.create_task(
@@ -515,6 +575,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 runtime._daily_backup_task,
                 runtime._ha_full_backup_task,
                 runtime._ha_full_backup_run_task,
+                runtime._dhw_auto_task,
                 runtime._migration_task,
             ):
                 if t and not t.done():
@@ -1003,6 +1064,71 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"status": "ok", "provider": updated}
+
+    @application.get("/api/energy/vitocal/dhw-auto")
+    async def get_energy_vitocal_dhw_auto() -> dict[str, Any]:
+        ha_states = await _ensure_ha_state_map()
+        return runtime.dhw_auto.build_payload(
+            state_map=ha_states,
+            provider=runtime.energy_portal.vitocal_provider,
+            notstrom_active=_is_notstrom_active(),
+        )
+
+    @application.post("/api/energy/vitocal/dhw-auto")
+    async def update_energy_vitocal_dhw_auto(body: DHWAutoConfigRequest) -> dict[str, Any]:
+        try:
+            runtime.dhw_auto.update_config(body.model_dump(exclude_none=True))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        ha_states = await _ensure_ha_state_map()
+        tick_res = await runtime.dhw_auto.tick(
+            ha_client=runtime.ha_client,
+            provider=runtime.energy_portal.vitocal_provider,
+            sync_lock=runtime.energy_portal.vitocal_sync,
+            state_map=ha_states,
+            notstrom_active=_is_notstrom_active(),
+            dry_run=not runtime.ha_client.enabled,
+        )
+        return {
+            "status": "ok",
+            **runtime.dhw_auto.build_payload(
+                state_map=ha_states,
+                provider=runtime.energy_portal.vitocal_provider,
+                notstrom_active=_is_notstrom_active(),
+            ),
+            "last_tick": tick_res,
+        }
+
+    @application.post("/api/energy/vitocal/dhw-auto/evaluate")
+    async def evaluate_energy_vitocal_dhw_auto(
+        body: DHWAutoEvaluateRequest | None = None,
+    ) -> dict[str, Any]:
+        req = body or DHWAutoEvaluateRequest()
+        ha_states = await _ensure_ha_state_map()
+        if req.reset_heizstab_lockout:
+            from .dhw_automation import extract_dhw_auto_sensors
+
+            sens = extract_dhw_auto_sensors(
+                ha_states, runtime.energy_portal.vitocal_provider.active_map()
+            )
+            runtime.dhw_auto.reset_heizstab_lockout(sens.get("heizstab_starts"))
+        res = await runtime.dhw_auto.tick(
+            ha_client=runtime.ha_client,
+            provider=runtime.energy_portal.vitocal_provider,
+            sync_lock=runtime.energy_portal.vitocal_sync,
+            state_map=ha_states,
+            notstrom_active=_is_notstrom_active(),
+            dry_run=req.dry_run or not runtime.ha_client.enabled,
+        )
+        return {
+            "status": "ok",
+            **runtime.dhw_auto.build_payload(
+                state_map=ha_states,
+                provider=runtime.energy_portal.vitocal_provider,
+                notstrom_active=_is_notstrom_active(),
+            ),
+            "tick": res,
+        }
 
     @application.get("/api/energy/migration/status")
     async def get_energy_migration_status() -> dict[str, Any]:

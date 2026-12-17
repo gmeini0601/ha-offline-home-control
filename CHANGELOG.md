@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.39.0
+- **Smarte Warmwasser-Automatik & aktiver Heizstab-Wächter (`dhw_automation.py`, `main.py`, `energy_portal.js`, `styles.css`, `help_registry.py`):**
+  - **Datenbasierte WW-Optimierung (600-l-Vitocell-140-E + Frischwasserstation + Schichtbetrieb):** Basisbetrieb auf `49 °C`, breite Hysterese (`7,0 K Ein / 1,0 K Aus` → `42–50 °C`), 24/7-Zeitfenster (`00:00–24:00`) und vollständige Deaktivierung des wöchentlichen 60-°C-Hygieneprogramms (Kalk- & Wärmetauscherschutz).
+  - **PV-Überschuss-Boost & tägliche Mittags-Hauptladung:** `evaluate_dhw_automation(...)` (deterministisch im 60-s-Loop `_dhw_auto_loop`) hebt bei echtem PV-Überschuss (`BYD >= 85 %` & `PV >= 1400 W`, Aus `< 78 %` / `< 600 W`) auf `53 °C` (Kalkschutz-Limit `<= 55 °C`) und startet im Mittagsfenster (`13:00–15:30`) bei Puffer `< 46,5 °C` 1× täglich eine Einmalladung. Notstrom-sicher und `open3e`-ready.
+  - **Aktiver Heizstab-Wächter:** Überwacht `sensor.e3_vitocal_16_heizstab_starts` bei jedem automatischen Boost-/Mittagslauf; steigt der Zähler oder verlässt WW den `Eco`-Modus (`efficient`), stoppt der Wächter den Lauf sofort (`ww_boost_stop` + Rückkehr auf Basis `49 °C`), aktiviert die Schutzsperre und warnt per Push an `mobile_app_z_fold_8_ralf`.
+
 ## 1.38.2
 - **Backup-Hinweis nur bei tatsächlich aktivem Parallel-Add-on (`gdrive_backup.py`, `app.js`):** Blendet die blaue Info-Box in der Home-Assistant-Kachel im Normalbetrieb komplett aus (`collision_info.parallel_addon_active = False`, `note = None`) und zeigt sie nur dann mit dem Text *„Hinweis: Paralleles Backup-Add-on erkannt – Offline Home Control verwaltet und rotiert lokal ausschließlich eigene Vollbackups.“*, wenn tatsächlich ein zweites Backup-Add-on aktiv läuft.
 

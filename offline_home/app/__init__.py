@@ -1,3 +1,3 @@
 """Offline Home Control — Home Assistant Add-on Backend."""
 
-__version__ = "1.38.2"
+__version__ = "1.39.0"

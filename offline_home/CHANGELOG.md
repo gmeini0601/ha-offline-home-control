@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.39.0
+- **Smarte Warmwasser-Automatik & aktiver Heizstab-Wächter (`dhw_automation.py`, `main.py`, `energy_portal.js`, `styles.css`):** Optimiert für 600-l-Vitocell-140-E + Frischwasserstation (`49 °C` Basis, PV-Boost bis `53 °C`, 1× tägliche Mittags-Hauptladung `13:00–15:30`, Notstrom-Pause, UI-Karte im Vitocal-Tab sowie aktiver Schutz gegen versehentliche Heizstab-Starts).
+
 ## 1.38.2
 - **Backup-Hinweis nur bei aktivem Parallel-Add-on (`gdrive_backup.py`, `app.js`):** Blaue Info-Box erscheint nur noch bei tatsächlich laufendem zweiten Backup-Add-on mit präzisem Hinweistext.
 

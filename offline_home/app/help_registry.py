@@ -657,6 +657,12 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
             "cop",
             "jaz",
             "boost",
+            "pv boost",
+            "mittagsladung",
+            "frischwasserstation",
+            "hysterese",
+            "hygieneprogramm",
+            "heizstab-wächter",
         ],
         "blocks": [
             {
@@ -668,9 +674,10 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
                 ],
             },
             {
-                "heading": "🚿 Warmwasser & Auswertung",
+                "heading": "🚿 Warmwasser, Smarte Automatik & Auswertung",
                 "items": [
-                    "<strong>Warmwasser-Modi &amp; Heizstab-Regel:</strong> Standardmäßig läuft Warmwasser bei dir auf <em>Eco</em> (<code>efficient</code>) — in diesem Modus (und bei <em>Aus</em>) bleibt der elektrische Heizstab der Vitocal 250-A aus. Nur im Modus <em>Komfort</em> kann der Heizstab zuschalten; als Sicherheitsnetz begrenzt die Notstrom-Prozedur einen manuell gesetzten Komfort-Modus ab Stufe 0 zurück auf <em>Eco</em>.",
+                    "<strong>Smarte Warmwasser-Automatik (600-l-Vitocell-140-E &amp; Frischwasserstation):</strong> Hält die Basis-Zieltemperatur (Standard <code>49 °C</code>, Hysterese <code>7,0 K Ein / 1,0 K Aus</code>, Zeitfenster <code>00:00–24:00</code>) im Modus <em>Eco</em>, startet bei gutem Wetter mittags (<code>13:00–15:30</code>) bei Puffer <code>&lt; 46,5 °C</code> eine effiziente Einmalladung und hebt bei echtem PV-Überschuss (<code>BYD ≥ 85 %</code> &amp; <code>PV ≥ 1400 W</code>) auf bis zu <code>53 °C</code> (Kalkschutz ≤ 55 °C, Notstrom-sicher).",
+                    "<strong>Heizstab-Wächter &amp; Eco-Schutz:</strong> Überwacht aktiv <code>sensor.e3_vitocal_16_heizstab_starts</code> — läuft bei einem automatischen Boost/Mittagslauf wider Erwarten der Heizstab an, stoppt der Wächter den Lauf sofort, stellt auf <em>Eco</em>/Basis zurück, sperrt weitere Boosts und sendet eine Push-Warnung.",
                     "<strong>Notstrom-Schutz &amp; Auswertung:</strong> Im Hausmeister überwacht die <em>Notstrom-Prozedur</em> lokal den Smart Meter Heizung (inkl. 4.500-W-Hochlast-Alarm und Cloud-Offline-Warnung) und regelt die Vitocal je nach BYD-SoC, Außentemperatur und PV-Prognose. Unten vergleicht die Auswertung Strom, Wärme und COP/JAZ zwischen aktuellem und letztem Winter.",
                 ],
             },

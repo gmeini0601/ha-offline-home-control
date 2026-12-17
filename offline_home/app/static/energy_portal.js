@@ -75,6 +75,10 @@
     schedConfirmReset: null, // "heating" | "dhw" | null
     hygieneDraft: null,
     hygieneDirty: false,
+    dhwAutoData: null,
+    dhwAutoDraft: null,
+    dhwAutoDirty: false,
+    dhwAutoBusy: false,
     tariffEditorOpen: false,
     tariffDraft: [],
     providerEditorOpen: false,
@@ -311,6 +315,44 @@
     }
   }
 
+  function defaultDhwAutoDraft() {
+    return {
+      enabled: true,
+      base_temp_c: 49,
+      pv_boost_enabled: true,
+      pv_boost_temp_c: 53,
+      pv_soc_on_pct: 85,
+      pv_soc_off_pct: 78,
+      pv_power_min_w: 1400,
+      pv_power_off_w: 600,
+      midday_charge_enabled: true,
+      midday_start: "13:00",
+      midday_end: "15:30",
+      midday_trigger_below_c: 46.5,
+      min_switch_interval_min: 20,
+      heizstab_guard_enabled: true,
+      notify_enabled: true,
+      notify_service: "mobile_app_z_fold_8_ralf",
+    };
+  }
+
+  async function loadDhwAuto(silent = true) {
+    try {
+      const resp = await fetch("./api/energy/vitocal/dhw-auto");
+      if (!resp.ok) return;
+      const d = await resp.json();
+      ep.dhwAutoData = d;
+      if (!ep.dhwAutoDirty && d && d.config) {
+        ep.dhwAutoDraft = { ...defaultDhwAutoDraft(), ...d.config };
+      }
+      if (!silent || (!ep.scrubActive && !isUserEditingForm() && !ep.dhwAutoDirty)) {
+        render();
+      }
+    } catch {
+      // Optional banner check
+    }
+  }
+
   function isUserEditingForm() {
     const active = document.activeElement;
     if (!active || !elBody.contains(active)) return false;
@@ -328,13 +370,17 @@
         ep.schedEditDay !== null ||
         ep.schedDirty.heating ||
         ep.schedDirty.dhw ||
-        ep.hygieneDirty)
+        ep.hygieneDirty ||
+        ep.dhwAutoDirty)
     ) {
       return;
     }
     if (ep.tab === "solar") await loadSolar(silent);
     else {
       await loadVitocal(silent);
+      if (!ep.dhwAutoData || !silent) {
+        await loadDhwAuto(true);
+      }
       if (!ep.schedData || (ep.vitocalData && ep.vitocalData.live && Object.keys(ep.vitocalData.live.pending_sync || {}).length > 0)) {
         await loadVitocalSchedules(true);
       }
@@ -2200,6 +2246,125 @@
     `;
   }
 
+  function renderDhwAutomationCard() {
+    const ro = isFamilyMode();
+    const d = ep.dhwAutoData;
+    const cfg = ep.dhwAutoDraft || (d && d.config) || defaultDhwAutoDraft();
+    const ev = (d && d.evaluation) || {};
+    const sens = (d && d.sensors) || {};
+    const guard = (d && d.heizstab_guard) || {};
+    const mode = ev.mode || (cfg.enabled ? "base" : "disabled");
+    const modeCls =
+      mode === "heizstab_lockout" || mode === "blocked_mode"
+        ? "is-danger"
+        : mode === "paused_notstrom" || mode === "disabled"
+          ? "is-warn"
+          : mode === "pv_boost" || mode === "midday_charge"
+            ? "is-ok"
+            : "is-info";
+    const disAttr = ro || ep.dhwAutoBusy ? "disabled" : "";
+    const guardBadge = guard.lockout
+      ? `<span class="ep-dhw-pill is-danger">⚠️ ${esc(guard.status_label || "Heizstab-Sperre")}</span>`
+      : `<span class="ep-dhw-pill is-ok">🛡️ ${esc(guard.status_label || "Heizstab aus")}</span>`;
+
+    return `
+      <div class="detail-section ep-card ep-dhw-auto-card">
+        <div class="ep-dhw-auto-head">
+          <div class="detail-section-title" style="margin:0">☀️ Smarte Warmwasser-Automatik (600-l-Puffer &amp; PV)</div>
+          <div class="ep-dhw-pills">
+            <span class="ep-dhw-pill ${modeCls}">${esc(ev.mode_label || "Basisbetrieb")}</span>
+            ${guardBadge}
+          </div>
+        </div>
+
+        <div class="ep-dhw-telemetry">
+          <div class="ep-dhw-tel-item"><span>Puffer oben</span><strong>${sens.ww_temp_c != null ? `${Number(sens.ww_temp_c).toFixed(1)} °C` : "–"}</strong></div>
+          <div class="ep-dhw-tel-item"><span>Ziel (Eco)</span><strong>${sens.ww_target_c != null ? `${Math.round(Number(sens.ww_target_c))} °C` : `${cfg.base_temp_c} °C`}</strong></div>
+          <div class="ep-dhw-tel-item"><span>BYD SoC</span><strong>${sens.byd_soc_pct != null ? `${Math.round(Number(sens.byd_soc_pct))} %` : "–"}</strong></div>
+          <div class="ep-dhw-tel-item"><span>PV Leistung</span><strong>${sens.pv_power_w != null ? `${Math.round(Number(sens.pv_power_w))} W` : "–"}</strong></div>
+          <div class="ep-dhw-tel-item"><span>Außen</span><strong>${sens.outdoor_temp_c != null ? `${Number(sens.outdoor_temp_c).toFixed(1)} °C` : "–"}</strong></div>
+        </div>
+
+        <div class="ep-dhw-reason">${esc(ev.reason || "Bereit – überwacht PV-Überschuss, Mittagsladung & Heizstab.")}</div>
+
+        ${
+          guard.lockout && !ro
+            ? `<div class="ep-dhw-lockout-bar">
+                 <span>⚠️ ${esc(guard.lockout_reason || "Heizstab wurde während eines Laufs aktiv.")}</span>
+                 <button type="button" class="detail-pill danger" data-ep-action="reset-heizstab-lockout" ${ep.dhwAutoBusy ? "disabled" : ""}>↺ Schutzsperre aufheben</button>
+               </div>`
+            : ""
+        }
+
+        <div class="ep-dhw-form">
+          <label class="ep-dhw-chk">
+            <input type="checkbox" data-ep-dhw-field="enabled" ${cfg.enabled ? "checked" : ""} ${disAttr} />
+            <span>Automatik aktiv</span>
+          </label>
+          <label class="ep-dhw-fld">
+            <span>Basis-Ziel (°C)</span>
+            <input type="number" min="42" max="52" step="1" data-ep-dhw-field="base_temp_c" value="${Number(cfg.base_temp_c)}" ${disAttr} />
+          </label>
+          <label class="ep-dhw-chk">
+            <input type="checkbox" data-ep-dhw-field="pv_boost_enabled" ${cfg.pv_boost_enabled ? "checked" : ""} ${disAttr} />
+            <span>☀️ PV-Boost aktiv</span>
+          </label>
+          <label class="ep-dhw-fld">
+            <span>PV-Ziel (°C, Kalkschutz ≤55)</span>
+            <input type="number" min="50" max="55" step="1" data-ep-dhw-field="pv_boost_temp_c" value="${Number(cfg.pv_boost_temp_c)}" ${disAttr} />
+          </label>
+          <label class="ep-dhw-fld">
+            <span>BYD Ein / Aus (%)</span>
+            <div class="ep-dhw-pair">
+              <input type="number" min="60" max="98" step="1" data-ep-dhw-field="pv_soc_on_pct" value="${Number(cfg.pv_soc_on_pct)}" ${disAttr} />
+              <span>/</span>
+              <input type="number" min="50" max="95" step="1" data-ep-dhw-field="pv_soc_off_pct" value="${Number(cfg.pv_soc_off_pct)}" ${disAttr} />
+            </div>
+          </label>
+          <label class="ep-dhw-fld">
+            <span>PV Min (W)</span>
+            <input type="number" min="400" max="6000" step="100" data-ep-dhw-field="pv_power_min_w" value="${Number(cfg.pv_power_min_w)}" ${disAttr} />
+          </label>
+          <label class="ep-dhw-chk">
+            <input type="checkbox" data-ep-dhw-field="midday_charge_enabled" ${cfg.midday_charge_enabled ? "checked" : ""} ${disAttr} />
+            <span>🌤️ Mittags-Hauptladung</span>
+          </label>
+          <label class="ep-dhw-fld">
+            <span>Mittagsfenster</span>
+            <div class="ep-dhw-pair">
+              <input type="time" data-ep-dhw-field="midday_start" value="${esc(cfg.midday_start || "13:00")}" ${disAttr} />
+              <span>–</span>
+              <input type="time" data-ep-dhw-field="midday_end" value="${esc(cfg.midday_end || "15:30")}" ${disAttr} />
+            </div>
+          </label>
+          <label class="ep-dhw-fld">
+            <span>Auslösen unter (°C)</span>
+            <input type="number" min="42" max="48.5" step="0.5" data-ep-dhw-field="midday_trigger_below_c" value="${Number(cfg.midday_trigger_below_c)}" ${disAttr} />
+          </label>
+          <label class="ep-dhw-chk">
+            <input type="checkbox" data-ep-dhw-field="heizstab_guard_enabled" ${cfg.heizstab_guard_enabled !== false ? "checked" : ""} ${disAttr} />
+            <span>🛡️ Heizstab-Wächter</span>
+          </label>
+          <label class="ep-dhw-chk">
+            <input type="checkbox" data-ep-dhw-field="notify_enabled" ${cfg.notify_enabled ? "checked" : ""} ${disAttr} />
+            <span>📱 Handy-Push</span>
+          </label>
+        </div>
+
+        ${
+          !ro
+            ? `<div class="ep-dhw-actions">
+                 <button type="button" class="detail-pill ${ep.dhwAutoDirty ? "active" : ""}" data-ep-action="save-dhw-auto" ${ep.dhwAutoBusy ? "disabled" : ""}>
+                   ${ep.dhwAutoBusy ? "⏳ Speichere…" : `💾 Automatik speichern${ep.dhwAutoDirty ? " *" : ""}`}
+                 </button>
+                 <button type="button" class="caretaker-mini-btn" data-ep-action="eval-dhw-auto" ${ep.dhwAutoBusy ? "disabled" : ""}>⚡ Jetzt prüfen</button>
+               </div>`
+            : `<div class="ep-dhw-readonly-hint">Änderungen im Bearbeitungsmodus möglich.</div>`
+        }
+      </div>
+    `;
+  }
+
   function renderVitocalTab() {
     const data = ep.vitocalData;
     if (!data) {
@@ -2405,6 +2570,7 @@
         </div>
       </div>
 
+      ${renderDhwAutomationCard()}
       ${renderVitocalSchedulesCard(lv, prov)}
 
       <div class="detail-section ep-card">
@@ -2812,6 +2978,75 @@
         }
         return;
       }
+      if (act === "save-dhw-auto") {
+        if (isFamilyMode() || ep.dhwAutoBusy) return;
+        const draft = ep.dhwAutoDraft || defaultDhwAutoDraft();
+        ep.dhwAutoBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/dhw-auto", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(draft),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.dhwAutoData = data;
+          ep.dhwAutoDirty = false;
+          if (data.config) ep.dhwAutoDraft = { ...defaultDhwAutoDraft(), ...data.config };
+          toast("Warmwasser-Automatik gespeichert", "success");
+        } catch (err) {
+          toast(`Speichern fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.dhwAutoBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "eval-dhw-auto") {
+        if (isFamilyMode() || ep.dhwAutoBusy) return;
+        ep.dhwAutoBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/dhw-auto/evaluate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dry_run: false }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.dhwAutoData = data;
+          toast(`Prüfung abgeschlossen: ${(data.evaluation && data.evaluation.mode_label) || "OK"}`, "success");
+        } catch (err) {
+          toast(`Prüfung fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.dhwAutoBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "reset-heizstab-lockout") {
+        if (isFamilyMode() || ep.dhwAutoBusy) return;
+        ep.dhwAutoBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/dhw-auto/evaluate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dry_run: true, reset_heizstab_lockout: true }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.dhwAutoData = data;
+          toast("Heizstab-Schutzsperre zurückgesetzt", "info");
+        } catch (err) {
+          toast(`Reset fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.dhwAutoBusy = false;
+          render();
+        }
+        return;
+      }
       if (act === "copy-heat-to-dhw") {
         if (isFamilyMode() || ep.schedBusy) return;
         ep.schedBusy = true;
@@ -2836,6 +3071,75 @@
           toast(`Übernahme fehlgeschlagen: ${err.message}`, "error");
         } finally {
           ep.schedBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "save-dhw-auto") {
+        if (isFamilyMode() || ep.dhwAutoBusy) return;
+        const draft = ep.dhwAutoDraft || defaultDhwAutoDraft();
+        ep.dhwAutoBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/dhw-auto", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(draft),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.dhwAutoData = data;
+          ep.dhwAutoDirty = false;
+          if (data.config) ep.dhwAutoDraft = { ...defaultDhwAutoDraft(), ...data.config };
+          toast("Warmwasser-Automatik gespeichert", "success");
+        } catch (err) {
+          toast(`Speichern fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.dhwAutoBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "eval-dhw-auto") {
+        if (isFamilyMode() || ep.dhwAutoBusy) return;
+        ep.dhwAutoBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/dhw-auto/evaluate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dry_run: false }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.dhwAutoData = data;
+          toast(`Prüfung abgeschlossen: ${(data.evaluation && data.evaluation.mode_label) || "OK"}`, "success");
+        } catch (err) {
+          toast(`Prüfung fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.dhwAutoBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "reset-heizstab-lockout") {
+        if (isFamilyMode() || ep.dhwAutoBusy) return;
+        ep.dhwAutoBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/dhw-auto/evaluate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dry_run: true, reset_heizstab_lockout: true }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.dhwAutoData = data;
+          toast("Heizstab-Schutzsperre zurückgesetzt", "info");
+        } catch (err) {
+          toast(`Reset fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.dhwAutoBusy = false;
           render();
         }
         return;
@@ -2876,6 +3180,75 @@
         }
         return;
       }
+      if (act === "save-dhw-auto") {
+        if (isFamilyMode() || ep.dhwAutoBusy) return;
+        const draft = ep.dhwAutoDraft || defaultDhwAutoDraft();
+        ep.dhwAutoBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/dhw-auto", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(draft),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.dhwAutoData = data;
+          ep.dhwAutoDirty = false;
+          if (data.config) ep.dhwAutoDraft = { ...defaultDhwAutoDraft(), ...data.config };
+          toast("Warmwasser-Automatik gespeichert", "success");
+        } catch (err) {
+          toast(`Speichern fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.dhwAutoBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "eval-dhw-auto") {
+        if (isFamilyMode() || ep.dhwAutoBusy) return;
+        ep.dhwAutoBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/dhw-auto/evaluate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dry_run: false }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.dhwAutoData = data;
+          toast(`Prüfung abgeschlossen: ${(data.evaluation && data.evaluation.mode_label) || "OK"}`, "success");
+        } catch (err) {
+          toast(`Prüfung fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.dhwAutoBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "reset-heizstab-lockout") {
+        if (isFamilyMode() || ep.dhwAutoBusy) return;
+        ep.dhwAutoBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/dhw-auto/evaluate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dry_run: true, reset_heizstab_lockout: true }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.dhwAutoData = data;
+          toast("Heizstab-Schutzsperre zurückgesetzt", "info");
+        } catch (err) {
+          toast(`Reset fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.dhwAutoBusy = false;
+          render();
+        }
+        return;
+      }
       if (act === "save-hygiene") {
         if (isFamilyMode() || ep.schedBusy || !ep.hygieneDraft) return;
         ep.schedBusy = true;
@@ -2896,6 +3269,75 @@
           toast(`Hygiene speichern fehlgeschlagen: ${err.message}`, "error");
         } finally {
           ep.schedBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "save-dhw-auto") {
+        if (isFamilyMode() || ep.dhwAutoBusy) return;
+        const draft = ep.dhwAutoDraft || defaultDhwAutoDraft();
+        ep.dhwAutoBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/dhw-auto", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(draft),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.dhwAutoData = data;
+          ep.dhwAutoDirty = false;
+          if (data.config) ep.dhwAutoDraft = { ...defaultDhwAutoDraft(), ...data.config };
+          toast("Warmwasser-Automatik gespeichert", "success");
+        } catch (err) {
+          toast(`Speichern fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.dhwAutoBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "eval-dhw-auto") {
+        if (isFamilyMode() || ep.dhwAutoBusy) return;
+        ep.dhwAutoBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/dhw-auto/evaluate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dry_run: false }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.dhwAutoData = data;
+          toast(`Prüfung abgeschlossen: ${(data.evaluation && data.evaluation.mode_label) || "OK"}`, "success");
+        } catch (err) {
+          toast(`Prüfung fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.dhwAutoBusy = false;
+          render();
+        }
+        return;
+      }
+      if (act === "reset-heizstab-lockout") {
+        if (isFamilyMode() || ep.dhwAutoBusy) return;
+        ep.dhwAutoBusy = true;
+        render();
+        try {
+          const resp = await fetch("./api/energy/vitocal/dhw-auto/evaluate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dry_run: true, reset_heizstab_lockout: true }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.dhwAutoData = data;
+          toast("Heizstab-Schutzsperre zurückgesetzt", "info");
+        } catch (err) {
+          toast(`Reset fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.dhwAutoBusy = false;
           render();
         }
         return;
@@ -3106,12 +3548,37 @@
       }
       ep.hygieneDirty = true;
       render();
+    } else if (t.dataset.epDhwField) {
+      if (!ep.dhwAutoDraft) ep.dhwAutoDraft = defaultDhwAutoDraft();
+      const df = t.dataset.epDhwField;
+      if (t.type === "checkbox") {
+        ep.dhwAutoDraft[df] = Boolean(t.checked);
+      } else if (df === "midday_start" || df === "midday_end" || df === "notify_service") {
+        ep.dhwAutoDraft[df] = String(t.value || "");
+      } else {
+        const num = Number(t.value);
+        if (Number.isFinite(num)) ep.dhwAutoDraft[df] = num;
+      }
+      ep.dhwAutoDirty = true;
+      render();
     }
   });
 
   elBody.addEventListener("input", (ev) => {
     const t = ev.target;
     if (!t) return;
+    if (t.dataset.epDhwField && t.type !== "checkbox") {
+      if (!ep.dhwAutoDraft) ep.dhwAutoDraft = defaultDhwAutoDraft();
+      const df = t.dataset.epDhwField;
+      if (df === "midday_start" || df === "midday_end") {
+        ep.dhwAutoDraft[df] = String(t.value || "");
+      } else {
+        const num = Number(t.value);
+        if (Number.isFinite(num)) ep.dhwAutoDraft[df] = num;
+      }
+      ep.dhwAutoDirty = true;
+      return;
+    }
     if (t.dataset.epTariffIdx !== undefined) {
       const idx = Number(t.dataset.epTariffIdx);
       const field = t.dataset.epTariffField;
