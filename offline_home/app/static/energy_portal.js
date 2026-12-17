@@ -87,6 +87,13 @@
     scrubActive: false,
     chartRegistry: {},
     chartSeq: 0,
+    fsOpen: false,
+    fsSource: null,
+    fsZoom: { start: 0, end: 1 },
+    fsPanActive: false,
+    fsStepCooldownUntil: 0,
+    fsOverscrollPx: 0,
+    fsEl: null,
   };
 
   function esc(str) {
@@ -200,11 +207,220 @@
     return "Gesamt (ab 2022)";
   }
 
-  function registerChart(meta) {
+  const FS_MIN_SPAN = 1 / 12;
+
+  function clamp01(v) {
+    return Math.max(0, Math.min(1, Number(v) || 0));
+  }
+
+  function clampZoom(start, end, minSpan = FS_MIN_SPAN) {
+    const ms = Math.max(FS_MIN_SPAN, Math.min(1, Number(minSpan) || FS_MIN_SPAN));
+    const span = Math.max(ms, Math.min(1, (Number(end) || 1) - (Number(start) || 0)));
+    let s = Number(start);
+    if (!Number.isFinite(s)) s = 0;
+    s = Math.max(0, Math.min(1 - span, s));
+    return { start: s, end: s + span };
+  }
+
+  function getActiveFsMinSpan() {
+    if (ep.fsSource === "solar") {
+      if (ep.solarRange === "day") return FS_MIN_SPAN;
+      const hist = (ep.solarData && ep.solarData.history) || {};
+      const arr = ep.solarRange === "month" ? hist.days : ep.solarRange === "year" ? hist.months : hist.years;
+      const cnt = Array.isArray(arr) ? arr.length : 0;
+      return cnt > 2 ? Math.max(FS_MIN_SPAN, Math.min(1, 2 / cnt)) : 1;
+    }
+    if (ep.fsSource === "vitocal_std") {
+      if (ep.vitocalRange === "day") return FS_MIN_SPAN;
+      const hist = (ep.vitocalData && ep.vitocalData.history) || {};
+      const arr = ep.vitocalRange === "month" ? hist.days : ep.vitocalRange === "year" ? hist.months : hist.years;
+      const cnt = Array.isArray(arr) ? arr.length : 0;
+      return cnt > 2 ? Math.max(FS_MIN_SPAN, Math.min(1, 2 / cnt)) : 1;
+    }
+    if (ep.fsSource === "vitocal_report") {
+      const arr = (ep.reportData && ep.reportData.items) || [];
+      const cnt = Array.isArray(arr) ? arr.length : 0;
+      return cnt > 2 ? Math.max(FS_MIN_SPAN, Math.min(1, 2 / cnt)) : 1;
+    }
+    return FS_MIN_SPAN;
+  }
+
+  function registerChart(meta, isFs = false) {
     ep.chartSeq += 1;
-    const id = `ep-c-${ep.chartSeq}`;
+    const id = isFs ? `ep-fs-${ep.chartSeq}` : `ep-c-${ep.chartSeq}`;
     ep.chartRegistry[id] = meta;
     return id;
+  }
+
+  function clearFsChartRegistry() {
+    Object.keys(ep.chartRegistry).forEach((k) => {
+      if (k.startsWith("ep-fs-")) delete ep.chartRegistry[k];
+    });
+  }
+
+  function getFsSvgDims() {
+    const vw = Math.max(360, window.innerWidth || 960);
+    const vh = Math.max(320, window.innerHeight || 640);
+    const stageW = Math.max(320, vw - 24);
+    const stageH = Math.max(240, vh - 165);
+    const W = Math.max(640, Math.min(1400, Math.round(stageW)));
+    const H = Math.max(280, Math.min(760, Math.round((W * stageH) / stageW)));
+    return { W, H };
+  }
+
+  function shiftDateClamped(dateStr, deltaDays) {
+    const parts = String(dateStr || isoToday()).split("-").map(Number);
+    const dt = new Date(parts[0] || 2026, (parts[1] || 1) - 1, (parts[2] || 1) + deltaDays);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+  }
+
+  function parseIsoLocalMs(dateStr) {
+    const p = String(dateStr || isoToday()).split("-").map(Number);
+    return new Date(p[0] || 2026, (p[1] || 1) - 1, p[2] || 1).getTime();
+  }
+
+  function stepFullscreenPeriod(delta, alignEdge = false) {
+    if (!delta) return false;
+    const now = Date.now();
+    if (now < ep.fsStepCooldownUntil) return false;
+    const span = Math.max(FS_MIN_SPAN, ep.fsZoom.end - ep.fsZoom.start);
+    const today = isoToday();
+    if (ep.fsSource === "solar") {
+      if (ep.solarRange === "total") return false;
+      const next = shiftDate(ep.solarDate, ep.solarRange, delta);
+      if (delta > 0 && next > today) return false;
+      ep.fsStepCooldownUntil = now + 550;
+      ep.solarDate = next;
+      if (alignEdge && span < 0.99) {
+        ep.fsZoom = delta < 0 ? clampZoom(1 - span, 1, getActiveFsMinSpan()) : clampZoom(0, span, getActiveFsMinSpan());
+      }
+      loadSolar(false);
+      return true;
+    }
+    if (ep.fsSource === "vitocal_std") {
+      if (ep.vitocalRange === "total") return false;
+      const next = shiftDate(ep.vitocalDate, ep.vitocalRange, delta);
+      if (delta > 0 && next > today) return false;
+      ep.fsStepCooldownUntil = now + 550;
+      ep.vitocalDate = next;
+      if (alignEdge && span < 0.99) {
+        ep.fsZoom = delta < 0 ? clampZoom(1 - span, 1, getActiveFsMinSpan()) : clampZoom(0, span, getActiveFsMinSpan());
+      }
+      loadVitocal(false);
+      return true;
+    }
+    if (ep.fsSource === "vitocal_report") {
+      const fromMs = parseIsoLocalMs(ep.reportFrom);
+      const toMs = parseIsoLocalMs(ep.reportTo);
+      const spanDays = Math.max(1, Math.round((toMs - fromMs) / 86400000) + 1);
+      const minDate = "2023-09-21";
+      if (delta < 0 && ep.reportFrom <= minDate) return false;
+      if (delta > 0 && ep.reportTo >= today) return false;
+      let nextFrom = shiftDateClamped(ep.reportFrom, delta * spanDays);
+      let nextTo = shiftDateClamped(ep.reportTo, delta * spanDays);
+      if (nextFrom < minDate) {
+        nextFrom = minDate;
+        nextTo = shiftDateClamped(minDate, spanDays - 1);
+        if (nextTo > today) nextTo = today;
+      }
+      if (nextTo > today) {
+        nextTo = today;
+        nextFrom = shiftDateClamped(today, -(spanDays - 1));
+        if (nextFrom < minDate) nextFrom = minDate;
+      }
+      ep.fsStepCooldownUntil = now + 550;
+      ep.reportFrom = nextFrom;
+      ep.reportTo = nextTo;
+      if (alignEdge && span < 0.99) {
+        ep.fsZoom = delta < 0 ? clampZoom(1 - span, 1, getActiveFsMinSpan()) : clampZoom(0, span, getActiveFsMinSpan());
+      }
+      loadVitocalReport(false);
+      return true;
+    }
+    return false;
+  }
+
+  function applyZoomAround(factor, anchorFrac = 0.5, minSpan = getActiveFsMinSpan()) {
+    const f = Number(factor);
+    if (!Number.isFinite(f) || f <= 0) return;
+    const s = clamp01(ep.fsZoom.start);
+    const e = clamp01(ep.fsZoom.end);
+    const span = Math.max(minSpan, e - s);
+    const af = clamp01(anchorFrac);
+    const anchor = s + af * span;
+    const nextSpan = Math.max(minSpan, Math.min(1, span / f));
+    const nextStart = anchor - af * nextSpan;
+    ep.fsZoom = clampZoom(nextStart, nextStart + nextSpan, minSpan);
+    renderFullscreenChartOnly();
+  }
+
+  function panZoomBy(deltaNorm, overscrollDeltaPx = 0) {
+    const minSpan = getActiveFsMinSpan();
+    const s = clamp01(ep.fsZoom.start);
+    const e = clamp01(ep.fsZoom.end);
+    const span = Math.max(minSpan, e - s);
+    if (span >= 0.995) {
+      if (Math.abs(overscrollDeltaPx) > 0) {
+        ep.fsOverscrollPx = (ep.fsOverscrollPx || 0) + overscrollDeltaPx;
+        if (ep.fsOverscrollPx > 75) {
+          ep.fsOverscrollPx = 0;
+          stepFullscreenPeriod(-1, false);
+        } else if (ep.fsOverscrollPx < -75) {
+          ep.fsOverscrollPx = 0;
+          stepFullscreenPeriod(1, false);
+        }
+      }
+      return;
+    }
+    const rawStart = s + deltaNorm;
+    if (rawStart < -0.0001) {
+      ep.fsZoom = { start: 0, end: span };
+      renderFullscreenChartOnly();
+      ep.fsOverscrollPx = (ep.fsOverscrollPx || 0) + Math.max(0, overscrollDeltaPx);
+      if (ep.fsOverscrollPx > 55) {
+        ep.fsOverscrollPx = 0;
+        stepFullscreenPeriod(-1, true);
+      }
+      return;
+    }
+    if (rawStart + span > 1.0001) {
+      ep.fsZoom = { start: 1 - span, end: 1 };
+      renderFullscreenChartOnly();
+      ep.fsOverscrollPx = (ep.fsOverscrollPx || 0) + Math.min(0, overscrollDeltaPx);
+      if (ep.fsOverscrollPx < -55) {
+        ep.fsOverscrollPx = 0;
+        stepFullscreenPeriod(1, true);
+      }
+      return;
+    }
+    ep.fsOverscrollPx = 0;
+    ep.fsZoom = clampZoom(rawStart, rawStart + span, minSpan);
+    renderFullscreenChartOnly();
+  }
+
+  function openFullscreen(fsSource) {
+    if (!fsSource) return;
+    ep.fsOpen = true;
+    ep.fsSource = fsSource;
+    ep.fsZoom = { start: 0, end: 1 };
+    ep.fsPanActive = false;
+    ep.fsOverscrollPx = 0;
+    ep.scrubActive = false;
+    renderFullscreenOverlay();
+  }
+
+  function closeFullscreen() {
+    ep.fsOpen = false;
+    ep.fsSource = null;
+    ep.fsZoom = { start: 0, end: 1 };
+    ep.fsPanActive = false;
+    ep.fsOverscrollPx = 0;
+    ep.scrubActive = false;
+    clearFsChartRegistry();
+    if (ep.fsEl && ep.fsEl.parentNode) {
+      ep.fsEl.parentNode.removeChild(ep.fsEl);
+    }
+    ep.fsEl = null;
   }
 
   // ── Data Loaders ──────────────────────────────────────────────────────────
@@ -226,7 +442,7 @@
       if (!silent) toast(`Solar-Daten fehlgeschlagen: ${err.message}`, "error");
     } finally {
       ep.loading = false;
-      if (!silent || (!ep.scrubActive && !isUserEditingForm())) {
+      if (!silent || (!ep.scrubActive && !ep.fsPanActive && !isUserEditingForm())) {
         render();
       }
     }
@@ -246,7 +462,7 @@
       if (!silent) toast(`Vitocal-Daten fehlgeschlagen: ${err.message}`, "error");
     } finally {
       ep.loading = false;
-      if (!silent || (!ep.scrubActive && !isUserEditingForm())) {
+      if (!silent || (!ep.scrubActive && !ep.fsPanActive && !isUserEditingForm())) {
         render();
       }
     }
@@ -271,7 +487,9 @@
       if (!silent) toast(`Vitocal-Bericht fehlgeschlagen: ${err.message}`, "error");
     } finally {
       ep.reportLoading = false;
-      render();
+      if (!silent || (!ep.scrubActive && !ep.fsPanActive && !isUserEditingForm())) {
+        render();
+      }
     }
   }
 
@@ -364,6 +582,7 @@
     if (
       silent &&
       (ep.scrubActive ||
+        ep.fsPanActive ||
         isUserEditingForm() ||
         ep.tariffEditorOpen ||
         ep.backupSetupOpen ||
@@ -441,6 +660,7 @@
   }
 
   function closeEnergyPortal() {
+    closeFullscreen();
     ep.open = false;
     ep.scrubActive = false;
     stopLivePoll();
@@ -471,9 +691,10 @@
 
   // ── Unified Mouse Hover & Touch Scrubbing Engine ──────────────────────────
 
-  function wireChartScrubbers() {
-    const wraps = elBody.querySelectorAll("[data-ep-scrub-chart]");
+  function wireChartScrubbers(rootEl = elBody) {
+    const wraps = rootEl.querySelectorAll("[data-ep-scrub-chart]");
     wraps.forEach((wrap) => {
+      if (wrap.dataset.epFsBound === "1") return;
       const chartId = wrap.dataset.epScrubChart;
       const meta = ep.chartRegistry[chartId];
       if (!meta || !Array.isArray(meta.items) || !meta.items.length) return;
@@ -488,6 +709,11 @@
       let startY = 0;
       let startTime = 0;
       let activeTouch = false;
+      let lastTapTime = 0;
+      let lastTapX = 0;
+      let lastTapY = 0;
+      let tapTimer = null;
+      let lastTouchHandledAt = 0;
 
       function clientToViewBoxX(clientX) {
         const rect = svg.getBoundingClientRect();
@@ -526,7 +752,6 @@
         tip.innerHTML = meta.formatHtml(item, idx);
         tip.style.display = "block";
 
-        // Position tooltip cleanly inside wrap
         const svgRect = svg.getBoundingClientRect();
         const wrapRect = wrap.getBoundingClientRect();
         const relX = (vx / meta.W) * svgRect.width + (svgRect.left - wrapRect.left);
@@ -547,7 +772,20 @@
         tip.style.display = "none";
       }
 
+      svg.addEventListener("dblclick", (ev) => {
+        if (Date.now() - lastTouchHandledAt < 450) return;
+        if (tapTimer) {
+          window.clearTimeout(tapTimer);
+          tapTimer = null;
+        }
+        if (meta.fsKey) {
+          ev.preventDefault();
+          openFullscreen(meta.fsKey);
+        }
+      });
+
       svg.addEventListener("pointerdown", (ev) => {
+        if (ev.target && ev.target.closest("button")) return;
         startX = ev.clientX;
         startY = ev.clientY;
         startTime = Date.now();
@@ -585,8 +823,33 @@
         ep.scrubActive = false;
 
         if (isTap && item) {
+          const now = Date.now();
+          if (ev.pointerType !== "mouse") {
+            lastTouchHandledAt = now;
+            const isDoubleTap =
+              meta.fsKey &&
+              now - lastTapTime < 300 &&
+              Math.hypot(ev.clientX - lastTapX, ev.clientY - lastTapY) < 28;
+            if (isDoubleTap) {
+              if (tapTimer) {
+                window.clearTimeout(tapTimer);
+                tapTimer = null;
+              }
+              lastTapTime = 0;
+              openFullscreen(meta.fsKey);
+              return;
+            }
+            lastTapTime = now;
+            lastTapX = ev.clientX;
+            lastTapY = ev.clientY;
+          }
+
           if (typeof meta.onTap === "function" && meta.canTap && meta.canTap(item)) {
-            meta.onTap(item);
+            if (tapTimer) window.clearTimeout(tapTimer);
+            tapTimer = window.setTimeout(() => {
+              tapTimer = null;
+              meta.onTap(item);
+            }, ev.pointerType === "mouse" ? 210 : 245);
             return;
           }
           if (pinnedIdx === idx) {
@@ -610,6 +873,335 @@
           hideCursor();
         }
       });
+    });
+  }
+
+  function wireFsStageInteractions(stageEl) {
+    if (!stageEl || stageEl.dataset.epFsStageBound === "1") return;
+    stageEl.dataset.epFsStageBound = "1";
+
+    const activePointers = new Map();
+    let pinnedIdx = null;
+    let isPanning = false;
+    let mouseDown = false;
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let lastClientX = 0;
+    let lastTapTime = 0;
+    let lastTapX = 0;
+    let lastTapY = 0;
+    let tapTimer = null;
+    let longPressTimer = null;
+    let prevPinchDist = 0;
+    let lastTouchHandledAt = 0;
+
+    function getLive() {
+      const wrap = stageEl.querySelector("[data-ep-scrub-chart]");
+      const meta = wrap ? ep.chartRegistry[wrap.dataset.epScrubChart] : null;
+      const svg = wrap ? wrap.querySelector("svg.ep-chart-svg") : null;
+      const line = wrap ? wrap.querySelector(".ep-cursor-line") : null;
+      const dot = wrap ? wrap.querySelector(".ep-cursor-dot") : null;
+      const tip = wrap ? wrap.querySelector(".ep-chart-tooltip") : null;
+      return { wrap, meta, svg, line, dot, tip };
+    }
+
+    function clientToViewBoxX(live, clientX) {
+      if (!live.svg || !live.meta) return 0;
+      const rect = live.svg.getBoundingClientRect();
+      if (!rect.width) return live.meta.padL;
+      return ((clientX - rect.left) / rect.width) * live.meta.W;
+    }
+
+    function nearestIndex(meta, vx) {
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < meta.items.length; i++) {
+        const d = Math.abs(meta.getX(meta.items[i], i) - vx);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      return bestIdx;
+    }
+
+    function showAt(live, idx) {
+      if (!live.meta || !live.line || !live.tip || !live.svg || !live.wrap) return;
+      const item = live.meta.items[idx];
+      if (!item) return;
+      const vx = live.meta.getX(item, idx);
+      const vy = typeof live.meta.getY === "function" ? live.meta.getY(item, idx) : null;
+      live.line.setAttribute("x1", vx.toFixed(1));
+      live.line.setAttribute("x2", vx.toFixed(1));
+      live.line.style.display = "";
+      if (live.dot && vy !== null && Number.isFinite(vy)) {
+        live.dot.setAttribute("cx", vx.toFixed(1));
+        live.dot.setAttribute("cy", vy.toFixed(1));
+        live.dot.style.display = "";
+      } else if (live.dot) {
+        live.dot.style.display = "none";
+      }
+      live.tip.innerHTML = live.meta.formatHtml(item, idx);
+      live.tip.style.display = "block";
+      const svgRect = live.svg.getBoundingClientRect();
+      const wrapRect = live.wrap.getBoundingClientRect();
+      const relX = (vx / live.meta.W) * svgRect.width + (svgRect.left - wrapRect.left);
+      const onRightHalf = vx > live.meta.W * 0.56;
+      if (onRightHalf) {
+        live.tip.style.left = "auto";
+        live.tip.style.right = `${Math.max(6, wrapRect.width - relX + 10).toFixed(0)}px`;
+      } else {
+        live.tip.style.right = "auto";
+        live.tip.style.left = `${Math.max(6, relX + 10).toFixed(0)}px`;
+      }
+      live.tip.style.top = "8px";
+    }
+
+    function hideCursor(live) {
+      if (live.line) live.line.style.display = "none";
+      if (live.dot) live.dot.style.display = "none";
+      if (live.tip) live.tip.style.display = "none";
+    }
+
+    function clearLongPress() {
+      if (longPressTimer) {
+        window.clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    }
+
+    function setPanState(active) {
+      isPanning = active;
+      ep.fsPanActive = active;
+      stageEl.classList.toggle("is-panning", active);
+      if (ep.fsEl) ep.fsEl.classList.toggle("is-panning", active);
+      if (!active) ep.fsOverscrollPx = 0;
+    }
+
+    function pinchInfo() {
+      const pts = Array.from(activePointers.values());
+      if (pts.length < 2) return null;
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      return { dist, midX };
+    }
+
+    stageEl.addEventListener("dblclick", (ev) => {
+      if (Date.now() - lastTouchHandledAt < 450) return;
+      if (ev.target && ev.target.closest("button")) return;
+      if (tapTimer) {
+        window.clearTimeout(tapTimer);
+        tapTimer = null;
+      }
+      ev.preventDefault();
+      closeFullscreen();
+    });
+
+    stageEl.addEventListener("wheel", (ev) => {
+      const live = getLive();
+      if (!live.svg || !live.meta) return;
+      ev.preventDefault();
+      const plotW = Math.max(10, live.meta.W - live.meta.padL - live.meta.padR);
+      const vx = clientToViewBoxX(live, ev.clientX);
+      const anchorFrac = clamp01((vx - live.meta.padL) / plotW);
+      const factor = ev.deltaY < 0 ? 1.22 : 1 / 1.22;
+      applyZoomAround(factor, anchorFrac, getActiveFsMinSpan());
+    }, { passive: false });
+
+    stageEl.addEventListener("pointerdown", (ev) => {
+      if (ev.target && ev.target.closest("button")) return;
+      const live = getLive();
+      if (!live.svg || !live.meta) return;
+
+      activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      lastClientX = ev.clientX;
+      startX = ev.clientX;
+      startY = ev.clientY;
+      startTime = Date.now();
+      pinnedIdx = null;
+
+      if (activePointers.size >= 2) {
+        clearLongPress();
+        if (tapTimer) {
+          window.clearTimeout(tapTimer);
+          tapTimer = null;
+        }
+        setPanState(false);
+        const p = pinchInfo();
+        prevPinchDist = p ? p.dist : 0;
+        hideCursor(live);
+        return;
+      }
+
+      if (ev.pointerType === "mouse") {
+        if (ev.button === 0) {
+          mouseDown = true;
+          setPanState(false);
+        }
+      } else {
+        ep.scrubActive = true;
+        const idx = nearestIndex(live.meta, clientToViewBoxX(live, ev.clientX));
+        showAt(live, idx);
+        clearLongPress();
+        longPressTimer = window.setTimeout(() => {
+          longPressTimer = null;
+          if (activePointers.size === 1 && ep.fsOpen) {
+            setPanState(true);
+            hideCursor(getLive());
+            try {
+              if (navigator.vibrate) navigator.vibrate(25);
+            } catch {
+              // ignore
+            }
+          }
+        }, 300);
+      }
+      try {
+        stageEl.setPointerCapture(ev.pointerId);
+      } catch {
+        // ignore
+      }
+    });
+
+    stageEl.addEventListener("pointermove", (ev) => {
+      const live = getLive();
+      if (!live.svg || !live.meta) return;
+
+      if (activePointers.has(ev.pointerId)) {
+        activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      }
+
+      if (activePointers.size >= 2) {
+        const p = pinchInfo();
+        if (p && prevPinchDist > 8 && p.dist > 8) {
+          const plotW = Math.max(10, live.meta.W - live.meta.padL - live.meta.padR);
+          const vx = clientToViewBoxX(live, p.midX);
+          const anchorFrac = clamp01((vx - live.meta.padL) / plotW);
+          applyZoomAround(p.dist / prevPinchDist, anchorFrac, getActiveFsMinSpan());
+        }
+        if (p) prevPinchDist = p.dist;
+        return;
+      }
+
+      const rect = live.svg.getBoundingClientRect();
+      const plotFracW = Math.max(0.2, (live.meta.W - live.meta.padL - live.meta.padR) / Math.max(1, live.meta.W));
+      const plotPxW = Math.max(60, rect.width * plotFracW);
+      const dxMove = ev.clientX - lastClientX;
+      lastClientX = ev.clientX;
+
+      if (ev.pointerType === "mouse") {
+        if (mouseDown) {
+          if (!isPanning && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4) {
+            setPanState(true);
+            hideCursor(live);
+          }
+          if (isPanning) {
+            const span = Math.max(FS_MIN_SPAN, ep.fsZoom.end - ep.fsZoom.start);
+            const deltaNorm = (-dxMove / plotPxW) * span;
+            panZoomBy(deltaNorm, dxMove);
+            return;
+          }
+        }
+        const idx = nearestIndex(live.meta, clientToViewBoxX(live, ev.clientX));
+        showAt(live, idx);
+        return;
+      }
+
+      // Touch / Pen single pointer
+      if (isPanning) {
+        const span = Math.max(FS_MIN_SPAN, ep.fsZoom.end - ep.fsZoom.start);
+        const deltaNorm = (-dxMove / plotPxW) * span;
+        panZoomBy(deltaNorm, dxMove);
+      } else {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 10) {
+          clearLongPress();
+        }
+        const idx = nearestIndex(live.meta, clientToViewBoxX(live, ev.clientX));
+        showAt(live, idx);
+      }
+    });
+
+    function finishPointer(ev) {
+      activePointers.delete(ev.pointerId);
+      clearLongPress();
+      const live = getLive();
+
+      if (activePointers.size < 2) {
+        prevPinchDist = 0;
+      }
+      const wasPanning = isPanning;
+      if (ev.pointerType === "mouse") {
+        mouseDown = false;
+        setPanState(false);
+      } else if (activePointers.size === 0) {
+        setPanState(false);
+        ep.scrubActive = false;
+      }
+
+      if (wasPanning) return;
+      if (!live.meta || !live.svg) return;
+
+      const dx = Math.abs(ev.clientX - startX);
+      const dy = Math.abs(ev.clientY - startY);
+      const dt = Date.now() - startTime;
+      const isTap = dx < 9 && dy < 9 && dt < 380;
+      const idx = nearestIndex(live.meta, clientToViewBoxX(live, ev.clientX));
+      const item = live.meta.items[idx];
+
+      if (isTap && item) {
+        const now = Date.now();
+        if (ev.pointerType !== "mouse") {
+          lastTouchHandledAt = now;
+          const isDoubleTap =
+            now - lastTapTime < 300 &&
+            Math.hypot(ev.clientX - lastTapX, ev.clientY - lastTapY) < 28;
+          if (isDoubleTap) {
+            if (tapTimer) {
+              window.clearTimeout(tapTimer);
+              tapTimer = null;
+            }
+            lastTapTime = 0;
+            closeFullscreen();
+            return;
+          }
+          lastTapTime = now;
+          lastTapX = ev.clientX;
+          lastTapY = ev.clientY;
+        }
+        if (typeof live.meta.onTap === "function" && live.meta.canTap && live.meta.canTap(item)) {
+          if (tapTimer) window.clearTimeout(tapTimer);
+          tapTimer = window.setTimeout(() => {
+            tapTimer = null;
+            live.meta.onTap(item);
+          }, ev.pointerType === "mouse" ? 210 : 245);
+          return;
+        }
+        if (pinnedIdx === idx) {
+          pinnedIdx = null;
+          hideCursor(live);
+        } else {
+          pinnedIdx = idx;
+          showAt(live, idx);
+        }
+      }
+    }
+
+    stageEl.addEventListener("pointerup", finishPointer);
+    stageEl.addEventListener("pointercancel", (ev) => {
+      activePointers.delete(ev.pointerId);
+      clearLongPress();
+      prevPinchDist = 0;
+      mouseDown = false;
+      setPanState(false);
+      ep.scrubActive = false;
+      const live = getLive();
+      if (pinnedIdx === null) hideCursor(live);
+    });
+    stageEl.addEventListener("pointerleave", (ev) => {
+      if (ev.pointerType === "mouse" && !mouseDown && pinnedIdx === null) {
+        hideCursor(getLive());
+      }
     });
   }
 
@@ -766,12 +1358,13 @@
 
   // ── Pure-SVG Offline Charts with Unified Scrubbing & Right Axes ───────────
 
-  function renderSolarDayCurveSvg(points) {
+  function renderSolarDayCurveSvg(points, opts = {}) {
     if (!Array.isArray(points) || points.length < 2) {
       return `<div class="ep-empty-chart">Für diesen Tag sind noch keine 5-Minuten-Kurvendaten in der lokalen Datenbank vorhanden. (Laufende Tage werden automatisch alle 5 Min. lokal mitgeschnitten.)</div>`;
     }
-    const W = 640;
-    const H = 235;
+    const isFs = Boolean(opts.fullscreen);
+    const W = opts.width || 640;
+    const H = opts.height || 235;
     const padL = 48;
     const padR = 42; // Dedicated right axis for BYD SoC (0–100 %)
     const padT = 16;
@@ -779,7 +1372,12 @@
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
-    let maxW = 1000;
+    const vStart = clamp01(opts.viewStart ?? 0);
+    const vEnd = Math.max(vStart + 0.01, clamp01(opts.viewEnd ?? 1));
+    const mStart = vStart * 1440;
+    const mEnd = vEnd * 1440;
+    const mSpan = Math.max(15, mEnd - mStart);
+
     let hasEv = false;
     let hasBattPwr = false;
     const parsed = points.map((p) => {
@@ -795,7 +1393,6 @@
       const ev = Math.max(0, Number(p.ev_w || 0));
       if (ev > 20) hasEv = true;
       if (bCh > 20 || bDis > 20) hasBattPwr = true;
-      maxW = Math.max(maxW, pv, ld, exp, imp, bCh, bDis, ev);
       return {
         mins,
         timeLabel,
@@ -809,8 +1406,15 @@
         soc: typeof p.batt_soc_pct === "number" ? Number(p.batt_soc_pct) : null,
       };
     });
-    const yMax = Math.ceil(maxW / 1000) * 1000;
-    const xOf = (m) => padL + (m / 1440) * plotW;
+
+    const vis = parsed.filter((p) => p.mins >= mStart && p.mins <= mEnd);
+    const scalePts = vis.length >= 1 ? vis : parsed;
+    let maxW = 500;
+    scalePts.forEach((p) => {
+      maxW = Math.max(maxW, p.pv, p.ld, p.exp, p.imp, p.bCh, p.bDis, p.ev);
+    });
+    const yMax = maxW <= 2500 ? Math.ceil(Math.max(1000, maxW) / 500) * 500 : Math.ceil(maxW / 1000) * 1000;
+    const xOf = (m) => padL + ((m - mStart) / mSpan) * plotW;
     const yOf = (v) => padT + plotH - (Math.max(0, v) / yMax) * plotH;
     const ySoc = (s) => padT + plotH - (Math.max(0, Math.min(100, s)) / 100) * plotH;
 
@@ -832,10 +1436,17 @@
         <text x="${W - padR + 6}" y="${(y + 4).toFixed(1)}" text-anchor="start" class="ep-axis-lbl is-soc-lbl">${socTick} %</text>
       `;
     });
-    const xTicks = [0, 4, 8, 12, 16, 20, 24].map((h) => {
-      const x = xOf(h * 60);
-      return `<text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="middle" class="ep-axis-lbl">${String(h).padStart(2, "0")}:00</text>`;
-    });
+
+    const stepMin = mSpan > 780 ? 240 : mSpan > 380 ? 120 : mSpan > 180 ? 60 : mSpan > 80 ? 30 : 15;
+    const xTicks = [];
+    const firstTick = Math.ceil(mStart / stepMin) * stepMin;
+    for (let m = firstTick; m <= mEnd + 0.01; m += stepMin) {
+      const x = xOf(m);
+      const hh = Math.floor(m / 60);
+      const mm = Math.round(m % 60);
+      const lbl = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+      xTicks.push(`<text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="middle" class="ep-axis-lbl">${lbl}</text>`);
+    }
 
     const socPts = parsed.filter((p) => p.soc !== null);
     const socPath =
@@ -852,7 +1463,10 @@
       padR,
       padT,
       padB,
-      items: parsed,
+      fsKey: "solar",
+      isFs,
+      minSpan: FS_MIN_SPAN,
+      items: vis.length ? vis : parsed,
       getX: (p) => xOf(p.mins),
       getY: (p) => (p.soc !== null ? ySoc(p.soc) : yOf(p.pv)),
       formatHtml: (p) => `
@@ -866,21 +1480,26 @@
         ${p.imp > 0 ? `<div class="ep-tt-row"><i style="background:#f87171"></i><span>Netzbezug</span><strong>${esc(fmtW(p.imp))}</strong></div>` : ""}
         ${p.exp > 0 ? `<div class="ep-tt-row"><i style="background:#fbbf24"></i><span>Einspeisung</span><strong>${esc(fmtW(p.exp))}</strong></div>` : ""}
       `,
-    });
+    }, isFs);
 
+    const clipId = `ep-clip-${chartId}`;
     return `
-      <div class="ep-chart-wrap" data-ep-scrub-chart="${chartId}">
+      <div class="ep-chart-wrap ${isFs ? "is-fs" : ""}" data-ep-scrub-chart="${chartId}">
+        ${!isFs ? `<button type="button" class="ep-fs-btn" data-ep-fs-open="solar" title="Vollbild &amp; Zoom (oder Doppelklick)">⛶</button>` : ""}
         <svg class="ep-chart-svg" viewBox="0 0 ${W} ${H}">
+          <defs><clipPath id="${clipId}"><rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}"/></clipPath></defs>
           ${yTicks.join("")}
           ${xTicks.join("")}
-          <polygon points="${area((p) => p.pv)}" fill="rgba(245, 158, 11, 0.22)"/>
-          <polyline points="${poly((p) => p.pv)}" fill="none" stroke="#f59e0b" stroke-width="2.1"/>
-          <polyline points="${poly((p) => p.ld)}" fill="none" stroke="#38bdf8" stroke-width="1.9"/>
-          ${hasBattPwr ? `<polyline points="${poly((p) => p.bCh)}" fill="none" stroke="#06b6d4" stroke-width="1.4" opacity="0.85"/>` : ""}
-          ${hasBattPwr ? `<polyline points="${poly((p) => p.bDis)}" fill="none" stroke="#3b82f6" stroke-width="1.4" opacity="0.85"/>` : ""}
-          ${hasEv ? `<polyline points="${poly((p) => p.ev)}" fill="none" stroke="#a855f7" stroke-width="1.5" opacity="0.9"/>` : ""}
-          <polyline points="${poly((p) => p.imp)}" fill="none" stroke="#f87171" stroke-width="1.3" opacity="0.8"/>
-          ${socPath}
+          <g clip-path="url(#${clipId})">
+            <polygon points="${area((p) => p.pv)}" fill="rgba(245, 158, 11, 0.22)"/>
+            <polyline points="${poly((p) => p.pv)}" fill="none" stroke="#f59e0b" stroke-width="2.1"/>
+            <polyline points="${poly((p) => p.ld)}" fill="none" stroke="#38bdf8" stroke-width="1.9"/>
+            ${hasBattPwr ? `<polyline points="${poly((p) => p.bCh)}" fill="none" stroke="#06b6d4" stroke-width="1.4" opacity="0.85"/>` : ""}
+            ${hasBattPwr ? `<polyline points="${poly((p) => p.bDis)}" fill="none" stroke="#3b82f6" stroke-width="1.4" opacity="0.85"/>` : ""}
+            ${hasEv ? `<polyline points="${poly((p) => p.ev)}" fill="none" stroke="#a855f7" stroke-width="1.5" opacity="0.9"/>` : ""}
+            <polyline points="${poly((p) => p.imp)}" fill="none" stroke="#f87171" stroke-width="1.3" opacity="0.8"/>
+            ${socPath}
+          </g>
           <line class="ep-cursor-line" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" style="display:none"/>
           <circle class="ep-cursor-dot" cx="0" cy="0" r="4" fill="#10b981" style="display:none"/>
         </svg>
@@ -897,14 +1516,15 @@
     `;
   }
 
-  function renderSolarBarChartSvg(items, labelFn, clickRange = null) {
+  function renderSolarBarChartSvg(items, labelFn, clickRange = null, opts = {}) {
     if (!Array.isArray(items) || !items.length) {
       return `<div class="ep-empty-chart">Für diesen Zeitraum liegen noch keine historischen Daten vor.</div>`;
     }
+    const isFs = Boolean(opts.fullscreen);
     const persp = ep.solarPerspective || "production";
     const isEuro = persp === "profitability" || persp === "costs";
-    const W = 640;
-    const H = 235;
+    const W = opts.width || 640;
+    const H = opts.height || 235;
     const padL = 54;
     const padR = 14;
     const padT = 16;
@@ -978,7 +1598,14 @@
       };
     };
 
-    const computed = items.map((it) => ({ it, ...extractSegments(it) }));
+    const computedAll = items.map((it) => ({ it, ...extractSegments(it) }));
+    const nAll = computedAll.length;
+    const vStart = clamp01(opts.viewStart ?? 0);
+    const vEnd = Math.max(vStart + 0.01, clamp01(opts.viewEnd ?? 1));
+    const i0 = Math.max(0, Math.min(nAll - 1, Math.floor(vStart * nAll)));
+    const i1 = Math.max(i0 + 1, Math.min(nAll, Math.ceil(vEnd * nAll)));
+    const computed = computedAll.slice(i0, i1);
+
     let maxV = isEuro ? 5 : 10;
     computed.forEach((c) => {
       maxV = Math.max(maxV, c.total);
@@ -987,7 +1614,7 @@
       ? (maxV >= 1000 ? Math.ceil(maxV / 500) * 500 : maxV >= 100 ? Math.ceil(maxV / 50) * 50 : Math.ceil(maxV / 10) * 10)
       : (maxV >= 1000 ? Math.ceil(maxV / 500) * 500 : maxV >= 50 ? Math.ceil(maxV / 25) * 25 : Math.ceil(maxV / 5) * 5);
     const step = plotW / computed.length;
-    const barW = Math.max(5, Math.min(34, step * 0.62));
+    const barW = Math.max(5, Math.min(48, step * 0.62));
 
     const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
       const v = yMax * f;
@@ -1031,6 +1658,9 @@
       padR,
       padT,
       padB,
+      fsKey: "solar",
+      isFs,
+      minSpan: nAll > 2 ? Math.max(FS_MIN_SPAN, Math.min(1, 2 / nAll)) : 1,
       items: computed,
       getX: (_c, idx) => padL + idx * step + step / 2,
       getY: (c) => padT + plotH - (c.total / yMax) * plotH,
@@ -1040,6 +1670,7 @@
         if (clickRange && targetDate) {
           ep.solarRange = clickRange;
           ep.solarDate = targetDate;
+          if (ep.fsOpen) ep.fsZoom = { start: 0, end: 1 };
           loadSolar(false);
         }
       },
@@ -1056,14 +1687,15 @@
           <div class="ep-tt-row"><span>Rentabilität</span><strong>${esc(fmtEur(m.rev))}</strong></div>
         `;
       },
-    });
+    }, isFs);
 
     const legendItems = computed[0].segs.map(
       (sg) => `<span><i style="background:${sg.color}"></i>${esc(sg.label)}</span>`
     );
 
     return `
-      <div class="ep-chart-wrap" data-ep-scrub-chart="${chartId}">
+      <div class="ep-chart-wrap ${isFs ? "is-fs" : ""}" data-ep-scrub-chart="${chartId}">
+        ${!isFs ? `<button type="button" class="ep-fs-btn" data-ep-fs-open="solar" title="Vollbild &amp; Zoom (oder Doppelklick)">⛶</button>` : ""}
         <svg class="ep-chart-svg" viewBox="0 0 ${W} ${H}">
           ${yTicks.join("")}
           ${bars.join("")}
@@ -1079,12 +1711,13 @@
     `;
   }
 
-  function renderVitocalDayCurveSvg(points) {
+  function renderVitocalDayCurveSvg(points, opts = {}) {
     if (!Array.isArray(points) || points.length < 2) {
       return `<div class="ep-empty-chart">5-Minuten-Verlauf für diesen Tag wird automatisch lokal aufgezeichnet.</div>`;
     }
-    const W = 640;
-    const H = 230;
+    const isFs = Boolean(opts.fullscreen);
+    const W = opts.width || 640;
+    const H = opts.height || 230;
     const padL = 48;
     const padR = 42;
     const padT = 16;
@@ -1092,14 +1725,18 @@
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
-    let maxW = 1000;
+    const vStart = clamp01(opts.viewStart ?? 0);
+    const vEnd = Math.max(vStart + 0.01, clamp01(opts.viewEnd ?? 1));
+    const mStart = vStart * 1440;
+    const mEnd = vEnd * 1440;
+    const mSpan = Math.max(15, mEnd - mStart);
+
     const parsed = points.map((p) => {
       const dt = new Date(p.ts_utc);
       const mins = dt.getHours() * 60 + dt.getMinutes();
       const timeLabel = `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
       const th = Math.max(0, Number(p.thermal_w || 0));
       const el = Math.max(0, Number(p.elec_w || 0));
-      maxW = Math.max(maxW, th, el);
       return {
         mins,
         timeLabel,
@@ -1111,9 +1748,15 @@
         ww: typeof p.ww_c === "number" ? Number(p.ww_c) : null,
       };
     });
-    const yMax = Math.ceil(maxW / 1000) * 1000;
+    const vis = parsed.filter((p) => p.mins >= mStart && p.mins <= mEnd);
+    const scalePts = vis.length >= 1 ? vis : parsed;
+    let maxW = 500;
+    scalePts.forEach((p) => {
+      maxW = Math.max(maxW, p.th, p.el);
+    });
+    const yMax = maxW <= 2500 ? Math.ceil(Math.max(1000, maxW) / 500) * 500 : Math.ceil(maxW / 1000) * 1000;
     const maxCop = 6.0;
-    const xOf = (m) => padL + (m / 1440) * plotW;
+    const xOf = (m) => padL + ((m - mStart) / mSpan) * plotW;
     const yOf = (v) => padT + plotH - (Math.max(0, v) / yMax) * plotH;
     const yCop = (c) => padT + plotH - (Math.max(0, Math.min(maxCop, c)) / maxCop) * plotH;
 
@@ -1134,10 +1777,18 @@
         <text x="${W - padR + 6}" y="${(y + 4).toFixed(1)}" text-anchor="start" class="ep-axis-lbl is-soc-lbl">COP ${(maxCop * f).toFixed(1)}</text>
       `;
     });
-    const xTicks = [0, 4, 8, 12, 16, 20, 24].map((h) => {
-      const x = xOf(h * 60);
-      return `<text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="middle" class="ep-axis-lbl">${String(h).padStart(2, "0")}:00</text>`;
-    });
+
+    const stepMin = mSpan > 780 ? 240 : mSpan > 380 ? 120 : mSpan > 180 ? 60 : mSpan > 80 ? 30 : 15;
+    const xTicks = [];
+    const firstTick = Math.ceil(mStart / stepMin) * stepMin;
+    for (let m = firstTick; m <= mEnd + 0.01; m += stepMin) {
+      const x = xOf(m);
+      const hh = Math.floor(m / 60);
+      const mm = Math.round(m % 60);
+      const lbl = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+      xTicks.push(`<text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="middle" class="ep-axis-lbl">${lbl}</text>`);
+    }
+
     const copPts = parsed.filter((p) => p.cop !== null && p.cop > 0);
     const copPath =
       copPts.length >= 2
@@ -1151,7 +1802,10 @@
       padR,
       padT,
       padB,
-      items: parsed,
+      fsKey: "vitocal_std",
+      isFs,
+      minSpan: FS_MIN_SPAN,
+      items: vis.length ? vis : parsed,
       getX: (p) => xOf(p.mins),
       getY: (p) => yOf(p.th),
       formatHtml: (p) => `
@@ -1162,17 +1816,22 @@
         ${p.outdoor !== null ? `<div class="ep-tt-row"><span>Außen / Vorlauf</span><strong>${esc(fmtTemp(p.outdoor))} / ${esc(fmtTemp(p.flow))}</strong></div>` : ""}
         ${p.ww !== null ? `<div class="ep-tt-row"><span>Warmwasser</span><strong>${esc(fmtTemp(p.ww))}</strong></div>` : ""}
       `,
-    });
+    }, isFs);
 
+    const clipId = `ep-clip-${chartId}`;
     return `
-      <div class="ep-chart-wrap" data-ep-scrub-chart="${chartId}">
+      <div class="ep-chart-wrap ${isFs ? "is-fs" : ""}" data-ep-scrub-chart="${chartId}">
+        ${!isFs ? `<button type="button" class="ep-fs-btn" data-ep-fs-open="vitocal_std" title="Vollbild &amp; Zoom (oder Doppelklick)">⛶</button>` : ""}
         <svg class="ep-chart-svg" viewBox="0 0 ${W} ${H}">
+          <defs><clipPath id="${clipId}"><rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}"/></clipPath></defs>
           ${yTicks.join("")}
           ${xTicks.join("")}
-          <polygon points="${area((p) => p.th)}" fill="rgba(249, 115, 22, 0.22)"/>
-          <polyline points="${poly((p) => p.th)}" fill="none" stroke="#f97316" stroke-width="2"/>
-          <polyline points="${poly((p) => p.el)}" fill="none" stroke="#38bdf8" stroke-width="1.9"/>
-          ${copPath}
+          <g clip-path="url(#${clipId})">
+            <polygon points="${area((p) => p.th)}" fill="rgba(249, 115, 22, 0.22)"/>
+            <polyline points="${poly((p) => p.th)}" fill="none" stroke="#f97316" stroke-width="2"/>
+            <polyline points="${poly((p) => p.el)}" fill="none" stroke="#38bdf8" stroke-width="1.9"/>
+            ${copPath}
+          </g>
           <line class="ep-cursor-line" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" style="display:none"/>
           <circle class="ep-cursor-dot" cx="0" cy="0" r="4" fill="#f97316" style="display:none"/>
         </svg>
@@ -1186,12 +1845,13 @@
     `;
   }
 
-  function renderVitocalBarChartSvg(items, labelFn) {
+  function renderVitocalBarChartSvg(items, labelFn, opts = {}) {
     if (!Array.isArray(items) || !items.length) {
       return `<div class="ep-empty-chart">Für diesen Zeitraum liegen noch keine Vitocal-Daten vor.</div>`;
     }
-    const W = 640;
-    const H = 230;
+    const isFs = Boolean(opts.fullscreen);
+    const W = opts.width || 640;
+    const H = opts.height || 230;
     const padL = 52;
     const padR = 40;
     const padT = 16;
@@ -1199,13 +1859,20 @@
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
+    const nAll = items.length;
+    const vStart = clamp01(opts.viewStart ?? 0);
+    const vEnd = Math.max(vStart + 0.01, clamp01(opts.viewEnd ?? 1));
+    const i0 = Math.max(0, Math.min(nAll - 1, Math.floor(vStart * nAll)));
+    const i1 = Math.max(i0 + 1, Math.min(nAll, Math.ceil(vEnd * nAll)));
+    const vis = items.slice(i0, i1);
+
     let maxV = 10;
-    items.forEach((it) => {
+    vis.forEach((it) => {
       maxV = Math.max(maxV, Number(it.elec_total_kwh || 0), Number(it.heat_total_kwh || 0));
     });
     const yMax = maxV >= 1000 ? Math.ceil(maxV / 500) * 500 : maxV >= 50 ? Math.ceil(maxV / 25) * 25 : Math.ceil(maxV / 5) * 5;
-    const step = plotW / items.length;
-    const barW = Math.max(4, Math.min(26, step * 0.36));
+    const step = plotW / vis.length;
+    const barW = Math.max(4, Math.min(34, step * 0.36));
     const maxCop = 6.0;
 
     const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
@@ -1217,7 +1884,7 @@
     });
 
     const copPoints = [];
-    const bars = items.map((it, idx) => {
+    const bars = vis.map((it, idx) => {
       const cx = padL + idx * step + step / 2;
       const el = Math.max(0, Number(it.elec_total_kwh || 0));
       const ht = Math.max(0, Number(it.heat_total_kwh || 0));
@@ -1230,7 +1897,7 @@
         copPoints.push({ x: cx, y: cy, cop });
       }
       const lbl = labelFn(it);
-      const showLbl = items.length <= 14 || idx % Math.ceil(items.length / 10) === 0 || idx === items.length - 1;
+      const showLbl = vis.length <= 14 || idx % Math.ceil(vis.length / 10) === 0 || idx === vis.length - 1;
       return `
         <g>
           <rect x="${(cx - barW - 1).toFixed(1)}" y="${(base - hEl).toFixed(1)}" width="${barW.toFixed(1)}" height="${hEl.toFixed(1)}" rx="2" fill="#38bdf8"/>
@@ -1255,7 +1922,10 @@
       padR,
       padT,
       padB,
-      items,
+      fsKey: "vitocal_std",
+      isFs,
+      minSpan: nAll > 2 ? Math.max(FS_MIN_SPAN, Math.min(1, 2 / nAll)) : 1,
+      items: vis,
       getX: (_it, idx) => padL + idx * step + step / 2,
       getY: (it) => padT + plotH - (Math.max(Number(it.heat_total_kwh || 0), Number(it.elec_total_kwh || 0)) / yMax) * plotH,
       formatHtml: (it) => {
@@ -1270,10 +1940,11 @@
           ${it.outdoor_avg_c !== null && it.outdoor_avg_c !== undefined ? `<div class="ep-tt-row"><span>Außen Ø / Min–Max</span><strong>${esc(fmtTemp(it.outdoor_avg_c))} (${esc(fmtNum(it.outdoor_min_c, 1))}..${esc(fmtNum(it.outdoor_max_c, 1))})</strong></div>` : ""}
         `;
       },
-    });
+    }, isFs);
 
     return `
-      <div class="ep-chart-wrap" data-ep-scrub-chart="${chartId}">
+      <div class="ep-chart-wrap ${isFs ? "is-fs" : ""}" data-ep-scrub-chart="${chartId}">
+        ${!isFs ? `<button type="button" class="ep-fs-btn" data-ep-fs-open="vitocal_std" title="Vollbild &amp; Zoom (oder Doppelklick)">⛶</button>` : ""}
         <svg class="ep-chart-svg" viewBox="0 0 ${W} ${H}">
           ${yTicks.join("")}
           ${bars.join("")}
@@ -1294,23 +1965,31 @@
     `;
   }
 
-  function renderVitocalReportChartSvg(report) {
-    const items = (report && report.items) || [];
-    if (!items.length) {
+  function renderVitocalReportChartSvg(report, opts = {}) {
+    const itemsAll = (report && report.items) || [];
+    if (!itemsAll.length) {
       return `<div class="ep-empty-chart">Für den gewählten Zeitraum und diese Granularität liegen keine Daten vor.</div>`;
     }
+    const isFs = Boolean(opts.fullscreen);
     const metric = report.metric === "heat" ? "heat" : "elec";
     const valKey = metric === "heat" ? "heat_total_kwh" : "elec_total_kwh";
     const barColor = metric === "heat" ? "#f97316" : "#38bdf8";
 
-    const W = 640;
-    const H = 250;
+    const W = opts.width || 640;
+    const H = opts.height || 250;
     const padL = 52;
     const padR = 44;
     const padT = 18;
     const padB = 34;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
+
+    const nAll = itemsAll.length;
+    const vStart = clamp01(opts.viewStart ?? 0);
+    const vEnd = Math.max(vStart + 0.01, clamp01(opts.viewEnd ?? 1));
+    const i0 = Math.max(0, Math.min(nAll - 1, Math.floor(vStart * nAll)));
+    const i1 = Math.max(i0 + 1, Math.min(nAll, Math.ceil(vEnd * nAll)));
+    const items = itemsAll.slice(i0, i1);
 
     let maxE = 5;
     let minT = Infinity;
@@ -1331,7 +2010,7 @@
     const tSpan = Math.max(5, tMaxScale - tMinScale);
 
     const step = plotW / items.length;
-    const barW = Math.max(2, Math.min(28, step * 0.56));
+    const barW = Math.max(2, Math.min(36, step * 0.56));
     const xOf = (idx) => padL + idx * step + step / 2;
     const yE = (v) => padT + plotH - (Math.max(0, v) / yMaxE) * plotH;
     const yT = (t) => padT + plotH - ((t - tMinScale) / tSpan) * plotH;
@@ -1405,6 +2084,9 @@
       padR,
       padT,
       padB,
+      fsKey: "vitocal_report",
+      isFs,
+      minSpan: nAll > 2 ? Math.max(FS_MIN_SPAN, Math.min(1, 2 / nAll)) : 1,
       items,
       getX: (_it, idx) => xOf(idx),
       getY: (it) => (it[valKey] !== null && it[valKey] !== undefined ? yE(it[valKey]) : (typeof it.outdoor_avg_c === "number" ? yT(it.outdoor_avg_c) : padT + plotH / 2)),
@@ -1419,18 +2101,23 @@
         <div class="ep-tt-row"><i style="background:#facc15"></i><span>Außen Ø</span><strong>${esc(fmtTemp(it.outdoor_avg_c))}</strong></div>
         <div class="ep-tt-row"><i style="background:#60a5fa"></i><span>Außen Min</span><strong>${esc(fmtTemp(it.outdoor_min_c))}</strong></div>
       `,
-    });
+    }, isFs);
 
+    const clipId = `ep-clip-${chartId}`;
     return `
-      <div class="ep-chart-wrap" data-ep-scrub-chart="${chartId}">
+      <div class="ep-chart-wrap ${isFs ? "is-fs" : ""}" data-ep-scrub-chart="${chartId}">
+        ${!isFs ? `<button type="button" class="ep-fs-btn" data-ep-fs-open="vitocal_report" title="Vollbild &amp; Zoom (oder Doppelklick)">⛶</button>` : ""}
         <svg class="ep-chart-svg" viewBox="0 0 ${W} ${H}">
+          <defs><clipPath id="${clipId}"><rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}"/></clipPath></defs>
           ${yTicks.join("")}
           ${zeroLine}
-          ${bandPoly}
-          ${bars.join("")}
-          ${minLine}
-          ${avgLine}
-          ${maxLine}
+          <g clip-path="url(#${clipId})">
+            ${bandPoly}
+            ${bars.join("")}
+            ${minLine}
+            ${avgLine}
+            ${maxLine}
+          </g>
           <line class="ep-cursor-line" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" style="display:none"/>
           <circle class="ep-cursor-dot" cx="0" cy="0" r="3.8" fill="#facc15" style="display:none"/>
         </svg>
@@ -2626,6 +3313,305 @@
     `;
   }
 
+  function buildFsChartHtml() {
+    const dims = getFsSvgDims();
+    const opts = {
+      fullscreen: true,
+      viewStart: ep.fsZoom.start,
+      viewEnd: ep.fsZoom.end,
+      width: dims.W,
+      height: dims.H,
+    };
+    if (ep.fsSource === "solar") {
+      const hist = (ep.solarData && ep.solarData.history) || {};
+      if (ep.solarRange === "day") return renderSolarDayCurveSvg(hist.points || [], opts);
+      if (ep.solarRange === "month") return renderSolarBarChartSvg(hist.days || [], (d) => String(d.date || "").slice(8, 10), "day", opts);
+      if (ep.solarRange === "year") {
+        const mShort = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+        return renderSolarBarChartSvg(hist.months || [], (m) => mShort[Math.max(0, Math.min(11, Number(String(m.ym || "01").slice(5, 7)) - 1))], "month", opts);
+      }
+      return renderSolarBarChartSvg(hist.years || [], (y) => String(y.year || ""), "year", opts);
+    }
+    if (ep.fsSource === "vitocal_std") {
+      const hist = (ep.vitocalData && ep.vitocalData.history) || {};
+      if (ep.vitocalRange === "day") return renderVitocalDayCurveSvg(hist.points || [], opts);
+      if (ep.vitocalRange === "month") return renderVitocalBarChartSvg(hist.days || [], (d) => String(d.date || "").slice(8, 10), opts);
+      if (ep.vitocalRange === "year") {
+        const mShort = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+        return renderVitocalBarChartSvg(hist.months || [], (m) => mShort[Math.max(0, Math.min(11, Number(String(m.ym || "01").slice(5, 7)) - 1))], opts);
+      }
+      return renderVitocalBarChartSvg(hist.years || [], (y) => String(y.year || ""), opts);
+    }
+    if (ep.fsSource === "vitocal_report") {
+      return ep.reportData ? renderVitocalReportChartSvg(ep.reportData, opts) : `<div class="ep-empty-chart">Lade Daten…</div>`;
+    }
+    return "";
+  }
+
+  function getFsWindowLabel() {
+    const s = clamp01(ep.fsZoom.start);
+    const e = clamp01(ep.fsZoom.end);
+    const fmtHm = (mins) => {
+      const clamped = Math.max(0, Math.min(1440, Math.round(mins)));
+      const hh = Math.floor(clamped / 60);
+      const mm = clamped % 60;
+      return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+    };
+    if ((ep.fsSource === "solar" && ep.solarRange === "day") || (ep.fsSource === "vitocal_std" && ep.vitocalRange === "day")) {
+      return `${fmtHm(s * 1440)} – ${fmtHm(e * 1440)} Uhr`;
+    }
+    let arr = [];
+    if (ep.fsSource === "solar") {
+      const hist = (ep.solarData && ep.solarData.history) || {};
+      arr = (ep.solarRange === "month" ? hist.days : ep.solarRange === "year" ? hist.months : hist.years) || [];
+    } else if (ep.fsSource === "vitocal_std") {
+      const hist = (ep.vitocalData && ep.vitocalData.history) || {};
+      arr = (ep.vitocalRange === "month" ? hist.days : ep.vitocalRange === "year" ? hist.months : hist.years) || [];
+    } else if (ep.fsSource === "vitocal_report") {
+      arr = (ep.reportData && ep.reportData.items) || [];
+    }
+    if (!arr.length) return "";
+    const i0 = Math.max(0, Math.min(arr.length - 1, Math.floor(s * arr.length)));
+    const i1 = Math.max(i0, Math.min(arr.length - 1, Math.ceil(e * arr.length) - 1));
+    const lblOf = (it) => String((it && (it.label || it.date || it.ym || it.year || it.key)) || "");
+    const a = lblOf(arr[i0]);
+    const b = lblOf(arr[i1]);
+    return a === b ? a : `${a} – ${b}`;
+  }
+
+  function ensureFsOverlay() {
+    if (ep.fsEl) return ep.fsEl;
+    const el = document.createElement("div");
+    el.id = "ep-fs-overlay";
+    el.className = "ep-fs-overlay";
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-modal", "true");
+    el.setAttribute("aria-label", "Diagramm Vollbild & Zoom");
+    el.innerHTML = `
+      <div class="ep-fs-header" data-ep-fs-header></div>
+      <div class="ep-fs-stage-wrap">
+        <div class="ep-fs-pan-pill">↔ Ziehen zum Scrollen</div>
+        <div class="ep-fs-stage" data-ep-fs-stage></div>
+      </div>
+      <div class="ep-fs-footer">
+        <div class="ep-fs-scrollbar" data-ep-fs-scrollbar>
+          <div class="ep-fs-track" data-ep-fs-track>
+            <div class="ep-fs-thumb" data-ep-fs-thumb></div>
+          </div>
+        </div>
+        <div class="ep-fs-footer-meta">
+          <span class="ep-fs-win-lbl" data-ep-fs-win-lbl></span>
+          <span class="ep-fs-hint">Touch: 2-Finger-Zoom · Lang drücken + Ziehen · Doppeltipp zurück &nbsp;|&nbsp; Maus: Rad-Zoom · Ziehen · Doppelklick zurück</span>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(el);
+    ep.fsEl = el;
+
+    const stageEl = el.querySelector("[data-ep-fs-stage]");
+    wireFsStageInteractions(stageEl);
+
+    // Wire draggable mini time scrollbar
+    const trackEl = el.querySelector("[data-ep-fs-track]");
+    let sbDragging = false;
+    let sbMode = "thumb";
+    let sbStartX = 0;
+    let sbStartVal = 0;
+
+    trackEl.addEventListener("pointerdown", (ev) => {
+      ev.preventDefault();
+      const rect = trackEl.getBoundingClientRect();
+      if (!rect.width) return;
+      const span = Math.max(getActiveFsMinSpan(), ep.fsZoom.end - ep.fsZoom.start);
+      sbDragging = true;
+      sbStartX = ev.clientX;
+      if (ev.target && ev.target.closest("[data-ep-fs-thumb]")) {
+        sbMode = "thumb";
+        sbStartVal = ep.fsZoom.start;
+      } else {
+        sbMode = "track";
+        const clickFrac = clamp01((ev.clientX - rect.left) / rect.width);
+        const nextStart = Math.max(0, Math.min(1 - span, clickFrac - span / 2));
+        ep.fsZoom = clampZoom(nextStart, nextStart + span, getActiveFsMinSpan());
+        sbStartVal = ep.fsZoom.start;
+        renderFullscreenChartOnly();
+      }
+      try {
+        trackEl.setPointerCapture(ev.pointerId);
+      } catch {
+        // ignore
+      }
+    });
+
+    trackEl.addEventListener("pointermove", (ev) => {
+      if (!sbDragging) return;
+      const rect = trackEl.getBoundingClientRect();
+      if (!rect.width) return;
+      const minSpan = getActiveFsMinSpan();
+      const span = Math.max(minSpan, ep.fsZoom.end - ep.fsZoom.start);
+      const dxFrac = (ev.clientX - sbStartX) / rect.width;
+      const nextStart = sbMode === "thumb" ? sbStartVal + dxFrac : clamp01((ev.clientX - rect.left) / rect.width) - span / 2;
+      ep.fsZoom = clampZoom(Math.max(0, Math.min(1 - span, nextStart)), Math.max(0, Math.min(1 - span, nextStart)) + span, minSpan);
+      renderFullscreenChartOnly();
+    });
+
+    const endSb = () => {
+      sbDragging = false;
+    };
+    trackEl.addEventListener("pointerup", endSb);
+    trackEl.addEventListener("pointercancel", endSb);
+
+    // Header button clicks inside overlay
+    el.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-ep-fs-act]");
+      if (!btn) return;
+      const act = btn.dataset.epFsAct;
+      if (act === "close") {
+        closeFullscreen();
+      } else if (act === "step-prev") {
+        stepFullscreenPeriod(-1, false);
+      } else if (act === "step-next") {
+        stepFullscreenPeriod(1, false);
+      } else if (act === "zoom-in") {
+        applyZoomAround(1.4, 0.5, getActiveFsMinSpan());
+      } else if (act === "zoom-out") {
+        applyZoomAround(1 / 1.4, 0.5, getActiveFsMinSpan());
+      } else if (act === "zoom-reset") {
+        ep.fsZoom = { start: 0, end: 1 };
+        renderFullscreenChartOnly();
+      } else if (act === "solar-persp") {
+        ep.solarPerspective = btn.dataset.epVal || "production";
+        render();
+      } else if (act === "report-metric") {
+        ep.reportMetric = btn.dataset.epVal === "heat" ? "heat" : "elec";
+        loadVitocalReport(false);
+      } else if (act === "report-gran") {
+        ep.reportGranularity = btn.dataset.epVal || "month";
+        ep.fsZoom = { start: 0, end: 1 };
+        loadVitocalReport(false);
+      }
+    });
+
+    return el;
+  }
+
+  function renderFsHeaderHtml() {
+    let title = "Diagramm";
+    let periodLabel = "";
+    let canStep = true;
+    let switchesHtml = "";
+
+    if (ep.fsSource === "solar") {
+      title = "☀️ Solar.web";
+      canStep = ep.solarRange !== "total";
+      periodLabel = formatPeriodLabel(ep.solarDate, ep.solarRange);
+      if (ep.solarRange !== "day") {
+        switchesHtml = `
+          <div class="ep-fs-switches">
+            ${[
+              ["production", "Produktion"],
+              ["consumption", "Verbrauch"],
+              ["profitability", "Ertrag"],
+              ["costs", "Kosten"],
+            ]
+              .map(([k, l]) => `<button type="button" class="ep-fs-chip ${ep.solarPerspective === k ? "is-active" : ""}" data-ep-fs-act="solar-persp" data-ep-val="${k}">${l}</button>`)
+              .join("")}
+          </div>
+        `;
+      }
+    } else if (ep.fsSource === "vitocal_std") {
+      title = "🔥 Vitocal 250-A";
+      canStep = ep.vitocalRange !== "total";
+      periodLabel = formatPeriodLabel(ep.vitocalDate, ep.vitocalRange);
+    } else if (ep.fsSource === "vitocal_report") {
+      title = "🔥 Erweiterte Berichte";
+      canStep = true;
+      periodLabel = `${ep.reportFrom} – ${ep.reportTo}`;
+      switchesHtml = `
+        <div class="ep-fs-switches">
+          <button type="button" class="ep-fs-chip ${ep.reportMetric === "elec" ? "is-active" : ""}" data-ep-fs-act="report-metric" data-ep-val="elec">⚡ Strom</button>
+          <button type="button" class="ep-fs-chip ${ep.reportMetric === "heat" ? "is-active" : ""}" data-ep-fs-act="report-metric" data-ep-val="heat">🔥 Wärme</button>
+          ${[
+            ["hour", "Std"],
+            ["day", "Tag"],
+            ["week", "Wo"],
+            ["month", "Mon"],
+            ["year", "Jahr"],
+          ]
+            .map(([g, l]) => `<button type="button" class="ep-fs-chip ${ep.reportGranularity === g ? "is-active" : ""}" data-ep-fs-act="report-gran" data-ep-val="${g}">${l}</button>`)
+            .join("")}
+        </div>
+      `;
+    }
+
+    const span = Math.max(getActiveFsMinSpan(), ep.fsZoom.end - ep.fsZoom.start);
+    const zoomStr = `${(1 / span).toFixed(1).replace(".", ",")}×`;
+
+    return `
+      <div class="ep-fs-head-left">
+        <span class="ep-fs-title">${title}</span>
+        <div class="ep-fs-nav">
+          ${canStep ? `<button type="button" class="ep-fs-icon-btn" data-ep-fs-act="step-prev" title="Vorheriger Zeitraum">◀</button>` : ""}
+          <span class="ep-fs-period">${esc(periodLabel)}</span>
+          ${canStep ? `<button type="button" class="ep-fs-icon-btn" data-ep-fs-act="step-next" title="Nächster Zeitraum">▶</button>` : ""}
+        </div>
+      </div>
+      ${switchesHtml}
+      <div class="ep-fs-head-right">
+        <div class="ep-fs-zoom-grp">
+          <button type="button" class="ep-fs-icon-btn" data-ep-fs-act="zoom-out" title="Herauszoomen (-)" ${span >= 0.995 ? "disabled" : ""}>−</button>
+          <span class="ep-fs-zoom-badge" data-ep-fs-zoom-lbl>${zoomStr}</span>
+          <button type="button" class="ep-fs-icon-btn" data-ep-fs-act="zoom-in" title="Hineinzoomen (+)" ${span <= getActiveFsMinSpan() + 0.005 ? "disabled" : ""}>+</button>
+          <button type="button" class="ep-fs-icon-btn" data-ep-fs-act="zoom-reset" title="Zoom zurücksetzen (0)" ${span >= 0.995 ? "disabled" : ""}>↺</button>
+        </div>
+        <button type="button" class="ep-fs-close-btn" data-ep-fs-act="close" title="Vollbild schließen (Esc)">×</button>
+      </div>
+    `;
+  }
+
+  function updateFsFooterAndZoomUi() {
+    if (!ep.fsEl) return;
+    const minSpan = getActiveFsMinSpan();
+    const s = clamp01(ep.fsZoom.start);
+    const e = clamp01(ep.fsZoom.end);
+    const span = Math.max(minSpan, e - s);
+    const zoomLbl = ep.fsEl.querySelector("[data-ep-fs-zoom-lbl]");
+    if (zoomLbl) zoomLbl.textContent = `${(1 / span).toFixed(1).replace(".", ",")}×`;
+    const winLbl = ep.fsEl.querySelector("[data-ep-fs-win-lbl]");
+    if (winLbl) winLbl.textContent = getFsWindowLabel();
+    const thumb = ep.fsEl.querySelector("[data-ep-fs-thumb]");
+    if (thumb) {
+      thumb.style.left = `${(s * 100).toFixed(2)}%`;
+      thumb.style.width = `${Math.max(4, span * 100).toFixed(2)}%`;
+      thumb.classList.toggle("is-full", span >= 0.995);
+    }
+    const btnOut = ep.fsEl.querySelector('[data-ep-fs-act="zoom-out"]');
+    const btnIn = ep.fsEl.querySelector('[data-ep-fs-act="zoom-in"]');
+    const btnRst = ep.fsEl.querySelector('[data-ep-fs-act="zoom-reset"]');
+    if (btnOut) btnOut.disabled = span >= 0.995;
+    if (btnRst) btnRst.disabled = span >= 0.995;
+    if (btnIn) btnIn.disabled = span <= minSpan + 0.005;
+  }
+
+  function renderFullscreenChartOnly() {
+    if (!ep.open || !ep.fsOpen) return;
+    const el = ensureFsOverlay();
+    clearFsChartRegistry();
+    const stageEl = el.querySelector("[data-ep-fs-stage]");
+    if (stageEl) {
+      stageEl.innerHTML = buildFsChartHtml();
+    }
+    updateFsFooterAndZoomUi();
+  }
+
+  function renderFullscreenOverlay() {
+    if (!ep.open || !ep.fsOpen) return;
+    const el = ensureFsOverlay();
+    const headEl = el.querySelector("[data-ep-fs-header]");
+    if (headEl) headEl.innerHTML = renderFsHeaderHtml();
+    renderFullscreenChartOnly();
+  }
+
   function render() {
     if (!ep.open) return;
     ep.chartRegistry = {};
@@ -2649,6 +3635,9 @@
     const bodyHtml = ep.tab === "solar" ? renderSolarTab() : renderVitocalTab();
     elBody.innerHTML = tabsHtml + bodyHtml;
     wireChartScrubbers();
+    if (ep.fsOpen) {
+      renderFullscreenOverlay();
+    }
   }
 
   // ── Event Wiring ──────────────────────────────────────────────────────────
@@ -2666,10 +3655,56 @@
     if (ev.target === elBackdrop) closeEnergyPortal();
   });
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && ep.open) closeEnergyPortal();
+    if (ev.key === "Escape") {
+      if (ep.fsOpen) {
+        closeFullscreen();
+        return;
+      }
+      if (ep.open) closeEnergyPortal();
+      return;
+    }
+    if (!ep.open || !ep.fsOpen) return;
+    const tag = document.activeElement && document.activeElement.tagName;
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    const span = Math.max(getActiveFsMinSpan(), ep.fsZoom.end - ep.fsZoom.start);
+    if (ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      if (span < 0.995) panZoomBy(-span * 0.22, 20);
+      else stepFullscreenPeriod(-1, false);
+    } else if (ev.key === "ArrowRight") {
+      ev.preventDefault();
+      if (span < 0.995) panZoomBy(span * 0.22, -20);
+      else stepFullscreenPeriod(1, false);
+    } else if (ev.key === "+" || ev.key === "=") {
+      ev.preventDefault();
+      applyZoomAround(1.3, 0.5, getActiveFsMinSpan());
+    } else if (ev.key === "-" || ev.key === "_") {
+      ev.preventDefault();
+      applyZoomAround(1 / 1.3, 0.5, getActiveFsMinSpan());
+    } else if (ev.key === "0") {
+      ev.preventDefault();
+      ep.fsZoom = { start: 0, end: 1 };
+      renderFullscreenChartOnly();
+    }
+  });
+
+  let fsResizeRaf = 0;
+  window.addEventListener("resize", () => {
+    if (!ep.open || !ep.fsOpen) return;
+    if (fsResizeRaf) window.cancelAnimationFrame(fsResizeRaf);
+    fsResizeRaf = window.requestAnimationFrame(() => {
+      fsResizeRaf = 0;
+      renderFullscreenChartOnly();
+    });
   });
 
   elBody.addEventListener("click", async (ev) => {
+    const fsOpenBtn = ev.target.closest("[data-ep-fs-open]");
+    if (fsOpenBtn) {
+      openFullscreen(fsOpenBtn.dataset.epFsOpen);
+      return;
+    }
+
     const tabBtn = ev.target.closest("[data-ep-tab]");
     if (tabBtn) {
       ep.tab = tabBtn.dataset.epTab === "vitocal" ? "vitocal" : "solar";

@@ -11397,6 +11397,37 @@ def test_select_vitocal_iot_target_skips_gateway_and_roomcontrol():
     assert _select_vitocal_iot_target(payload) == ("inst1", "gw1", "0")
 
 
+def test_energy_portal_fullscreen_zoom_pan_and_help():
+    """Verify v1.40.0 chart fullscreen, zoom, pan hooks and help registry entries."""
+    from pathlib import Path
+    from app.help_registry import MODAL_HELP, build_ai_help_index
+
+    root = Path(__file__).resolve().parents[1]
+    js_text = (root / "app" / "static" / "energy_portal.js").read_text(encoding="utf-8")
+    css_text = (root / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+
+    for marker in (
+        "renderFullscreenOverlay",
+        "renderFullscreenChartOnly",
+        "wireFsStageInteractions",
+        "applyZoomAround",
+        "panZoomBy",
+        "stepFullscreenPeriod",
+        "data-ep-fs-open",
+        "data-ep-fs-scrollbar",
+    ):
+        assert marker in js_text, f"Missing JS marker {marker}"
+
+    for css_cls in (".ep-fs-btn", ".ep-fs-overlay", ".ep-fs-pan-pill", ".ep-fs-thumb"):
+        assert css_cls in css_text, f"Missing CSS rule {css_cls}"
+
+    kw = MODAL_HELP["energy_portal"]["keywords"]
+    for word in ("vollbild", "zoom", "scrollen", "pinch"):
+        assert word in kw
+    assert "Vollbild" in build_ai_help_index()
+
+
+
 
 
 

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.40.0
+- **Diagramm-Vollbild, Zoom & Zeit-Scrollen (`energy_portal.js`, `styles.css`, `help_registry.py`):** Alle 5 Solar.web- & ViCare-Diagramme lassen sich per Doppelklick/Doppeltipp oder `⛶` ins Vollbild vergrößern, mit 2-Finger-Pinch bzw. Mausrad stufenlos zoomen (`1,0×–12×`), per Langdruck + Ziehen (Touch) bzw. Klicken & Ziehen (Maus) zeitlich scrollen, über Ränder hinweg weiterblättern und über den Mini-Zeitbalken steuern.
+
 ## 1.39.1
 - **Fix Viessmann IoT v2 Geräteauswahl (`vitocal_provider.py`):** Adressiert gezielt Wärmepumpe `id='0'` (`E3_Vitocal_16`) statt `gateway` / `RoomControl-1`, sodass Zeitprogramm- & Hygiene-Befehle direkt greifen.
 

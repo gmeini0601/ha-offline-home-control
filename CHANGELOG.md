@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.40.0
+- **Vollbild, Zoom & Zeit-Scrollen für alle 5 Diagramme im Solar.web- & ViCare-Klon (`energy_portal.js`, `styles.css`, `help_registry.py`):**
+  - **Vollbild-Umschaltung:** Doppelklick / Doppeltipp auf jedes der 5 Diagramme (Solar-Tageskurve, Solar-Balkendiagramm, Vitocal-Tageskurve, Vitocal-Balkendiagramm, Erweiterte Berichte) sowie `⛶`-Button oben rechts am Chart (`×` oder `Esc` schließt). Auf anklickbaren Solar-Balken entprellt (~245 ms), sodass Doppeltipp sauber ins Vollbild statt in den Tag springt.
+  - **Touch- & Maus-Gesten:** 2-Finger-Pinch bzw. Mausrad (nur im Vollbild, auf Cursor zentriert) für Zoom `1,0×–12×` sowie `−`/`+`/`↺` + Tasten `+`/`-`/`0`. Touch-Langdruck (~300 ms + Haptik + `↔ Ziehen zum Scrollen`) und PC-Maus-Ziehen bzw. Pfeiltasten für horizontales Zeit-Scrollen.
+  - **Dynamische Y-Achsen, Clipping & Mini-Zeitbalken:** Leistungs-/Energie- und Außentemperatur-Skalen passen sich dem sichtbaren Ausschnitt an (BYD SoC `0–100 %` & COP `0–6,0` bleiben fest); Überziehen über Ränder blättert automatisch zum vorigen/nächsten Zeitraum, unten steuerbar über einen ziehbaren Mini-Zeitbalken.
+
 ## 1.39.1
 - **Fix Viessmann IoT v2 Geräteauswahl für Zeitprogramme & Hygiene (`vitocal_provider.py`):** `_select_vitocal_iot_target()` überspringt `gateway` (`E3_TCU10_x16`) sowie virtuelle Raumregler (`RoomControl-*`) und adressiert gezielt das Wärmepumpen-Gerät `id='0'` (`E3_Vitocal_16`), sodass `heating.dhw.schedule` und `heating.dhw.hygiene` zuverlässig geschrieben werden.
 

@@ -1426,7 +1426,7 @@ async def parse_voice_command_gemini(
         "- Schalte NIEMALS Geräte mit safety_mode='readonly' (erkläre das freundlich in 'reply').\n"
         "- Kritische Server-Aktionen (Home Assistant Neustart, Host-Reboot, Add-on-Stopp) werden NICHT per Sprache ausgeführt — verweise bei solchen Wünschen per intent='query' freundlich auf die Home-Assistant-Kachel (mit Admin-PIN).\n"
         "- Bei Fragen zu Temperaturen (outdoor_temp, sensor_temp_c, current_temp, ww_current_temp), Luftfeuchte, PV/Akku, Garagentor-Status (door_open), Rauchmeldern (ha_smoke), Home-Assistant-Server (ha_system), Hausmeister & Notstrom-Status (ha_caretaker, notstrom_state, notstrom_stage_label) oder 3D-Drucker nutze intent='query' und antworte knapp auf Deutsch mit den konkreten Live-Werten.\n"
-        "- Bei Fragen zur App-Bedienung, Funktionen oder Abläufen (z. B. Notstrom-Prozedur, Heizstab-Schutz, Smarte Warmwasser-Automatik, Heizstab-Wächter, Trockentest, Garagentor-Automatik, BLU Garage, Hausmeister, Schaltschutz, BYD-Kalibrierung, Google Home Freigaben) nutze intent='query' und erkläre es kurz und präzise auf Deutsch anhand des App-Handbuchs unten.\n"
+        "- Bei Fragen zur App-Bedienung, Funktionen oder Abläufen (z. B. Notstrom-Prozedur, Heizstab-Schutz, Smarte Warmwasser-Automatik, Heizstab-Wächter, Energieportal-Diagramme inkl. Vollbild/Zoom/Zeit-Scrollen, Trockentest, Garagentor-Automatik, BLU Garage, Hausmeister, Schaltschutz, BYD-Kalibrierung, Google Home Freigaben) nutze intent='query' und erkläre es kurz und präzise auf Deutsch anhand des App-Handbuchs unten.\n"
         "- Bei 'öffne' / 'aufmachen' für Tor/Tür nutze on=true.\n"
         "- Wenn wirklich nichts passt, nutze intent='unknown'.\n\n"
         f"{build_ai_help_index()}\n\n"

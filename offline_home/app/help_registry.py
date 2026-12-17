@@ -361,6 +361,10 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
             "kältekreis",
             "cop",
             "jaz",
+            "vollbild",
+            "zoom",
+            "scrollen",
+            "pinch",
         ],
         "sections": [
             {
@@ -371,6 +375,15 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
                     "<strong>Tageskurve mit BYD SoC (%):</strong> Die 5-Minuten-Tagesansicht zeigt PV, Hausverbrauch, BYD-Laden/-Entladen, Wattpilot 1+2 und Netzbezug auf der linken kW-Achse sowie durchgehend den grünen BYD-Ladezustand (0–100 %) auf der rechten Y-Achse.",
                     "<strong>Hover &amp; Finger-Scrubbing + Reinzoomen:</strong> Fahre mit Maus oder Finger über jeden Balken bzw. jede Kurve, um eine Detail-Box mit exakten Einzelwerten abzulesen; kurzes Antippen zoomt in den Tag hinein.",
                     "<strong>Ertragsformel (EUR) &amp; Tarife:</strong> Berechnet <code>(Eigenverbrauch × Bezugspreis) + (Einspeisung × Vergütung)</code> anhand konfigurierbarer Tarif-Zeiträume (im Bearbeitungsmodus über <em>💶 Tarife</em> pflegbar).",
+                ],
+            },
+            {
+                "heading": "🔍 Vollbild, Zoom &amp; Zeit-Scrollen (alle 5 Diagramme)",
+                "items": [
+                    "<strong>Vollbild umschalten:</strong> Doppelklick (Maus) bzw. Doppeltipp (Touch) auf jedes beliebige Diagramm — oder direkt über den kleinen Button <code>⛶</code> oben rechts am Chart; <code>×</code> oder <code>Esc</code> schließt die Vollbildansicht wieder.",
+                    "<strong>Stufenloser Zoom (1,0× bis 12×):</strong> Am Touchscreen mit <strong>2-Finger-Pinch</strong>, am PC mit dem <strong>Mausrad</strong> (auf den Cursor zentriert) sowie über die Kopfzeilen-Buttons <code>−</code> / <code>+</code> / <code>↺</code> (Tastatur: <code>+</code>, <code>-</code>, <code>0</code>). Leistungs-/Energie- und Temperatur-Y-Achsen skalieren sich dynamisch auf den sichtbaren Ausschnitt (BYD SoC und COP bleiben fest).",
+                    "<strong>Zeitliches Scrollen (Links/Rechts):</strong> Am Touchscreen <strong>kurz gedrückt halten</strong> (~300 ms, Haptik-Feedback + Hinweis <em>↔ Ziehen zum Scrollen</em>) und dann links/rechts ziehen; am PC <strong>Linksklick halten &amp; ziehen</strong>, Pfeiltasten <code>◀</code>/<code>▶</code> nutzen oder über den interaktiven <strong>Mini-Zeitbalken</strong> unten schieben.",
+                    "<strong>Nahtloser Periodenwechsel:</strong> Weiteres Ziehen über den linken bzw. rechten Diagrammrand hinaus blättert automatisch zum vorherigen/nächsten Tag, Monat, Jahr oder Berichtszeitraum.",
                 ],
             },
             {
