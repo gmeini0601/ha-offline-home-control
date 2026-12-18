@@ -6520,6 +6520,107 @@
     rerender();
   }
 
+  let detailConsumerMix = null;
+  let detailConsumerMixLoading = false;
+
+  async function fetchDetailConsumerMix() {
+    if (detailConsumerMixLoading) return;
+    detailConsumerMixLoading = true;
+    try {
+      const resp = await fetch("./api/energy/consumer-mix", { cache: "no-store" });
+      if (resp.ok) {
+        detailConsumerMix = await resp.json();
+        if (activeDetailDeviceId && elDetailBackdrop && !elDetailBackdrop.classList.contains("hidden")) {
+          const cur = devices.find((d) => d.id === activeDetailDeviceId);
+          if (cur) renderDetailModal(cur, { resetScroll: false });
+        }
+      }
+    } catch {
+      /* ignore network hiccup */
+    } finally {
+      detailConsumerMixLoading = false;
+    }
+  }
+
+  function renderDetailMixBarHtml(entry, label) {
+    const e = entry || {};
+    const tot = Number(e.total_kwh || 0);
+    const pvPct = Number(e.pv_pct || 0);
+    const bydPct = Number(e.byd_pct || 0);
+    const gridPct = Number(e.grid_pct || 0);
+    const fmtD = (v, d = 1) =>
+      Number(v || 0).toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d });
+    const digits = tot > 0 && tot < 1 ? 2 : 1;
+    if (tot <= 0.0005) {
+      return `
+        <div class="ep-mix-subblock">
+          <div class="ep-mix-row-head">
+            <span class="ep-mix-sublabel">${escapeHtml(label)}</span>
+            <strong class="ep-mix-total">0,0 kWh</strong>
+          </div>
+          <div class="ep-mix-bar is-empty"></div>
+        </div>
+      `;
+    }
+    return `
+      <div class="ep-mix-subblock">
+        <div class="ep-mix-row-head">
+          <span class="ep-mix-sublabel">${escapeHtml(label)}</span>
+          <strong class="ep-mix-total">${fmtD(tot, digits)} kWh</strong>
+        </div>
+        <div class="ep-mix-bar" title="PV ${pvPct}% · BYD ${bydPct}% · Netz ${gridPct}%">
+          ${pvPct > 0 ? `<div class="ep-mix-seg is-pv" style="width:${pvPct}%"></div>` : ""}
+          ${bydPct > 0 ? `<div class="ep-mix-seg is-byd" style="width:${bydPct}%"></div>` : ""}
+          ${gridPct > 0 ? `<div class="ep-mix-seg is-grid" style="width:${gridPct}%"></div>` : ""}
+        </div>
+        <div class="ep-mix-meta">
+          <span class="ep-mix-chip is-pv">☀️ PV ${fmtD(pvPct, 0)}% (${fmtD(e.pv_kwh, digits)} kWh)</span>
+          <span class="ep-mix-chip is-byd">🔋 BYD ${fmtD(bydPct, 0)}% (${fmtD(e.byd_kwh, digits)} kWh)</span>
+          <span class="ep-mix-chip is-grid">⚡ Netz ${fmtD(gridPct, 0)}% (${fmtD(e.grid_kwh, digits)} kWh)</span>
+        </div>
+        <div class="ep-mix-costs is-compact">
+          <span>Netzkosten: <strong>${fmtD(e.grid_cost_eur, 2)} €</strong></span>
+          <span>Ersparnis: <strong class="is-ok">${fmtD(e.savings_eur, 2)} €</strong></span>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDetailConsumerMixSection(consumerKey) {
+    const isWb = consumerKey === "wattpilot_1" || consumerKey === "wattpilot_2";
+    const title = isWb
+      ? "⚡ Stromherkunft (PV / BYD / Netz)"
+      : "⚡ Stromherkunft Heizung (inkl. Vitotrans)";
+    if (!detailConsumerMix) {
+      return `
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="detail-section-title">${title}</span>
+          </div>
+          <div class="ep-mix-meta">⏳ Lade Stromherkunft…</div>
+        </div>
+      `;
+    }
+    const todayEntry = (detailConsumerMix.today && detailConsumerMix.today.consumers && detailConsumerMix.today.consumers[consumerKey]) || {};
+    const monthEntry = (detailConsumerMix.month && detailConsumerMix.month.consumers && detailConsumerMix.month.consumers[consumerKey]) || {};
+    const sess = isWb && detailConsumerMix.wallbox_sessions ? detailConsumerMix.wallbox_sessions[consumerKey] : null;
+    const sessHtml =
+      sess && Number(sess.total_kwh || 0) > 0.0005
+        ? renderDetailMixBarHtml(sess, sess.active ? "⚡ Aktuelle Ladung" : "Letzte Ladung")
+        : "";
+    return `
+      <div class="detail-section ep-mix-detail">
+        <div class="detail-section-head">
+          <span class="detail-section-title">${title}</span>
+          <span class="detail-section-val">Proportional-Mix</span>
+        </div>
+        ${sessHtml}
+        ${renderDetailMixBarHtml(todayEntry, "Heute")}
+        ${renderDetailMixBarHtml(monthEntry, "Aktueller Monat")}
+      </div>
+    `;
+  }
+
   function openDetailModal(device) {
     if (!elDetailBackdrop || !device) return;
     if (device.type === "ha_caretaker") {
@@ -6568,6 +6669,15 @@
       haBackupSaving = false;
       fetchHaSystemData({ refresh: true });
       fetchHaBackupConfig({ refresh: true });
+    }
+    if (
+      device.type === "ha_wallbox" ||
+      (device.type === "ha_climate" &&
+        (hasCapability(device, "water_heater") ||
+          ex.compressor_on !== undefined ||
+          ex.cop_day !== undefined))
+    ) {
+      fetchDetailConsumerMix();
     }
     elDetailBackdrop.classList.remove("hidden");
     document.body.style.overflow = "hidden";
@@ -7760,10 +7870,14 @@
         nextTripKwh !== null && extra.entities && extra.entities.next_trip_charging;
       const nextTripActive = String(extra.mode || "").toLowerCase() === "next trip";
 
+      const wbKey = /wattpilot[_\s-]*2|\b2\b/.test(`${device.id || ""} ${device.name || ""}`.toLowerCase())
+        ? "wattpilot_2"
+        : "wattpilot_1";
       sections.push(`
         <div class="detail-kpi-grid">
           ${kpis.map((k) => `<div class="detail-kpi"><span class="detail-kpi-label">${escapeHtml(k.label)}</span><span class="detail-kpi-val">${escapeHtml(k.val)}</span></div>`).join("")}
         </div>
+        ${renderDetailConsumerMixSection(wbKey)}
         <div class="detail-section">
           <div class="detail-section-head">
             <span class="detail-section-title">Ladevorgang</span>
@@ -8152,6 +8266,9 @@
           ${opModeHtml}
         </div>
       `);
+      if (isVitocal) {
+        sections.push(renderDetailConsumerMixSection("vitocal"));
+      }
 
       // 4.2b Shelly BLU TRV Boost, Verknüpfte Sensoren/Automatik & Geräteeinstellungen
       if (isBluTrv) {

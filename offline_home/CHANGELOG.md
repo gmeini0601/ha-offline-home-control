@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.41.0
+- **Stromherkunft nach Verbraucher (PV / BYD / Netz) (`energy_db.py`, `energy_portal.py`, `main.py`, `energy_portal.js`, `app.js`):** 10-Sekunden-Proportional-Mix mit SQLite-Persistenz für **Wattpilot 1**, **Wattpilot 2** (inkl. laufender/letzter Ladesession), **Heizung (Vitocal + Vitotrans)** und **Rest-Haushalt** inkl. 3-Farben-Balken, Netzkosten & PV/BYD-Ersparnis im Solar.web-Klon, ViCare-Klon und den Geräte-Detailansichten (`/api/energy/consumer-mix`).
+- **Einklappbare ViCare Wochen-Zeitprogramme (`energy_portal.js`, `styles.css`):** Die Wochen-Zeitprogramme für Heizung & Warmwasser starten eingeklappt mit kompakter Sollwert-Zusammenfassung in der Kopfzeile und öffnen per Antippen.
+
 ## 1.40.0
 - **Diagramm-Vollbild, Zoom & Zeit-Scrollen (`energy_portal.js`, `styles.css`, `help_registry.py`):** Alle 5 Solar.web- & ViCare-Diagramme lassen sich per Doppelklick/Doppeltipp oder `⛶` ins Vollbild vergrößern, mit 2-Finger-Pinch bzw. Mausrad stufenlos zoomen (`1,0×–12×`), per Langdruck + Ziehen (Touch) bzw. Klicken & Ziehen (Maus) zeitlich scrollen, über Ränder hinweg weiterblättern und über den Mini-Zeitbalken steuern.
 

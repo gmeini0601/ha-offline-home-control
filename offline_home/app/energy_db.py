@@ -274,6 +274,30 @@ class EnergyHistoryDB:
                         status TEXT NOT NULL,
                         details_json TEXT NOT NULL DEFAULT '{}'
                     );
+
+                    CREATE TABLE IF NOT EXISTS consumer_source_daily (
+                        date TEXT NOT NULL,
+                        consumer TEXT NOT NULL,
+                        pv_kwh REAL NOT NULL DEFAULT 0.0,
+                        byd_kwh REAL NOT NULL DEFAULT 0.0,
+                        grid_kwh REAL NOT NULL DEFAULT 0.0,
+                        total_kwh REAL NOT NULL DEFAULT 0.0,
+                        updated_at TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY (date, consumer)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_consumer_source_date ON consumer_source_daily(date);
+
+                    CREATE TABLE IF NOT EXISTS wallbox_sessions (
+                        consumer TEXT PRIMARY KEY,
+                        active INTEGER NOT NULL DEFAULT 0,
+                        started_at TEXT NOT NULL DEFAULT '',
+                        ended_at TEXT NOT NULL DEFAULT '',
+                        pv_kwh REAL NOT NULL DEFAULT 0.0,
+                        byd_kwh REAL NOT NULL DEFAULT 0.0,
+                        grid_kwh REAL NOT NULL DEFAULT 0.0,
+                        total_kwh REAL NOT NULL DEFAULT 0.0,
+                        updated_at TEXT NOT NULL DEFAULT ''
+                    );
                     """
                 )
                 for tbl, col, cdef in (
@@ -1909,6 +1933,345 @@ class EnergyHistoryDB:
             "total_stats": total_stats,
         }
 
+    # ── Consumer Source Mix & Wallbox Sessions (v1.41.0) ──────────────────────
+
+    CONSUMER_KEYS: tuple[str, ...] = ("wattpilot_1", "wattpilot_2", "vitocal", "rest_house")
+    CONSUMER_META: dict[str, dict[str, str]] = {
+        "wattpilot_1": {"label": "Wattpilot 1", "icon": "🔌"},
+        "wattpilot_2": {"label": "Wattpilot 2", "icon": "🔌"},
+        "vitocal": {
+            "label": "Heizung (Vitocal + Vitotrans)",
+            "icon": "🔥",
+            "note": "Smart Meter Heizung inkl. Frischwassermodul Vitotrans & Zirkulation",
+        },
+        "rest_house": {"label": "Rest-Haushalt", "icon": "🏠"},
+    }
+
+    @staticmethod
+    def _format_mix_entry(
+        *,
+        pv_kwh: float,
+        byd_kwh: float,
+        grid_kwh: float,
+        grid_cost_eur: float,
+        savings_eur: float,
+        meta: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        pv = max(0.0, float(pv_kwh or 0.0))
+        byd = max(0.0, float(byd_kwh or 0.0))
+        grid = max(0.0, float(grid_kwh or 0.0))
+        tot = pv + byd + grid
+        if tot > 1e-6:
+            pv_pct = round((pv / tot) * 100.0, 1)
+            byd_pct = round((byd / tot) * 100.0, 1)
+            grid_pct = round(max(0.0, 100.0 - pv_pct - byd_pct), 1)
+        else:
+            pv_pct = 0.0
+            byd_pct = 0.0
+            grid_pct = 0.0
+        cost = round(max(0.0, float(grid_cost_eur or 0.0)), 2)
+        sav = round(max(0.0, float(savings_eur or 0.0)), 2)
+        eff = round(cost / tot, 4) if tot > 0.001 else 0.0
+        out: dict[str, Any] = {
+            "pv_kwh": round(pv, 3),
+            "byd_kwh": round(byd, 3),
+            "grid_kwh": round(grid, 3),
+            "total_kwh": round(tot, 3),
+            "pv_pct": pv_pct,
+            "byd_pct": byd_pct,
+            "grid_pct": grid_pct,
+            "grid_cost_eur": cost,
+            "savings_eur": sav,
+            "effective_eur_kwh": eff,
+        }
+        if meta:
+            out["label"] = meta.get("label", "")
+            out["icon"] = meta.get("icon", "")
+            if meta.get("note"):
+                out["note"] = meta["note"]
+        return out
+
+    def add_consumer_source_deltas(
+        self,
+        date_local: str,
+        deltas: dict[str, dict[str, float]],
+    ) -> int:
+        """Atomically increment daily PV/BYD/Grid kWh counters per consumer."""
+        d = str(date_local or "").strip()[:10]
+        if len(d) != 10 or not deltas:
+            return 0
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows: list[tuple[str, str, float, float, float, float, str]] = []
+        for consumer, vals in deltas.items():
+            if consumer not in self.CONSUMER_KEYS or not isinstance(vals, dict):
+                continue
+            pv = max(0.0, float(vals.get("pv_kwh") or 0.0))
+            byd = max(0.0, float(vals.get("byd_kwh") or 0.0))
+            grid = max(0.0, float(vals.get("grid_kwh") or 0.0))
+            tot = pv + byd + grid
+            if tot <= 1e-9:
+                continue
+            rows.append((d, consumer, pv, byd, grid, tot, now_iso))
+        if not rows:
+            return 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.executemany(
+                    """
+                    INSERT INTO consumer_source_daily (
+                        date, consumer, pv_kwh, byd_kwh, grid_kwh, total_kwh, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(date, consumer) DO UPDATE SET
+                        pv_kwh = consumer_source_daily.pv_kwh + excluded.pv_kwh,
+                        byd_kwh = consumer_source_daily.byd_kwh + excluded.byd_kwh,
+                        grid_kwh = consumer_source_daily.grid_kwh + excluded.grid_kwh,
+                        total_kwh = consumer_source_daily.total_kwh + excluded.total_kwh,
+                        updated_at = excluded.updated_at
+                    """,
+                    rows,
+                )
+                conn.commit()
+                return len(rows)
+            finally:
+                conn.close()
+
+    def query_consumer_source(
+        self,
+        range_kind: str = "day",
+        ref_date: str | None = None,
+        tariffs: list[dict[str, Any]] | None = None,
+        pending_today: dict[str, dict[str, float]] | None = None,
+        today_str: str | None = None,
+    ) -> dict[str, Any]:
+        """Aggregate PV/BYD/Grid kWh, % shares, grid costs and PV/BYD savings per consumer."""
+        t_str = (today_str or datetime.now(BERLIN_TZ).strftime("%Y-%m-%d"))[:10]
+        rk = (range_kind or "day").strip().lower()
+        if rk not in ("day", "month", "year", "total"):
+            rk = "day"
+        ref = str(ref_date or t_str).strip()
+        t_list = tariffs if tariffs is not None else self.list_tariffs()
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                if rk == "day":
+                    key = ref[:10]
+                    rows = conn.execute(
+                        "SELECT date, consumer, pv_kwh, byd_kwh, grid_kwh FROM consumer_source_daily WHERE date = ?",
+                        (key,),
+                    ).fetchall()
+                    include_today = key == t_str
+                elif rk == "month":
+                    key = ref[:7]
+                    rows = conn.execute(
+                        "SELECT date, consumer, pv_kwh, byd_kwh, grid_kwh FROM consumer_source_daily WHERE date LIKE ?",
+                        (f"{key}%",),
+                    ).fetchall()
+                    include_today = key == t_str[:7]
+                elif rk == "year":
+                    key = ref[:4]
+                    rows = conn.execute(
+                        "SELECT date, consumer, pv_kwh, byd_kwh, grid_kwh FROM consumer_source_daily WHERE date LIKE ?",
+                        (f"{key}%",),
+                    ).fetchall()
+                    include_today = key == t_str[:4]
+                else:
+                    key = "total"
+                    rows = conn.execute(
+                        "SELECT date, consumer, pv_kwh, byd_kwh, grid_kwh FROM consumer_source_daily"
+                    ).fetchall()
+                    include_today = True
+                first_row = conn.execute(
+                    "SELECT MIN(date) AS first_date FROM consumer_source_daily"
+                ).fetchone()
+                first_date = first_row["first_date"] if first_row else None
+            finally:
+                conn.close()
+
+        acc: dict[str, dict[str, float]] = {
+            c: {"pv": 0.0, "byd": 0.0, "grid": 0.0, "cost": 0.0, "sav": 0.0}
+            for c in self.CONSUMER_KEYS
+        }
+        tariff_cache: dict[str, float] = {}
+
+        def _imp_rate(d_iso: str) -> float:
+            if d_iso not in tariff_cache:
+                imp_p, _ = lookup_tariff_for_date(d_iso, t_list)
+                tariff_cache[d_iso] = imp_p
+            return tariff_cache[d_iso]
+
+        for r in rows:
+            c = str(r["consumer"] or "")
+            if c not in acc:
+                continue
+            d_iso = str(r["date"] or t_str)[:10]
+            pv = max(0.0, float(r["pv_kwh"] or 0.0))
+            byd = max(0.0, float(r["byd_kwh"] or 0.0))
+            grid = max(0.0, float(r["grid_kwh"] or 0.0))
+            rate = _imp_rate(d_iso)
+            acc[c]["pv"] += pv
+            acc[c]["byd"] += byd
+            acc[c]["grid"] += grid
+            acc[c]["cost"] += grid * rate
+            acc[c]["sav"] += (pv + byd) * rate
+
+        if include_today and pending_today:
+            rate_today = _imp_rate(t_str)
+            for c, vals in pending_today.items():
+                if c not in acc or not isinstance(vals, dict):
+                    continue
+                pv = max(0.0, float(vals.get("pv_kwh") or 0.0))
+                byd = max(0.0, float(vals.get("byd_kwh") or 0.0))
+                grid = max(0.0, float(vals.get("grid_kwh") or 0.0))
+                if pv + byd + grid <= 1e-9:
+                    continue
+                acc[c]["pv"] += pv
+                acc[c]["byd"] += byd
+                acc[c]["grid"] += grid
+                acc[c]["cost"] += grid * rate_today
+                acc[c]["sav"] += (pv + byd) * rate_today
+                if first_date is None:
+                    first_date = t_str
+
+        consumers: dict[str, dict[str, Any]] = {}
+        tot_pv = tot_byd = tot_grid = tot_cost = tot_sav = 0.0
+        for c in self.CONSUMER_KEYS:
+            a = acc[c]
+            tot_pv += a["pv"]
+            tot_byd += a["byd"]
+            tot_grid += a["grid"]
+            tot_cost += a["cost"]
+            tot_sav += a["sav"]
+            consumers[c] = self._format_mix_entry(
+                pv_kwh=a["pv"],
+                byd_kwh=a["byd"],
+                grid_kwh=a["grid"],
+                grid_cost_eur=a["cost"],
+                savings_eur=a["sav"],
+                meta=self.CONSUMER_META.get(c),
+            )
+
+        total_entry = self._format_mix_entry(
+            pv_kwh=tot_pv,
+            byd_kwh=tot_byd,
+            grid_kwh=tot_grid,
+            grid_cost_eur=tot_cost,
+            savings_eur=tot_sav,
+            meta={"label": "Gesamt", "icon": "⚡"},
+        )
+        return {
+            "range": rk,
+            "ref_date": key,
+            "model": "proportional",
+            "first_date": first_date,
+            "has_data": total_entry["total_kwh"] > 0.0,
+            "consumers": consumers,
+            "total": total_entry,
+        }
+
+    def upsert_wallbox_session(self, consumer: str, session: dict[str, Any]) -> None:
+        if consumer not in ("wattpilot_1", "wattpilot_2") or not isinstance(session, dict):
+            return
+        pv = max(0.0, float(session.get("pv_kwh") or 0.0))
+        byd = max(0.0, float(session.get("byd_kwh") or 0.0))
+        grid = max(0.0, float(session.get("grid_kwh") or 0.0))
+        tot = pv + byd + grid
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO wallbox_sessions (
+                        consumer, active, started_at, ended_at,
+                        pv_kwh, byd_kwh, grid_kwh, total_kwh, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(consumer) DO UPDATE SET
+                        active = excluded.active,
+                        started_at = excluded.started_at,
+                        ended_at = excluded.ended_at,
+                        pv_kwh = excluded.pv_kwh,
+                        byd_kwh = excluded.byd_kwh,
+                        grid_kwh = excluded.grid_kwh,
+                        total_kwh = excluded.total_kwh,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        consumer,
+                        1 if session.get("active") else 0,
+                        str(session.get("started_at") or ""),
+                        str(session.get("ended_at") or ""),
+                        pv,
+                        byd,
+                        grid,
+                        tot,
+                        now_iso,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_wallbox_sessions(
+        self,
+        tariffs: list[dict[str, Any]] | None = None,
+        pending_sessions: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        t_list = tariffs if tariffs is not None else self.list_tariffs()
+        today_str = datetime.now(BERLIN_TZ).strftime("%Y-%m-%d")
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT consumer, active, started_at, ended_at, pv_kwh, byd_kwh, grid_kwh, total_kwh, updated_at "
+                    "FROM wallbox_sessions"
+                ).fetchall()
+            finally:
+                conn.close()
+        raw_map: dict[str, dict[str, Any]] = {str(r["consumer"]): dict(r) for r in rows}
+        if pending_sessions:
+            for c, s in pending_sessions.items():
+                if c in ("wattpilot_1", "wattpilot_2") and isinstance(s, dict):
+                    raw_map[c] = dict(s)
+
+        out: dict[str, dict[str, Any]] = {}
+        for c in ("wattpilot_1", "wattpilot_2"):
+            s = raw_map.get(c)
+            if not s:
+                out[c] = {
+                    "consumer": c,
+                    "active": False,
+                    "started_at": "",
+                    "ended_at": "",
+                    **self._format_mix_entry(
+                        pv_kwh=0.0, byd_kwh=0.0, grid_kwh=0.0, grid_cost_eur=0.0, savings_eur=0.0
+                    ),
+                }
+                continue
+            d_ref = str(s.get("started_at") or today_str)[:10]
+            if len(d_ref) != 10:
+                d_ref = today_str
+            imp_p, _ = lookup_tariff_for_date(d_ref, t_list)
+            pv = max(0.0, float(s.get("pv_kwh") or 0.0))
+            byd = max(0.0, float(s.get("byd_kwh") or 0.0))
+            grid = max(0.0, float(s.get("grid_kwh") or 0.0))
+            entry = self._format_mix_entry(
+                pv_kwh=pv,
+                byd_kwh=byd,
+                grid_kwh=grid,
+                grid_cost_eur=grid * imp_p,
+                savings_eur=(pv + byd) * imp_p,
+            )
+            out[c] = {
+                "consumer": c,
+                "active": bool(s.get("active")),
+                "started_at": str(s.get("started_at") or ""),
+                "ended_at": str(s.get("ended_at") or ""),
+                **entry,
+            }
+        return out
+
     # ── Status & Diagnostics ──────────────────────────────────────────────────
 
     def stats_overview(self) -> dict[str, Any]:
@@ -1926,6 +2289,7 @@ class EnergyHistoryDB:
                     ("vitocal_yearly", "year"),
                     ("vitocal_timeseries", "period_key"),
                     ("outdoor_hourly", "date_local"),
+                    ("consumer_source_daily", "date"),
                 ):
                     r = conn.execute(
                         f"SELECT COUNT(*) AS cnt, MIN({col}) AS first_k, MAX({col}) AS last_k FROM {tbl}"

@@ -458,7 +458,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
     async def _energy_sampler_loop() -> None:
         # Initial brief wait so HA states & Fronius cache are warm
-        await asyncio.sleep(15)
+        await asyncio.sleep(10)
+        tick = 0
         while True:
             try:
                 ha_states = state_map_from(runtime.controllers._last_ha_states)
@@ -468,14 +469,19 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                         if raw_st:
                             runtime.controllers._last_ha_states = raw_st
                             ha_states = state_map_from(raw_st)
-                runtime.energy_portal.sample_live_5min(
+                runtime.energy_portal.integrate_consumer_sources(
                     ha_states, runtime.controllers.latest_energy
                 )
+                if tick % 6 == 0:
+                    runtime.energy_portal.sample_live_5min(
+                        ha_states, runtime.controllers.latest_energy
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
-                logger.debug("Energy 5-Min Sampler Fehler: %s", exc)
-            await asyncio.sleep(60)
+                logger.debug("Energy Sampler Fehler: %s", exc)
+            tick += 1
+            await asyncio.sleep(10)
 
     async def _daily_backup_loop() -> None:
         await asyncio.sleep(45)
@@ -584,6 +590,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                         await t
                     except asyncio.CancelledError:
                         pass
+            try:
+                runtime.energy_portal.flush_consumer_sources()
+            except Exception:
+                pass
             await runtime.ha_system.stop()
             await runtime.ha_events.stop()
             await runtime.recorder.stop()
@@ -866,6 +876,16 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         return runtime.energy_portal.build_solar_payload(
             state_map=ha_states,
             latest_energy=runtime.controllers.latest_energy,
+            range_kind=range,
+            ref_date=date,
+        )
+
+    @application.get("/api/energy/consumer-mix")
+    async def get_energy_consumer_mix(
+        range: str = "day",  # noqa: A002
+        date: str | None = None,
+    ) -> dict[str, Any]:
+        return runtime.energy_portal.build_consumer_mix_payload(
             range_kind=range,
             ref_date=date,
         )

@@ -11952,3 +11952,221 @@ html[data-theme="light"] .ep-fs-footer {
     gap: 6px;
   }
 }
+
+/* ============================================================================
+   v1.41.0: Stromherkunft nach Verbraucher (PV/BYD/Netz) & Einklappbare Zeitprogramme
+   ============================================================================ */
+
+.ep-mix-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ep-mix-row {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+}
+
+html[data-theme="light"] .ep-mix-row {
+  background: #f8fafc;
+}
+
+.ep-mix-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.ep-mix-name {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ep-mix-sublabel {
+  font-size: 0.8rem;
+  font-weight: 650;
+  color: var(--text-secondary);
+}
+
+.ep-mix-total {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ep-mix-note {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.ep-mix-bar {
+  display: flex;
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.18);
+  margin: 4px 0 6px;
+}
+
+.ep-mix-bar.is-empty {
+  height: 6px;
+  opacity: 0.55;
+}
+
+.ep-mix-seg {
+  height: 100%;
+  transition: width 0.25s ease;
+}
+
+.ep-mix-seg.is-pv {
+  background: linear-gradient(90deg, #facc15, #22c55e);
+}
+
+.ep-mix-seg.is-byd {
+  background: #38bdf8;
+}
+
+.ep-mix-seg.is-grid {
+  background: #f87171;
+}
+
+.ep-mix-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ep-mix-chip.is-pv {
+  color: #4ade80;
+}
+
+.ep-mix-chip.is-byd {
+  color: #38bdf8;
+}
+
+.ep-mix-chip.is-grid {
+  color: #fca5a5;
+}
+
+html[data-theme="light"] .ep-mix-chip.is-pv {
+  color: #15803d;
+}
+
+html[data-theme="light"] .ep-mix-chip.is-byd {
+  color: #0369a1;
+}
+
+html[data-theme="light"] .ep-mix-chip.is-grid {
+  color: #b91c1c;
+}
+
+.ep-mix-costs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle);
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ep-mix-costs.is-compact {
+  margin-top: 4px;
+  padding-top: 4px;
+  font-size: 0.73rem;
+}
+
+.ep-mix-costs .is-ok {
+  color: #4ade80;
+}
+
+html[data-theme="light"] .ep-mix-costs .is-ok {
+  color: #15803d;
+}
+
+.ep-mix-eff {
+  color: var(--text-muted);
+}
+
+.ep-mix-session {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+}
+
+.ep-mix-session-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ep-mix-subblock {
+  padding: 8px 0;
+}
+
+.ep-mix-subblock + .ep-mix-subblock {
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Einklappbare ViCare Wochen-Zeitprogramme */
+.ep-sched-card.is-collapsed .ep-sched-head {
+  margin-bottom: 0;
+}
+
+.ep-sched-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ep-sched-chev {
+  flex: 0 0 auto;
+  font-size: 0.95rem;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  transition: transform 0.15s ease;
+}
+
+.ep-sched-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ep-sched-summary {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: normal;
+}
+

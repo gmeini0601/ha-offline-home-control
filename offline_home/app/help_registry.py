@@ -341,7 +341,7 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
         "intro": (
             "Ersetzt Fronius Solar.web Premium (100 % lokal) und Viessmann ViCare (aktuell Cloud, "
             "per 1-Klick bereit für lokalen USB-CAN / open3e) direkt in Offline Home Control — "
-            "inklusive Langzeit-Historie ab 2022 und lokaler 5-Minuten-Aufzeichnung in "
+            "inklusive Stromherkunft pro Verbraucher (PV / BYD / Netz), Langzeit-Historie ab 2022 und lokaler 5-Minuten-Aufzeichnung in "
             "<code>/share/cloud-backup/energy_history.db</code>."
         ),
         "keywords": [
@@ -365,6 +365,11 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
             "zoom",
             "scrollen",
             "pinch",
+            "stromherkunft",
+            "strommix",
+            "ladesession",
+            "zeitprogramm",
+            "vitotrans",
         ],
         "sections": [
             {
@@ -375,6 +380,7 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
                     "<strong>Tageskurve mit BYD SoC (%):</strong> Die 5-Minuten-Tagesansicht zeigt PV, Hausverbrauch, BYD-Laden/-Entladen, Wattpilot 1+2 und Netzbezug auf der linken kW-Achse sowie durchgehend den grünen BYD-Ladezustand (0–100 %) auf der rechten Y-Achse.",
                     "<strong>Hover &amp; Finger-Scrubbing + Reinzoomen:</strong> Fahre mit Maus oder Finger über jeden Balken bzw. jede Kurve, um eine Detail-Box mit exakten Einzelwerten abzulesen; kurzes Antippen zoomt in den Tag hinein.",
                     "<strong>Ertragsformel (EUR) &amp; Tarife:</strong> Berechnet <code>(Eigenverbrauch × Bezugspreis) + (Einspeisung × Vergütung)</code> anhand konfigurierbarer Tarif-Zeiträume (im Bearbeitungsmodus über <em>💶 Tarife</em> pflegbar).",
+                    "<strong>⚡ Stromherkunft nach Verbraucher (PV / BYD / Netz):</strong> Berechnet alle 10 Sek. per proportionalem Haus-Strommix den Anteil aus ☀️ PV direkt, 🔋 BYD-Entladung und ⚡ Netzbezug für <em>Wattpilot 1</em>, <em>Wattpilot 2</em> (inkl. aktueller/letzter Ladesession), <em>Heizung (Vitocal + Vitotrans)</em> und <em>Rest-Haushalt</em> — inkl. Netzkosten &amp; Ersparnis in € für Tag, Monat, Jahr und Gesamt.",
                 ],
             },
             {
@@ -391,7 +397,8 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
                 "items": [
                     "<strong>Live-Status &amp; Kältekreis:</strong> Verdichterstatus/-stunden, elektrische &amp; thermische Leistung, Live-/Tages-COP, SCOP/JAZ, Vorlauf/Rücklauf/ΔT/Puffer/Warmwasser, Volumenstrom, Druck, Pumpenmodulation, Heizstab-Status sowie einklappbare Kältekreis-Diagnose (Heißgas, Sauggas, Verdampfer, Inverter).",
                     "<strong>Schnellsteuerung (Bearbeitungsmodus):</strong> Betriebsmodus, Heizkreis-Soll, Warmwasser-Soll, Warmwasser-Betriebsart (Standard <em>Eco</em> – Heizstab aus) und Einmalige Warmwasser-Aufladung (Boost Start/Stopp). Im ViCare-Cloud-Betrieb zeigt ein <em>⏳ Cloud-Sync läuft…</em>-Badge den optimistisch übernommenen Zielwert bis zur Cloud-Bestätigung.",
-                    "<strong>🗓️ Wochen-Zeitprogramme, Hysterese &amp; Hygiene:</strong> Vollständige 7-Tage-Zeitleisten (Mo–So, 10-Min-Raster, max. 4 Fenster/Tag) für Heizung (<em>Reduziert</em> / <em>Normal</em> / <em>Komfort</em>) und Warmwasser inkl. <em>Tag kopieren</em>, <em>Zeitprogramm für Heizkreis übernehmen</em>, Einschalt-/Ausschalt-Hysterese sowie Legionellen-Hygieneprogramm (wöchentlich/täglich &amp; Zieltemperatur).",
+                    "<strong>🗓️ Einklappbare Wochen-Zeitprogramme, Hysterese &amp; Hygiene:</strong> Startet kompakt eingeklappt mit Sollwert-Zusammenfassung in der Kopfzeile und öffnet per Antippen die 7-Tage-Zeitleisten (Mo–So, 10-Min-Raster, max. 4 Fenster/Tag) für Heizung (<em>Reduziert</em> / <em>Normal</em> / <em>Komfort</em>) und Warmwasser inkl. <em>Tag kopieren</em>, <em>Zeitprogramm für Heizkreis übernehmen</em>, Hysterese sowie Legionellen-Hygieneprogramm.",
+                    "<strong>⚡ Stromherkunft Heizung (Smart Meter inkl. Vitotrans):</strong> Zeigt für den gewählten Zeitraum (Tag/Monat/Jahr/Gesamt) die genaue PV/BYD/Netz-Aufteilung samt Netzkosten und Ersparnis auf Basis des Heizungs-Smart-Meters (Vitocal + Frischwassermodul Vitotrans &amp; Zirkulation).",
                     "<strong>📊 Erweiterte Berichte (Energie vs. Außentemperatur):</strong> Freie Von–Bis-Zeitspanne ab <code>21.09.2023</code> in 5 Granularitäten (Stündlich / Täglich / Wöchentlich / Monatlich / Jährlich) — korreliert Strom- bzw. Wärmebalken mit dem schattierten Außentemperatur-Band (Max, Ø gestrichelt, Min °C) sowie Gesamtwerten vs. aktueller Ansicht.",
                     "<strong>Nahtloser CAN-Bus-Wechsel (open3e):</strong> Über <em>⚙️ Quelle</em> kann nach Einbau des USB-CAN-Adapters von <em>ViCare Cloud</em> auf <em>Lokal CAN (open3e / MQTT)</em> umgestellt werden, ohne Charts oder Historie zu verlieren.",
                 ],
@@ -676,6 +683,8 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
             "hysterese",
             "hygieneprogramm",
             "heizstab-wächter",
+            "stromherkunft",
+            "vitotrans",
         ],
         "blocks": [
             {
@@ -684,6 +693,7 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
                     "<strong>Raum-Soll &amp; Programme:</strong> Wechsel zwischen <em>Komfort</em>, <em>Normal</em> und <em>Reduziert</em>; Betriebsart <em>Heizen</em> oder <em>Standby</em>.",
                     "<strong>Steigung (0,2–3,5):</strong> Bestimmt, wie stark die Vorlauftemperatur bei fallender Außentemperatur ansteigt.",
                     "<strong>Niveau (−13 bis +40 K):</strong> Hebt oder senkt die gesamte Heizkurve gleichmäßig über alle Außentemperaturen an.",
+                    "<strong>⚡ Stromherkunft Heizung (inkl. Vitotrans):</strong> Zeigt direkt im Detail-Sheet für Heute &amp; Monat die PV/BYD/Netz-Aufteilung samt Netzkosten und Ersparnis (über den Heizungs-Smart-Meter inkl. Frischwassermodul &amp; Zirkulation).",
                 ],
             },
             {
@@ -790,6 +800,9 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
             "next trip",
             "phasen",
             "überschuss",
+            "stromherkunft",
+            "ladesession",
+            "kosten",
         ],
         "blocks": [
             {
@@ -798,6 +811,7 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
                     "<strong>Standard:</strong> Lädt direkt mit der eingestellten Stromstärke bis zum Ziel.",
                     "<strong>Eco (PV-Überschuss):</strong> Nutzt bevorzugt kostenlosen Solarstrom vom Dach bzw. günstige Phasen.",
                     "<strong>Next Trip:</strong> Plant die gewünschte Energiemenge (kWh) pünktlich zur eingestellten Abfahrtszeit.",
+                    "<strong>⚡ Stromherkunft (PV / BYD / Netz):</strong> Zeigt für die aktuelle/letzte Ladung sowie Heute &amp; Monat, wie viel Strom direkt von der PV, aus dem BYD-Speicher oder aus dem Netz kam — inkl. Netzkosten und Ersparnis in €.",
                 ],
             },
             {

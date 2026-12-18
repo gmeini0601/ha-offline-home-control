@@ -65,6 +65,7 @@
     loading: false,
     ctrlBusy: false,
     schedData: null,
+    schedOpen: false, // standardmäßig eingeklappt (v1.41.0)
     schedTab: "heating", // "heating" | "dhw"
     schedLoading: false,
     schedBusy: false,
@@ -2242,6 +2243,128 @@
     `;
   }
 
+  // ── Stromherkunft nach Verbraucher (PV / BYD / Netz) – v1.41.0 ────────────
+
+  function renderMixBar(entry, { compact = false } = {}) {
+    const e = entry || {};
+    const tot = Number(e.total_kwh || 0);
+    const pvPct = Number(e.pv_pct || 0);
+    const bydPct = Number(e.byd_pct || 0);
+    const gridPct = Number(e.grid_pct || 0);
+    const pvKwh = Number(e.pv_kwh || 0);
+    const bydKwh = Number(e.byd_kwh || 0);
+    const gridKwh = Number(e.grid_kwh || 0);
+    const cost = Number(e.grid_cost_eur || 0);
+    const sav = Number(e.savings_eur || 0);
+
+    if (tot <= 0.0005) {
+      return `
+        <div class="ep-mix-bar is-empty"></div>
+        <div class="ep-mix-meta">Noch kein Verbrauch in diesem Zeitraum erfasst.</div>
+      `;
+    }
+
+    const digits = tot < 1 ? 2 : 1;
+    return `
+      <div class="ep-mix-bar" title="PV ${pvPct}% · BYD ${bydPct}% · Netz ${gridPct}%">
+        ${pvPct > 0 ? `<div class="ep-mix-seg is-pv" style="width:${pvPct}%"></div>` : ""}
+        ${bydPct > 0 ? `<div class="ep-mix-seg is-byd" style="width:${bydPct}%"></div>` : ""}
+        ${gridPct > 0 ? `<div class="ep-mix-seg is-grid" style="width:${gridPct}%"></div>` : ""}
+      </div>
+      <div class="ep-mix-meta">
+        <span class="ep-mix-chip is-pv">☀️ PV ${fmtNum(pvPct, 0)}% (${fmtKwh(pvKwh, digits)})</span>
+        <span class="ep-mix-chip is-byd">🔋 BYD ${fmtNum(bydPct, 0)}% (${fmtKwh(bydKwh, digits)})</span>
+        <span class="ep-mix-chip is-grid">⚡ Netz ${fmtNum(gridPct, 0)}% (${fmtKwh(gridKwh, digits)})</span>
+      </div>
+      <div class="ep-mix-costs${compact ? " is-compact" : ""}">
+        <span>Netzkosten: <strong>${esc(fmtEur(cost))}</strong></span>
+        <span>Ersparnis (PV+BYD): <strong class="is-ok">${esc(fmtEur(sav))}</strong></span>
+        ${e.effective_eur_kwh > 0 ? `<span class="ep-mix-eff">Ø ${fmtNum(e.effective_eur_kwh * 100, 1)} ct/kWh</span>` : ""}
+      </div>
+    `;
+  }
+
+  function renderWallboxSessionSubrow(sess) {
+    if (!sess || Number(sess.total_kwh || 0) <= 0.0005) return "";
+    const statusBadge = sess.active
+      ? `<span class="caretaker-pill is-ok">⚡ Aktive Ladung</span>`
+      : `<span class="caretaker-pill is-neutral">Letzte Ladung</span>`;
+    const digits = Number(sess.total_kwh) < 1 ? 2 : 1;
+    return `
+      <div class="ep-mix-session">
+        <div class="ep-mix-session-head">
+          ${statusBadge}
+          <strong>${esc(fmtKwh(sess.total_kwh, digits))}</strong>
+          <span>☀️ ${fmtNum(sess.pv_pct, 0)}% · 🔋 ${fmtNum(sess.byd_pct, 0)}% · ⚡ ${fmtNum(sess.grid_pct, 0)}%</span>
+          <span>(${esc(fmtEur(sess.grid_cost_eur))} Netz · ${esc(fmtEur(sess.savings_eur))} gespart)</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderConsumerMixCard(cmix, sessions, periodLabel) {
+    const consumers = (cmix && cmix.consumers) || {};
+    const order = ["wattpilot_1", "wattpilot_2", "vitocal", "rest_house"];
+    const firstDate = cmix && cmix.first_date ? cmix.first_date : null;
+    const rowsHtml = order
+      .map((key) => {
+        const entry = consumers[key] || {};
+        const tot = Number(entry.total_kwh || 0);
+        const digits = tot > 0 && tot < 1 ? 2 : 1;
+        const sessHtml =
+          (key === "wattpilot_1" || key === "wattpilot_2") && sessions && sessions[key]
+            ? renderWallboxSessionSubrow(sessions[key])
+            : "";
+        return `
+          <div class="ep-mix-row">
+            <div class="ep-mix-row-head">
+              <span class="ep-mix-name">${esc(entry.icon || "⚡")} ${esc(entry.label || key)}</span>
+              <strong class="ep-mix-total">${esc(fmtKwh(tot, digits))}</strong>
+            </div>
+            ${entry.note ? `<div class="ep-mix-note">${esc(entry.note)}</div>` : ""}
+            ${renderMixBar(entry)}
+            ${sessHtml}
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="detail-section ep-card ep-mix-card">
+        <div class="detail-section-head">
+          <span class="detail-section-title">⚡ Stromherkunft nach Verbraucher (${esc(periodLabel)})</span>
+          <span class="caretaker-pill is-neutral" title="Proportionaler Strommix aus Live-PV, BYD-Entladung und Netzbezug (10-Sek.-Integration)">Proportional-Mix</span>
+        </div>
+        <div class="ep-mix-list">
+          ${rowsHtml}
+        </div>
+        <div class="ep-muted-note" style="margin-top:8px">
+          ℹ️ Berechnung alle 10 Sek. nach aktuellem Haus-Strommix (☀️ PV direkt · 🔋 BYD-Entladung · ⚡ Netzbezug).
+          ${firstDate ? `Erfassung aktiv seit ${esc(firstDate)}.` : "Erfassung startet ab sofort."}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderVitocalMixCard(emix, periodLabel) {
+    const e = emix || {};
+    const tot = Number(e.total_kwh || 0);
+    const digits = tot > 0 && tot < 1 ? 2 : 1;
+    return `
+      <div class="detail-section ep-card ep-mix-card">
+        <div class="detail-section-head">
+          <span class="detail-section-title">⚡ Stromherkunft Heizung (${esc(periodLabel)})</span>
+          <strong class="ep-mix-total">${esc(fmtKwh(tot, digits))}</strong>
+        </div>
+        <div class="ep-mix-note">Smart Meter Heizung (Vitocal 250-A inkl. Frischwassermodul Vitotrans &amp; Zirkulation)</div>
+        ${renderMixBar(e, { compact: true })}
+        <div class="ep-muted-note" style="margin-top:6px">
+          ℹ️ Proportionaler Strommix (10-Sek.-Integration)${e.first_date ? ` · aktiv seit ${esc(e.first_date)}` : ""}.
+        </div>
+      </div>
+    `;
+  }
+
   // ── Solar.web Tab Renderer ────────────────────────────────────────────────
 
   function renderSolarTab() {
@@ -2439,6 +2562,8 @@
         ${chartHtml}
         ${yearsTableHtml}
       </div>
+
+      ${renderConsumerMixCard(data.consumer_mix, data.wallbox_sessions, ep.solarRange === "total" ? "Gesamt" : formatPeriodLabel(ep.solarDate, ep.solarRange))}
 
       ${renderBackupCard()}
     `;
@@ -2864,19 +2989,31 @@
 
     const syncKey = kind === "heating" ? "heating_schedule" : "dhw_schedule";
     const isDirty = Boolean(ep.schedDirty[kind]);
+    const anyDirty = Boolean(ep.schedDirty.heating || ep.schedDirty.dhw || ep.hygieneDirty);
     const resetConfirmActive = ep.schedConfirmReset === kind;
+    const isOpen = Boolean(ep.schedOpen);
+    const summaryText = `Heizung ${redTemp}/${normTemp}/${comfTemp} °C · WW ${wwTarget} °C · Hysterese ${fmtNum(hysOn, 0)} K`;
 
     return `
-      <div class="detail-section ep-card ep-sched-card">
-        <div class="detail-section-head">
-          <span class="detail-section-title">🗓️ Wochen-Zeitprogramme (Heizung &amp; Warmwasser)</span>
+      <div class="detail-section ep-card ep-sched-card ${isOpen ? "is-open" : "is-collapsed"}">
+        <div class="detail-section-head ep-sched-head">
+          <button type="button" class="ep-sched-toggle" data-ep-action="toggle-schedules" aria-expanded="${isOpen ? "true" : "false"}">
+            <span class="ep-sched-chev">${isOpen ? "▾" : "▸"}</span>
+            <span class="ep-sched-title-wrap">
+              <span class="detail-section-title">🗓️ Wochen-Zeitprogramme (Heizung &amp; Warmwasser)</span>
+              ${!isOpen ? `<span class="ep-sched-summary">${esc(summaryText)}</span>` : ""}
+            </span>
+          </button>
           <div class="ep-head-badges">
-            ${renderSyncBadge(pend, syncKey)}
-            ${isDirty ? `<span class="caretaker-pill is-warn">Ungespeichert</span>` : ""}
-            <button type="button" class="caretaker-mini-btn" data-ep-action="refresh-schedules" title="Zeitprogramme neu laden">↻</button>
+            ${renderSyncBadge(pend, "heating_schedule", "dhw_schedule")}
+            ${anyDirty ? `<span class="caretaker-pill is-warn">Ungespeichert</span>` : ""}
+            ${isOpen ? `<button type="button" class="caretaker-mini-btn" data-ep-action="refresh-schedules" title="Zeitprogramme neu laden">↻</button>` : ""}
           </div>
         </div>
 
+        ${
+          isOpen
+            ? `
         <div class="ep-toolbar" style="margin-bottom:10px">
           <div class="ep-seg" role="tablist" aria-label="Zeitprogramm Typ">
             <button type="button" class="ep-seg-btn ${kind === "heating" ? "is-active" : ""}" data-ep-sched-tab="heating">🔥 Zeitprogramm Heizung</button>
@@ -2927,6 +3064,8 @@
                     : `<button type="button" class="caretaker-mini-btn is-danger" data-ep-action="ask-reset-schedule" data-ep-sched-kind="${kind}" ${ep.schedBusy ? "disabled" : ""}>↺ Zurücksetzen</button>`
                 }
               </div>`
+            : ""
+        }`
             : ""
         }
       </div>
@@ -3308,6 +3447,8 @@
             `
         }
       </div>
+
+      ${renderVitocalMixCard(data.energy_mix, ep.vitocalRange === "total" ? "Gesamt" : formatPeriodLabel(ep.vitocalDate, ep.vitocalRange))}
 
       ${renderBackupCard()}
     `;
@@ -3860,6 +4001,11 @@
       }
       if (act === "toggle-backup-setup") {
         ep.backupSetupOpen = !ep.backupSetupOpen;
+        render();
+        return;
+      }
+      if (act === "toggle-schedules") {
+        ep.schedOpen = !ep.schedOpen;
         render();
         return;
       }

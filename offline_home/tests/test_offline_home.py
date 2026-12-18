@@ -11427,6 +11427,140 @@ def test_energy_portal_fullscreen_zoom_pan_and_help():
     assert "Vollbild" in build_ai_help_index()
 
 
+def test_v141_compute_proportional_mix() -> None:
+    from app.energy_portal import compute_proportional_mix
+
+    flow = {
+        "pv": {"total_w": 4000},
+        "grid": {"import_w": 1000, "export_w": 1000},
+        "battery": {"charge_w": 1000, "discharge_w": 1000},
+        "load": {"wattpilot_1_w": 2000, "wattpilot_2_w": 0, "vitocal_w": 1500, "rest_house_w": 500},
+    }
+    mix = compute_proportional_mix(flow)
+    assert mix["sources_w"]["pv_w"] == 2000.0
+    assert mix["sources_w"]["byd_w"] == 1000.0
+    assert mix["sources_w"]["grid_w"] == 1000.0
+    assert abs(mix["shares"]["pv"] - 0.5) < 1e-6
+    assert abs(mix["shares"]["byd"] - 0.25) < 1e-6
+    assert abs(mix["shares"]["grid"] - 0.25) < 1e-6
+
+    mix_grid = compute_proportional_mix(
+        {
+            "pv": {"total_w": 0},
+            "grid": {"import_w": 2400, "export_w": 0},
+            "battery": {"charge_w": 0, "discharge_w": 0},
+            "load": {"wattpilot_1_w": 0, "wattpilot_2_w": 0, "vitocal_w": 1800, "rest_house_w": 600},
+        }
+    )
+    assert mix_grid["shares"] == {"pv": 0.0, "byd": 0.0, "grid": 1.0}
+
+
+def test_v141_consumer_source_db_and_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.energy_db import EnergyHistoryDB
+    from app.energy_portal import EnergyPortalManager
+
+    monkeypatch.setenv("CLOUD_BACKUP_DIR", str(tmp_path / "cb"))
+    db = EnergyHistoryDB(tmp_path / "cb" / "energy_history.db")
+    tariffs = [{"valid_from": "2022-01-01", "import_eur_kwh": 0.30, "export_eur_kwh": 0.10, "label": "Test"}]
+    db.replace_tariffs(tariffs)
+
+    n = db.add_consumer_source_deltas(
+        "2026-12-17",
+        {
+            "wattpilot_1": {"pv_kwh": 6.0, "byd_kwh": 2.0, "grid_kwh": 2.0},
+            "vitocal": {"pv_kwh": 1.0, "byd_kwh": 1.0, "grid_kwh": 8.0},
+        },
+    )
+    assert n == 2
+    db.add_consumer_source_deltas(
+        "2026-12-18",
+        {
+            "vitocal": {"pv_kwh": 0.0, "byd_kwh": 0.0, "grid_kwh": 10.0},
+        },
+    )
+
+    q_day = db.query_consumer_source("day", "2026-12-17", tariffs=tariffs, today_str="2026-12-18")
+    wp1 = q_day["consumers"]["wattpilot_1"]
+    assert wp1["total_kwh"] == 10.0
+    assert wp1["pv_pct"] == 60.0
+    assert wp1["byd_pct"] == 20.0
+    assert wp1["grid_pct"] == 20.0
+    assert wp1["grid_cost_eur"] == 0.60
+    assert wp1["savings_eur"] == 2.40
+
+    q_month = db.query_consumer_source(
+        "month",
+        "2026-12",
+        tariffs=tariffs,
+        pending_today={"vitocal": {"pv_kwh": 0.0, "byd_kwh": 0.0, "grid_kwh": 2.0}},
+        today_str="2026-12-18",
+    )
+    assert q_month["consumers"]["vitocal"]["grid_kwh"] == 20.0
+    assert q_month["consumers"]["vitocal"]["total_kwh"] == 22.0
+
+    mgr = EnergyPortalManager(data_dir=tmp_path)
+    tz = ZoneInfo("Europe/Berlin")
+    t0 = datetime(2026, 12, 18, 12, 0, 0, tzinfo=tz)
+    t1 = datetime(2026, 12, 18, 12, 1, 0, tzinfo=tz)
+    t2 = datetime(2026, 12, 18, 12, 1, 30, tzinfo=tz)
+
+    st_charging = {
+        "sensor.solarnet_pv_leistung_gesamt_echtzeit": {"state": "3600"},
+        "sensor.smart_meter_ts_65a_3_wirkleistung": {"state": "0"},
+        "sensor.solarnet_ladeleistung": {"state": "0"},
+        "sensor.solarnet_entladeleistung": {"state": "0"},
+        "sensor.solarnet_leistung_verbrauch": {"state": "3600"},
+        "sensor.wattpilot_1_live_leistung": {"state": "3600"},
+        "sensor.wattpilot_33053865_wattpilot_1_carstate": {"state": "Charging"},
+        "sensor.e3_vitocal_16_vitocal_leistung_positiv": {"state": "0"},
+    }
+    assert mgr.integrate_consumer_sources(st_charging, now_ts=100.0, now_local=t0) is False
+    assert mgr.integrate_consumer_sources(st_charging, now_ts=160.0, now_local=t1) is True
+
+    st_idle = dict(st_charging)
+    st_idle["sensor.wattpilot_1_live_leistung"] = {"state": "0"}
+    st_idle["sensor.wattpilot_33053865_wattpilot_1_carstate"] = {"state": "Idle"}
+    assert mgr.integrate_consumer_sources(st_idle, now_ts=190.0, now_local=t2) is True
+
+    payload = mgr.build_consumer_mix_payload(ref_date="2026-12-18")
+    s1 = payload["wallbox_sessions"]["wattpilot_1"]
+    assert s1["active"] is False
+    assert abs(s1["pv_kwh"] - 0.06) < 0.002
+    assert s1["pv_pct"] == 100.0
+
+
+def test_v141_ui_and_help_markers() -> None:
+    from app.help_registry import DEVICE_HELP, MODAL_HELP, build_ai_help_index
+
+    root = Path(__file__).resolve().parents[1]
+    ep_js = (root / "app" / "static" / "energy_portal.js").read_text(encoding="utf-8")
+    app_js = (root / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    css = (root / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+
+    for marker in (
+        "schedOpen: false",
+        "toggle-schedules",
+        "renderConsumerMixCard",
+        "renderVitocalMixCard",
+        "ep-mix-bar",
+    ):
+        assert marker in ep_js, f"Missing energy_portal.js marker: {marker}"
+
+    for marker in ("renderDetailConsumerMixSection", "./api/energy/consumer-mix"):
+        assert marker in app_js, f"Missing app.js marker: {marker}"
+
+    for css_cls in (".ep-mix-bar", ".ep-mix-seg.is-pv", ".ep-sched-toggle", ".ep-sched-summary"):
+        assert css_cls in css, f"Missing styles.css rule: {css_cls}"
+
+    assert "stromherkunft" in MODAL_HELP["energy_portal"]["keywords"]
+    assert "stromherkunft" in DEVICE_HELP["vitocal"]["keywords"]
+    assert "stromherkunft" in DEVICE_HELP["wattpilot"]["keywords"]
+    assert "Stromherkunft" in build_ai_help_index()
+
+
 
 
 

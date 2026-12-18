@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.41.0
+- **Stromherkunft nach Verbraucher (PV / BYD / Netz) (`energy_db.py`, `energy_portal.py`, `main.py`, `energy_portal.js`, `app.js`, `styles.css`, `help_registry.py`):**
+  - **10-Sekunden-Integrator (Proportional-Mix):** Berechnet alle 10 Sekunden anteilig aus ☀️ PV direkt, 🔋 BYD-Entladung und ⚡ Netzbezug den Verbrauch für **Wattpilot 1**, **Wattpilot 2**, **Heizung (Vitocal + Frischwassermodul Vitotrans & Zirkulation via Smart Meter 2)** und **Rest-Haushalt** und speichert tagesgenaue Summen in `consumer_source_daily` (`energy_history.db`) inkl. Shutdown-Flush.
+  - **Ladesessions & Kosten/Ersparnis:** Trackt laufende & letzte Wallbox-Ladesessions (`wallbox_sessions`) sowie echte Netzkosten (`Netz-kWh × Tarif`) und PV+BYD-Ersparnis in € für **Tag / Monat / Jahr / Gesamt**.
+  - **UI-Integration:** Neue Hauptkarte im **Solar.web-Klon**, kompakte Heizungs-Karte im **ViCare-Klon** sowie Stromherkunft-Sektionen (inkl. Aktuelle/Letzte Ladung, Heute & Monat) in den **Wattpilot 1 & 2**- und **Vitocal**-Detail-Sheets über `GET /api/energy/consumer-mix`.
+- **Einklappbare Wochen-Zeitprogramme im ViCare-Klon (`energy_portal.js`, `styles.css`):**
+  - Die Karte *„🗓️ Wochen-Zeitprogramme (Heizung & Warmwasser)“* startet standardmäßig eingeklappt mit kompakter Sollwert-Zusammenfassung in der Kopfzeile (`Heizung 18/20/22 °C · WW 49 °C · Hysterese … K`) und klappt per Antippen auf.
+
 ## 1.40.0
 - **Vollbild, Zoom & Zeit-Scrollen für alle 5 Diagramme im Solar.web- & ViCare-Klon (`energy_portal.js`, `styles.css`, `help_registry.py`):**
   - **Vollbild-Umschaltung:** Doppelklick / Doppeltipp auf jedes der 5 Diagramme (Solar-Tageskurve, Solar-Balkendiagramm, Vitocal-Tageskurve, Vitocal-Balkendiagramm, Erweiterte Berichte) sowie `⛶`-Button oben rechts am Chart (`×` oder `Esc` schließt). Auf anklickbaren Solar-Balken entprellt (~245 ms), sodass Doppeltipp sauber ins Vollbild statt in den Tag springt.

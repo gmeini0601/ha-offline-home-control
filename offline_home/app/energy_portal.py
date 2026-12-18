@@ -14,6 +14,8 @@ Provides:
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -148,10 +150,14 @@ def extract_solar_live_flow(
 
     wp1_w = _st_float(state_map, "sensor.wattpilot_1_live_leistung", 0)
     if wp1_w is None:
-        wp1_w = _st_float(state_map, "sensor.wattpilot_33053865_wattpilot_1_charging_energy", 0) or 0.0
+        wp1_w = _st_float(state_map, "sensor.wattpilot_33053865_wattpilot_1_charging_power", 0)
+    if wp1_w is None:
+        wp1_w = _st_float(state_map, "sensor.wattpilot_1_charging_power", 0) or 0.0
     wp1_w = round(max(0.0, float(wp1_w or 0.0)), 0)
 
-    wp2_w = _st_float(state_map, "sensor.wattpilot_2_live_leistung", 0) or 0.0
+    wp2_w = _st_float(state_map, "sensor.wattpilot_2_live_leistung", 0)
+    if wp2_w is None:
+        wp2_w = _st_float(state_map, "sensor.wattpilot_2_charging_power", 0) or 0.0
     wp2_w = round(max(0.0, float(wp2_w or 0.0)), 0)
 
     rest_house_w = round(max(0.0, load_w - vitocal_w - wp1_w - wp2_w), 0)
@@ -249,6 +255,75 @@ def extract_solar_live_flow(
     }
 
 
+def compute_proportional_mix(flow: dict[str, Any]) -> dict[str, Any]:
+    """Compute proportional PV / BYD / Grid source shares for current house load."""
+    pv_w = max(0.0, float((flow.get("pv") or {}).get("total_w") or 0.0))
+    grid = flow.get("grid") or {}
+    grid_export_w = max(0.0, float(grid.get("export_w") or 0.0))
+    grid_import_w = max(0.0, float(grid.get("import_w") or 0.0))
+    batt = flow.get("battery") or {}
+    batt_charge_w = max(0.0, float(batt.get("charge_w") or 0.0))
+    batt_discharge_w = max(0.0, float(batt.get("discharge_w") or 0.0))
+
+    src_pv = max(0.0, pv_w - grid_export_w - batt_charge_w)
+    src_byd = max(0.0, batt_discharge_w)
+    src_grid = max(0.0, grid_import_w)
+    src_total = src_pv + src_byd + src_grid
+
+    if src_total > 1.0:
+        f_pv = src_pv / src_total
+        f_byd = src_byd / src_total
+        f_grid = src_grid / src_total
+    else:
+        f_pv = 0.0
+        f_byd = 0.0
+        f_grid = 0.0
+
+    load = flow.get("load") or {}
+    consumers_w = {
+        "wattpilot_1": max(0.0, float(load.get("wattpilot_1_w") or 0.0)),
+        "wattpilot_2": max(0.0, float(load.get("wattpilot_2_w") or 0.0)),
+        "vitocal": max(0.0, float(load.get("vitocal_w") or 0.0)),
+        "rest_house": max(0.0, float(load.get("rest_house_w") or 0.0)),
+    }
+    return {
+        "sources_w": {
+            "pv_w": round(src_pv, 1),
+            "byd_w": round(src_byd, 1),
+            "grid_w": round(src_grid, 1),
+            "total_w": round(src_total, 1),
+        },
+        "shares": {"pv": f_pv, "byd": f_byd, "grid": f_grid},
+        "consumers_w": consumers_w,
+    }
+
+
+def _detect_wallbox_connected(
+    state_map: dict[str, dict[str, Any]],
+    idx: int,
+    power_w: float,
+) -> bool:
+    """Detect if a vehicle is currently connected/charging at Wattpilot 1 or 2."""
+    if power_w > 50.0:
+        return True
+    token = f"wattpilot_{idx}_"
+    for eid, obj in state_map.items():
+        if not eid.startswith("sensor.") or token not in eid:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        val = str(obj.get("state") or "").strip().lower()
+        if eid.endswith("carconnected"):
+            if val in ("true", "on", "1", "yes", "connected"):
+                return True
+            if val in ("false", "off", "0", "no", "disconnected"):
+                return False
+        elif eid.endswith("carstate"):
+            if val not in ("", "idle", "no car", "unknown", "unavailable", "none", "0", "1"):
+                return True
+    return False
+
+
 class EnergyPortalManager:
     """Coordinates SQLite archive, Vitocal provider, 5-min local sampler, and portal API payloads."""
 
@@ -266,12 +341,197 @@ class EnergyPortalManager:
             sync_lock=self.vitocal_sync,
         )
         self._last_sample_slot: str | None = None
+        self._mix_lock = threading.RLock()
+        self._mix_last_ts: float | None = None
+        self._mix_last_flush_ts: float = 0.0
+        self._mix_pending_date: str | None = None
+        self._mix_pending: dict[str, dict[str, float]] = {}
+        self._wb_sessions: dict[str, dict[str, Any]] = {}
+        self._wb_sessions_dirty: set[str] = set()
+        self._load_wallbox_sessions_from_db()
         self.migration_status: dict[str, Any] = {
             "running": False,
             "task": None,
             "progress": "",
             "last_result": None,
             "last_error": None,
+        }
+
+    def _load_wallbox_sessions_from_db(self) -> None:
+        try:
+            existing = self.db.get_wallbox_sessions(tariffs=[])
+            for c in ("wattpilot_1", "wattpilot_2"):
+                s = existing.get(c) or {}
+                self._wb_sessions[c] = {
+                    "active": bool(s.get("active")),
+                    "started_at": str(s.get("started_at") or ""),
+                    "ended_at": str(s.get("ended_at") or ""),
+                    "pv_kwh": float(s.get("pv_kwh") or 0.0),
+                    "byd_kwh": float(s.get("byd_kwh") or 0.0),
+                    "grid_kwh": float(s.get("grid_kwh") or 0.0),
+                }
+        except Exception:
+            self._wb_sessions = {
+                c: {"active": False, "started_at": "", "ended_at": "", "pv_kwh": 0.0, "byd_kwh": 0.0, "grid_kwh": 0.0}
+                for c in ("wattpilot_1", "wattpilot_2")
+            }
+
+    def integrate_consumer_sources(
+        self,
+        state_map: dict[str, dict[str, Any]],
+        latest_energy: dict[str, Any] | None = None,
+        *,
+        now_ts: float | None = None,
+        now_local: datetime | None = None,
+    ) -> bool:
+        """Integrate proportional PV/BYD/Grid energy per consumer (~10s tick) & track wallbox sessions."""
+        if not state_map and not latest_energy:
+            return False
+        ts = float(now_ts) if now_ts is not None else time.monotonic()
+        loc_dt = now_local if now_local is not None else datetime.now(BERLIN_TZ)
+        day_local = loc_dt.strftime("%Y-%m-%d")
+        now_iso = loc_dt.isoformat()
+
+        flow = extract_solar_live_flow(state_map, latest_energy)
+        mix = compute_proportional_mix(flow)
+        shares = mix["shares"]
+        consumers_w = mix["consumers_w"]
+        has_sources = (shares["pv"] + shares["byd"] + shares["grid"]) > 0.0
+
+        with self._mix_lock:
+            if self._mix_last_ts is None:
+                self._mix_last_ts = ts
+                self._mix_last_flush_ts = ts
+                self._mix_pending_date = day_local
+                # Still check initial wallbox connected state without adding kWh
+                for idx, c in ((1, "wattpilot_1"), (2, "wattpilot_2")):
+                    conn = _detect_wallbox_connected(state_map, idx, consumers_w[c])
+                    sess = self._wb_sessions.setdefault(
+                        c,
+                        {"active": False, "started_at": "", "ended_at": "", "pv_kwh": 0.0, "byd_kwh": 0.0, "grid_kwh": 0.0},
+                    )
+                    if conn and not sess["active"]:
+                        sess.update({"active": True, "started_at": now_iso, "ended_at": "", "pv_kwh": 0.0, "byd_kwh": 0.0, "grid_kwh": 0.0})
+                        self._wb_sessions_dirty.add(c)
+                if self._wb_sessions_dirty:
+                    self.flush_consumer_sources()
+                return False
+
+            dt = ts - self._mix_last_ts
+            if dt < 0.5:
+                return False
+            self._mix_last_ts = ts
+            dt = min(dt, 120.0)
+
+            force_flush = False
+            if self._mix_pending_date and self._mix_pending_date != day_local:
+                self.flush_consumer_sources()
+                self._mix_pending_date = day_local
+            elif not self._mix_pending_date:
+                self._mix_pending_date = day_local
+
+            # Accumulate daily consumer source deltas
+            for c, w in consumers_w.items():
+                if w <= 0.5 or not has_sources:
+                    continue
+                dkwh = (w * dt) / 3_600_000.0
+                bucket = self._mix_pending.setdefault(c, {"pv_kwh": 0.0, "byd_kwh": 0.0, "grid_kwh": 0.0})
+                bucket["pv_kwh"] += dkwh * shares["pv"]
+                bucket["byd_kwh"] += dkwh * shares["byd"]
+                bucket["grid_kwh"] += dkwh * shares["grid"]
+
+            # Update Wattpilot 1 & 2 charging sessions
+            for idx, c in ((1, "wattpilot_1"), (2, "wattpilot_2")):
+                w = consumers_w[c]
+                conn = _detect_wallbox_connected(state_map, idx, w)
+                sess = self._wb_sessions.setdefault(
+                    c,
+                    {"active": False, "started_at": "", "ended_at": "", "pv_kwh": 0.0, "byd_kwh": 0.0, "grid_kwh": 0.0},
+                )
+                if conn:
+                    if not sess["active"]:
+                        sess.update(
+                            {
+                                "active": True,
+                                "started_at": now_iso,
+                                "ended_at": "",
+                                "pv_kwh": 0.0,
+                                "byd_kwh": 0.0,
+                                "grid_kwh": 0.0,
+                            }
+                        )
+                        self._wb_sessions_dirty.add(c)
+                        force_flush = True
+                    if w > 0.5 and has_sources:
+                        dkwh = (w * dt) / 3_600_000.0
+                        sess["pv_kwh"] += dkwh * shares["pv"]
+                        sess["byd_kwh"] += dkwh * shares["byd"]
+                        sess["grid_kwh"] += dkwh * shares["grid"]
+                        self._wb_sessions_dirty.add(c)
+                elif sess["active"]:
+                    sess["active"] = False
+                    sess["ended_at"] = now_iso
+                    self._wb_sessions_dirty.add(c)
+                    force_flush = True
+
+            if force_flush or (ts - self._mix_last_flush_ts) >= 60.0:
+                self.flush_consumer_sources()
+                self._mix_last_flush_ts = ts
+            return True
+
+    def flush_consumer_sources(self) -> int:
+        """Persist buffered consumer-source deltas and dirty wallbox sessions to SQLite."""
+        with self._mix_lock:
+            written = 0
+            if self._mix_pending and self._mix_pending_date:
+                written = self.db.add_consumer_source_deltas(self._mix_pending_date, self._mix_pending)
+                self._mix_pending = {}
+            if self._wb_sessions_dirty:
+                for c in list(self._wb_sessions_dirty):
+                    sess = self._wb_sessions.get(c)
+                    if sess:
+                        self.db.upsert_wallbox_session(c, sess)
+                self._wb_sessions_dirty.clear()
+            return written
+
+    def _snapshot_pending_mix(self) -> tuple[str | None, dict[str, dict[str, float]], dict[str, dict[str, Any]]]:
+        with self._mix_lock:
+            p_date = self._mix_pending_date
+            p_deltas = {c: dict(v) for c, v in self._mix_pending.items()}
+            p_sessions = {c: dict(v) for c, v in self._wb_sessions.items()}
+            return p_date, p_deltas, p_sessions
+
+    def build_consumer_mix_payload(
+        self,
+        *,
+        range_kind: str = "day",
+        ref_date: str | None = None,
+    ) -> dict[str, Any]:
+        """Lightweight payload for device detail sheets (today + current month + wallbox sessions)."""
+        today_str = datetime.now(BERLIN_TZ).strftime("%Y-%m-%d")
+        tariffs = self.db.list_tariffs()
+        p_date, p_deltas, p_sessions = self._snapshot_pending_mix()
+        pending_for_today = p_deltas if (p_date == today_str) else None
+        day_mix = self.db.query_consumer_source(
+            range_kind="day",
+            ref_date=(ref_date or today_str)[:10],
+            tariffs=tariffs,
+            pending_today=pending_for_today,
+            today_str=today_str,
+        )
+        month_mix = self.db.query_consumer_source(
+            range_kind="month",
+            ref_date=(ref_date or today_str)[:7],
+            tariffs=tariffs,
+            pending_today=pending_for_today,
+            today_str=today_str,
+        )
+        sessions = self.db.get_wallbox_sessions(tariffs=tariffs, pending_sessions=p_sessions)
+        return {
+            "today": day_mix,
+            "month": month_mix,
+            "wallbox_sessions": sessions,
+            "model": "proportional",
         }
 
     def sample_live_5min(
@@ -437,11 +697,27 @@ class EnergyPortalManager:
         else:
             history = self.db.query_solar_total()
 
+        p_date, p_deltas, p_sessions = self._snapshot_pending_mix()
+        pending_for_today = p_deltas if (p_date == today_str) else None
+        consumer_mix = self.db.query_consumer_source(
+            range_kind=rk,
+            ref_date=ref_date or today_str,
+            tariffs=tariffs,
+            pending_today=pending_for_today,
+            today_str=today_str,
+        )
+        wallbox_sessions = self.db.get_wallbox_sessions(
+            tariffs=tariffs,
+            pending_sessions=p_sessions,
+        )
+
         return {
             "range": rk,
             "ref_date": ref_date or today_str,
             "live": live,
             "history": history,
+            "consumer_mix": consumer_mix,
+            "wallbox_sessions": wallbox_sessions,
             "tariffs": tariffs,
             "db_stats": self.db.stats_overview(),
         }
@@ -490,12 +766,30 @@ class EnergyPortalManager:
             else None
         )
 
+        tariffs = self.db.list_tariffs()
+        p_date, p_deltas, _ = self._snapshot_pending_mix()
+        pending_for_today = p_deltas if (p_date == today_str) else None
+        cmix = self.db.query_consumer_source(
+            range_kind=rk,
+            ref_date=ref_date or today_str,
+            tariffs=tariffs,
+            pending_today=pending_for_today,
+            today_str=today_str,
+        )
+        vit_mix = dict((cmix.get("consumers") or {}).get("vitocal") or {})
+        vit_mix["range"] = cmix.get("range")
+        vit_mix["ref_date"] = cmix.get("ref_date")
+        vit_mix["first_date"] = cmix.get("first_date")
+        vit_mix["has_data"] = float(vit_mix.get("total_kwh") or 0.0) > 0.0
+        vit_mix["model"] = "proportional"
+
         return {
             "range": rk,
             "ref_date": ref_date or today_str,
             "live": live,
             "provider": self.vitocal_provider.to_dict(),
             "history": history,
+            "energy_mix": vit_mix,
             "winter_comparison": (winter_payload or {}).get("winter_comparison"),
             "db_stats": self.db.stats_overview(),
         }
