@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.42.0
+- **Solar.web-Klon Charts im Original-Look inkl. Vitocal & Verbraucher-Ansicht (`energy_db.py`, `energy_portal.py`, `energy_portal.js`, `styles.css`, `help_registry.py`):**
+  - **Original-Solar.web-Farbschema + Vitocal Korall-Orange:** Direkt-PV Gelb (`#ecd05b`), Wattpilot 1+2 Lila (`#9b6bb5`), **Heizung / Vitocal + Vitotrans Korall-Orange (`#f97316`)**, BYD Hellgrün (`#82be66`), Netz Grau (`#949494`), Hausverbrauch/Rest-Haus Blau (`#5b9bd5`), BYD SoC Grün (`#5ea844`) und Rentabilität Grün (`#74b451`) + Gelb (`#ecd05b`).
+  - **Gestapelte Tages-Flächenkurven:** Umschaltbar direkt am Tag zwischen **☀️ Produktion**, **🏠 Verbrauch** und **⚡ Verbraucher** (inkl. blauer Hausverbrauchslinie & grüner BYD-SoC-Linie, auch im Vollbild & Zoom).
+  - **Neue Perspektive „⚡ Verbraucher“ (Tag / Monat / Jahr / Gesamt):** Zeigt Rest-Haushalt, Heizung (Vitocal + Vitotrans) und Wattpilot 1+2 gestapelt — inkl. historischem Fallback auf `vitocal_5min` / `vitocal_daily` / `vitocal_monthly` und `solar_daily.ev_kwh`.
+  - **Vollständige Monats-X-Achse & PV-Prognose:** Monats-Chart zeigt wie im Original immer alle Kalendertage (`1..31`) sowie gelb schraffierte PV-Prognose-Balken (`ep-hatch-pv`) für heute/morgen aus `Forecast.Solar`.
+
 ## 1.41.0
 - **Stromherkunft nach Verbraucher (PV / BYD / Netz) (`energy_db.py`, `energy_portal.py`, `main.py`, `energy_portal.js`, `app.js`, `styles.css`, `help_registry.py`):**
   - **10-Sekunden-Integrator (Proportional-Mix):** Berechnet alle 10 Sekunden anteilig aus ☀️ PV direkt, 🔋 BYD-Entladung und ⚡ Netzbezug den Verbrauch für **Wattpilot 1**, **Wattpilot 2**, **Heizung (Vitocal + Frischwassermodul Vitotrans & Zirkulation via Smart Meter 2)** und **Rest-Haushalt** und speichert tagesgenaue Summen in `consumer_source_daily` (`energy_history.db`) inkl. Shutdown-Flush.

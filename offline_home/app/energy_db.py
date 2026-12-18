@@ -301,6 +301,7 @@ class EnergyHistoryDB:
                     """
                 )
                 for tbl, col, cdef in (
+                    ("solar_5min", "vitocal_w", "REAL"),
                     ("vitocal_daily", "outdoor_min_c", "REAL"),
                     ("vitocal_daily", "outdoor_max_c", "REAL"),
                     ("vitocal_monthly", "outdoor_min_c", "REAL"),
@@ -404,6 +405,7 @@ class EnergyHistoryDB:
                     _f(r.get("batt_soc_pct"), 1),
                     _f(r.get("self_consumption_w"), 1),
                     _f(r.get("ev_w"), 1),
+                    _f(r.get("vitocal_w"), 1),
                     str(r.get("source") or "local"),
                 )
             )
@@ -417,8 +419,8 @@ class EnergyHistoryDB:
                     INSERT INTO solar_5min (
                         ts_utc, date_local, pv_w, load_w, grid_import_w, grid_export_w,
                         batt_charge_w, batt_discharge_w, batt_soc_pct, self_consumption_w,
-                        ev_w, source
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ev_w, vitocal_w, source
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(ts_utc) DO UPDATE SET
                         date_local = excluded.date_local,
                         pv_w = COALESCE(excluded.pv_w, solar_5min.pv_w),
@@ -430,6 +432,7 @@ class EnergyHistoryDB:
                         batt_soc_pct = COALESCE(excluded.batt_soc_pct, solar_5min.batt_soc_pct),
                         self_consumption_w = COALESCE(excluded.self_consumption_w, solar_5min.self_consumption_w),
                         ev_w = COALESCE(excluded.ev_w, solar_5min.ev_w),
+                        vitocal_w = COALESCE(excluded.vitocal_w, solar_5min.vitocal_w),
                         source = excluded.source
                     """,
                     payload,
@@ -1116,7 +1119,19 @@ class EnergyHistoryDB:
                 pts = [
                     dict(r)
                     for r in conn.execute(
-                        "SELECT * FROM solar_5min WHERE date_local = ? ORDER BY ts_utc ASC",
+                        """
+                        SELECT s.ts_utc, s.date_local, s.pv_w, s.load_w,
+                               s.grid_import_w, s.grid_export_w,
+                               s.batt_charge_w, s.batt_discharge_w,
+                               s.batt_soc_pct, s.self_consumption_w,
+                               s.ev_w,
+                               COALESCE(s.vitocal_w, v.elec_w) AS vitocal_w,
+                               s.source
+                        FROM solar_5min s
+                        LEFT JOIN vitocal_5min v ON v.ts_utc = s.ts_utc
+                        WHERE s.date_local = ?
+                        ORDER BY s.ts_utc ASC
+                        """,
                         (day_str,),
                     ).fetchall()
                 ]
@@ -1151,7 +1166,151 @@ class EnergyHistoryDB:
         summary = self._enrich_solar_revenue(summary, day_str, tariffs)
         return {"date": day_str, "points": pts, "summary": summary}
 
-    def query_solar_month(self, ym: str) -> dict[str, Any]:
+    def _attach_consumer_breakdowns(
+        self,
+        conn: sqlite3.Connection,
+        rows: list[dict[str, Any]],
+        *,
+        key_field: str,
+        prefix: str | None = None,
+        pending_today: dict[str, dict[str, float]] | None = None,
+        today_str: str | None = None,
+    ) -> None:
+        """Attach ev_pv_kwh, vitocal_pv_kwh, ev_total_kwh, vitocal_total_kwh, rest_total_kwh to solar buckets."""
+        if not rows:
+            return
+        k_len = 10 if key_field == "date" else 7
+        t_str = (today_str or datetime.now(BERLIN_TZ).strftime("%Y-%m-%d"))[:10]
+        t_bucket = t_str[:k_len]
+
+        # 1) Exact consumer_source_daily data (available from v1.41.0 onwards)
+        csd_map: dict[str, dict[str, dict[str, float]]] = {}
+        if prefix:
+            csd_rows = conn.execute(
+                f"""
+                SELECT substr(date, 1, {k_len}) AS bkey, consumer,
+                       SUM(pv_kwh) AS pv_kwh, SUM(total_kwh) AS total_kwh
+                FROM consumer_source_daily
+                WHERE date LIKE ?
+                GROUP BY substr(date, 1, {k_len}), consumer
+                """,
+                (f"{prefix}%",),
+            ).fetchall()
+        else:
+            csd_rows = conn.execute(
+                f"""
+                SELECT substr(date, 1, {k_len}) AS bkey, consumer,
+                       SUM(pv_kwh) AS pv_kwh, SUM(total_kwh) AS total_kwh
+                FROM consumer_source_daily
+                GROUP BY substr(date, 1, {k_len}), consumer
+                """
+            ).fetchall()
+        for r in csd_rows:
+            bk = str(r["bkey"] or "")
+            c = str(r["consumer"] or "")
+            csd_map.setdefault(bk, {})[c] = {
+                "pv": max(0.0, float(r["pv_kwh"] or 0.0)),
+                "tot": max(0.0, float(r["total_kwh"] or 0.0)),
+            }
+
+        if pending_today:
+            b_t = csd_map.setdefault(t_bucket, {})
+            for c, vals in pending_today.items():
+                if not isinstance(vals, dict):
+                    continue
+                pv = max(0.0, float(vals.get("pv_kwh") or 0.0))
+                byd = max(0.0, float(vals.get("byd_kwh") or 0.0))
+                grid = max(0.0, float(vals.get("grid_kwh") or 0.0))
+                if pv + byd + grid <= 1e-9:
+                    continue
+                cur = b_t.setdefault(c, {"pv": 0.0, "tot": 0.0})
+                cur["pv"] += pv
+                cur["tot"] += pv + byd + grid
+
+        # 2) Historical Vitocal electricity fallback (vitocal_daily / vitocal_monthly)
+        vit_fb: dict[str, float] = {}
+        if key_field == "date":
+            q = "SELECT date AS bkey, elec_total_kwh FROM vitocal_daily"
+            args: tuple[Any, ...] = ()
+            if prefix:
+                q += " WHERE date LIKE ?"
+                args = (f"{prefix}%",)
+            for r in conn.execute(q, args).fetchall():
+                if r["elec_total_kwh"] is not None:
+                    vit_fb[str(r["bkey"])] = max(0.0, float(r["elec_total_kwh"]))
+        else:
+            q_m = "SELECT ym AS bkey, elec_total_kwh FROM vitocal_monthly"
+            args_m: tuple[Any, ...] = ()
+            if prefix:
+                q_m += " WHERE ym LIKE ?"
+                args_m = (f"{prefix}%",)
+            for r in conn.execute(q_m, args_m).fetchall():
+                if r["elec_total_kwh"] is not None:
+                    vit_fb[str(r["bkey"])] = max(0.0, float(r["elec_total_kwh"]))
+            q_d = "SELECT substr(date, 1, 7) AS bkey, SUM(COALESCE(elec_total_kwh, 0)) AS elec_total_kwh FROM vitocal_daily"
+            args_d: tuple[Any, ...] = ()
+            if prefix:
+                q_d += " WHERE date LIKE ?"
+                args_d = (f"{prefix}%",)
+            q_d += " GROUP BY substr(date, 1, 7)"
+            for r in conn.execute(q_d, args_d).fetchall():
+                bk = str(r["bkey"] or "")
+                val = max(0.0, float(r["elec_total_kwh"] or 0.0))
+                if bk and val > vit_fb.get(bk, 0.0):
+                    vit_fb[bk] = val
+
+        for row in rows:
+            bk = str(row.get(key_field) or "")[:k_len]
+            load_kwh = max(0.0, _f0(row.get("load_kwh")))
+            dir_prod = max(
+                0.0,
+                _f(row.get("direct_prod_kwh"))
+                if row.get("direct_prod_kwh") is not None
+                else (_f0(row.get("pv_kwh")) - _f0(row.get("grid_export_kwh")) - _f0(row.get("batt_charge_kwh"))),
+            )
+            csd_b = csd_map.get(bk) or {}
+            has_csd = bool(csd_b)
+
+            wp1 = csd_b.get("wattpilot_1") or {"pv": 0.0, "tot": 0.0}
+            wp2 = csd_b.get("wattpilot_2") or {"pv": 0.0, "tot": 0.0}
+            vit = csd_b.get("vitocal") or {"pv": 0.0, "tot": 0.0}
+
+            ev_tot_csd = wp1["tot"] + wp2["tot"]
+            ev_tot_fb = max(0.0, _f0(row.get("ev_kwh")))
+            ev_tot = ev_tot_csd if ev_tot_csd > 0.001 else ev_tot_fb
+
+            vit_tot_csd = vit["tot"]
+            vit_tot_fb = vit_fb.get(bk, 0.0)
+            vit_tot = vit_tot_csd if vit_tot_csd > 0.001 else vit_tot_fb
+            if load_kwh > 0 and (ev_tot + vit_tot) > load_kwh:
+                # Cap consumer sub-totals gently so stacked consumer bars stay consistent with total load
+                scale = load_kwh / (ev_tot + vit_tot)
+                ev_tot *= scale
+                vit_tot *= scale
+
+            pv_ratio = (dir_prod / load_kwh) if (load_kwh > 0.01 and dir_prod > 0.0) else 0.0
+            ev_pv = (wp1["pv"] + wp2["pv"]) if (has_csd and ev_tot_csd > 0.001) else (ev_tot * pv_ratio)
+            vit_pv = vit["pv"] if (has_csd and vit_tot_csd > 0.001) else (vit_tot * pv_ratio)
+
+            if (ev_pv + vit_pv) > dir_prod and (ev_pv + vit_pv) > 1e-6:
+                sc = dir_prod / (ev_pv + vit_pv)
+                ev_pv *= sc
+                vit_pv *= sc
+
+            row["ev_total_kwh"] = round(ev_tot, 2)
+            row["vitocal_total_kwh"] = round(vit_tot, 2)
+            row["rest_total_kwh"] = round(max(0.0, load_kwh - ev_tot - vit_tot), 2)
+            row["ev_pv_kwh"] = round(ev_pv, 2)
+            row["vitocal_pv_kwh"] = round(vit_pv, 2)
+            row["direct_rest_pv_kwh"] = round(max(0.0, dir_prod - ev_pv - vit_pv), 2)
+
+    def query_solar_month(
+        self,
+        ym: str,
+        *,
+        pending_today: dict[str, dict[str, float]] | None = None,
+        today_str: str | None = None,
+    ) -> dict[str, Any]:
         tariffs = self.list_tariffs()
         prefix = f"{ym}-"
         with self._lock:
@@ -1164,6 +1323,14 @@ class EnergyHistoryDB:
                         (f"{prefix}%",),
                     ).fetchall()
                 ]
+                self._attach_consumer_breakdowns(
+                    conn,
+                    days,
+                    key_field="date",
+                    prefix=prefix,
+                    pending_today=pending_today,
+                    today_str=today_str,
+                )
                 m_row = conn.execute(
                     "SELECT * FROM solar_monthly WHERE ym = ?", (ym,)
                 ).fetchone()
@@ -1178,7 +1345,13 @@ class EnergyHistoryDB:
             totals = self._enrich_solar_revenue({"ym": ym}, ym, tariffs)
         return {"ym": ym, "days": days, "summary": totals}
 
-    def query_solar_year(self, year: str) -> dict[str, Any]:
+    def query_solar_year(
+        self,
+        year: str,
+        *,
+        pending_today: dict[str, dict[str, float]] | None = None,
+        today_str: str | None = None,
+    ) -> dict[str, Any]:
         tariffs = self.list_tariffs()
         with self._lock:
             conn = self._connect()
@@ -1209,27 +1382,41 @@ class EnergyHistoryDB:
                     """,
                     (f"{year}-%",),
                 ).fetchall()
+
+                # Merge monthly rows (prefer daily aggregation when full/higher or monthly missing)
+                merged: dict[str, dict[str, Any]] = dict(m_rows)
+                for dr in d_agg:
+                    ym = dr["ym"]
+                    d_dict = dict(dr)
+                    if ym not in merged or (
+                        _f0(d_dict.get("pv_kwh")) > _f0(merged[ym].get("pv_kwh")) + 0.1
+                    ):
+                        merged[ym] = d_dict
+
+                months = [
+                    self._enrich_solar_revenue(merged[k], k, tariffs)
+                    for k in sorted(merged.keys())
+                ]
+                self._attach_consumer_breakdowns(
+                    conn,
+                    months,
+                    key_field="ym",
+                    prefix=f"{year}-",
+                    pending_today=pending_today,
+                    today_str=today_str,
+                )
             finally:
                 conn.close()
 
-        # Merge monthly rows (prefer daily aggregation when full/higher or monthly missing)
-        merged: dict[str, dict[str, Any]] = dict(m_rows)
-        for dr in d_agg:
-            ym = dr["ym"]
-            d_dict = dict(dr)
-            if ym not in merged or (
-                _f0(d_dict.get("pv_kwh")) > _f0(merged[ym].get("pv_kwh")) + 0.1
-            ):
-                merged[ym] = d_dict
-
-        months = [
-            self._enrich_solar_revenue(merged[k], k, tariffs)
-            for k in sorted(merged.keys())
-        ]
         summary = self._sum_solar_rows(months, year, tariffs)
         return {"year": year, "months": months, "summary": summary}
 
-    def query_solar_total(self) -> dict[str, Any]:
+    def query_solar_total(
+        self,
+        *,
+        pending_today: dict[str, dict[str, float]] | None = None,
+        today_str: str | None = None,
+    ) -> dict[str, Any]:
         tariffs = self.list_tariffs()
         with self._lock:
             conn = self._connect()
@@ -1246,7 +1433,7 @@ class EnergyHistoryDB:
 
         years_list: list[dict[str, Any]] = []
         for y in sorted(y_set):
-            yr = self.query_solar_year(y)
+            yr = self.query_solar_year(y, pending_today=pending_today, today_str=today_str)
             s = dict(yr["summary"])
             s["year"] = y
             years_list.append(s)
@@ -1264,6 +1451,11 @@ class EnergyHistoryDB:
         b_ch = round(sum(_f0(r.get("batt_charge_kwh")) for r in rows), 2)
         b_dis = round(sum(_f0(r.get("batt_discharge_kwh")) for r in rows), 2)
         ev = round(sum(_f0(r.get("ev_kwh")) for r in rows), 2)
+        ev_tot = round(sum(_f0(r.get("ev_total_kwh")) for r in rows), 2)
+        vit_tot = round(sum(_f0(r.get("vitocal_total_kwh")) for r in rows), 2)
+        rest_tot = round(sum(_f0(r.get("rest_total_kwh")) for r in rows), 2)
+        ev_pv = round(sum(_f0(r.get("ev_pv_kwh")) for r in rows), 2)
+        vit_pv = round(sum(_f0(r.get("vitocal_pv_kwh")) for r in rows), 2)
         rev = round(sum(_f0(r.get("revenue_eur")) for r in rows), 2)
         imp_p, exp_p = lookup_tariff_for_date(key, tariffs)
         if rev == 0.0 and (sc > 0 or exp > 0):
@@ -1310,7 +1502,13 @@ class EnergyHistoryDB:
             "batt_discharge_kwh": b_dis,
             "direct_prod_kwh": d_prod,
             "direct_cons_kwh": d_cons,
+            "direct_rest_pv_kwh": round(max(0.0, d_prod - ev_pv - vit_pv), 2),
             "ev_kwh": ev,
+            "ev_total_kwh": ev_tot,
+            "vitocal_total_kwh": vit_tot,
+            "rest_total_kwh": rest_tot,
+            "ev_pv_kwh": ev_pv,
+            "vitocal_pv_kwh": vit_pv,
             "autarky_pct": autarky,
             "self_consumption_pct": sc_pct,
             "revenue_eur": rev,

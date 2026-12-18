@@ -1358,14 +1358,86 @@
   }
 
   // ── Pure-SVG Offline Charts with Unified Scrubbing & Right Axes ───────────
+  // Original Fronius Solar.web color palette + Coral-Orange (#f97316) for Vitocal (v1.42.0)
+  const SOLAR_COLORS = {
+    directPv: "#ecd05b",      // Solar.web Gelb (Direkt-PV)
+    wattpilot: "#9b6bb5",     // Solar.web Lila (Wattpilot 1+2)
+    vitocal: "#f97316",       // Korall-Orange (Vitocal + Vitotrans)
+    byd: "#82be66",           // Solar.web Hellgrün (BYD Laden / Entladen)
+    grid: "#949494",          // Solar.web Grau (Einspeisung / Netzbezug)
+    loadLine: "#5b9bd5",      // Solar.web Blau (Hausverbrauchslinie / Rest-Haus)
+    socLine: "#5ea844",       // Solar.web Grün (BYD SoC 0–100 %)
+    profitSavings: "#74b451", // Solar.web Rentabilitäts-Grün
+    profitFeedin: "#ecd05b",  // Solar.web Einspeise-Gelb
+    gridCost: "#949494",      // Solar.web Grau (Netzkosten)
+  };
+
+  function niceAxisMax(val, isEuro = false) {
+    const v = Math.max(0.1, Number(val || 0));
+    if (isEuro) {
+      if (v <= 5) return Math.max(1, Math.ceil(v));
+      if (v <= 20) return Math.ceil(v / 5) * 5;
+      if (v <= 100) return Math.ceil(v / 20) * 20;
+      if (v <= 500) return Math.ceil(v / 100) * 100;
+      return Math.ceil(v / 500) * 500;
+    }
+    if (v <= 10) return Math.ceil(v / 2) * 2;
+    if (v <= 25) return Math.ceil(v / 5) * 5;
+    if (v <= 100) return Math.ceil(v / 25) * 25;
+    if (v <= 500) return Math.ceil(v / 100) * 100;
+    if (v <= 2000) return Math.ceil(v / 400) * 400;
+    return Math.ceil(v / 500) * 500;
+  }
+
+  function padMonthDays(days, ym, daysInMonth, forecastBars) {
+    if (!ym || !daysInMonth) return days || [];
+    const byDate = {};
+    (days || []).forEach((d) => {
+      if (d && d.date) byDate[String(d.date).slice(0, 10)] = d;
+    });
+    const fc = forecastBars && typeof forecastBars === "object" ? forecastBars : {};
+    const out = [];
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dd = String(day).padStart(2, "0");
+      const iso = `${ym}-${dd}`;
+      const existing = byDate[iso];
+      const fcKwh = Number(fc[iso] || 0);
+      if (existing) {
+        out.push({ ...existing, _forecast_kwh: fcKwh > 0 ? fcKwh : 0 });
+      } else {
+        out.push({
+          date: iso,
+          pv_kwh: 0,
+          load_kwh: 0,
+          grid_export_kwh: 0,
+          grid_import_kwh: 0,
+          batt_charge_kwh: 0,
+          batt_discharge_kwh: 0,
+          ev_kwh: 0,
+          ev_total_kwh: 0,
+          vitocal_total_kwh: 0,
+          rest_total_kwh: 0,
+          ev_pv_kwh: 0,
+          vitocal_pv_kwh: 0,
+          direct_rest_pv_kwh: 0,
+          _empty: true,
+          _forecast_kwh: fcKwh > 0 ? fcKwh : 0,
+        });
+      }
+    }
+    return out;
+  }
 
   function renderSolarDayCurveSvg(points, opts = {}) {
     if (!Array.isArray(points) || points.length < 2) {
       return `<div class="ep-empty-chart">Für diesen Tag sind noch keine 5-Minuten-Kurvendaten in der lokalen Datenbank vorhanden. (Laufende Tage werden automatisch alle 5 Min. lokal mitgeschnitten.)</div>`;
     }
     const isFs = Boolean(opts.fullscreen);
+    const rawPersp = ep.solarPerspective || "production";
+    const persp = rawPersp === "consumption" || rawPersp === "consumers" ? rawPersp : "production";
+
     const W = opts.width || 640;
-    const H = opts.height || 235;
+    const H = opts.height || 245;
     const padL = 48;
     const padR = 42; // Dedicated right axis for BYD SoC (0–100 %)
     const padT = 16;
@@ -1380,7 +1452,7 @@
     const mSpan = Math.max(15, mEnd - mStart);
 
     let hasEv = false;
-    let hasBattPwr = false;
+    let hasVit = false;
     const parsed = points.map((p) => {
       const dt = new Date(p.ts_utc);
       const mins = dt.getHours() * 60 + dt.getMinutes();
@@ -1392,8 +1464,35 @@
       const bCh = Math.max(0, Number(p.batt_charge_w || 0));
       const bDis = Math.max(0, Number(p.batt_discharge_w || 0));
       const ev = Math.max(0, Number(p.ev_w || 0));
-      if (ev > 20) hasEv = true;
-      if (bCh > 20 || bDis > 20) hasBattPwr = true;
+      const vit = Math.max(0, Number(p.vitocal_w || 0));
+      if (ev > 25) hasEv = true;
+      if (vit > 25) hasVit = true;
+
+      // Proportional source mix for house consumption
+      const dirPv = Math.max(0, pv - exp - bCh);
+      const srcTot = dirPv + bDis + imp;
+      const fPv = srcTot > 1 ? dirPv / srcTot : 0;
+
+      // Consumers capped gently to load
+      let evW = ev;
+      let vitW = vit;
+      if (ld > 0 && evW + vitW > ld) {
+        const sc = ld / (evW + vitW);
+        evW *= sc;
+        vitW *= sc;
+      }
+      const restW = Math.max(0, ld - evW - vitW);
+
+      // PV share per consumer (for Production stacked areas)
+      let evPv = evW * fPv;
+      let vitPv = vitW * fPv;
+      if (evPv + vitPv > dirPv && evPv + vitPv > 1e-3) {
+        const sc = dirPv / (evPv + vitPv);
+        evPv *= sc;
+        vitPv *= sc;
+      }
+      const dirRestPv = Math.max(0, dirPv - evPv - vitPv);
+
       return {
         mins,
         timeLabel,
@@ -1403,29 +1502,111 @@
         imp,
         bCh,
         bDis,
-        ev,
+        ev: evW,
+        vit: vitW,
+        restW,
+        dirPv,
+        dirRestPv,
+        evPv,
+        vitPv,
         soc: typeof p.batt_soc_pct === "number" ? Number(p.batt_soc_pct) : null,
       };
     });
 
     const vis = parsed.filter((p) => p.mins >= mStart && p.mins <= mEnd);
     const scalePts = vis.length >= 1 ? vis : parsed;
-    let maxW = 500;
+    let maxW = 1000;
     scalePts.forEach((p) => {
-      maxW = Math.max(maxW, p.pv, p.ld, p.exp, p.imp, p.bCh, p.bDis, p.ev);
+      const prodTop = p.dirRestPv + p.evPv + p.vitPv + p.bCh + p.exp;
+      const consTop = p.dirPv + p.bDis + p.imp;
+      const csmTop = p.restW + p.vit + p.ev;
+      maxW = Math.max(maxW, p.pv, p.ld, prodTop, consTop, csmTop);
     });
-    const yMax = maxW <= 2500 ? Math.ceil(Math.max(1000, maxW) / 500) * 500 : Math.ceil(maxW / 1000) * 1000;
+    const yMax = maxW <= 4000 ? Math.ceil(maxW / 1000) * 1000 : Math.ceil(maxW / 4000) * 4000;
     const xOf = (m) => padL + ((m - mStart) / mSpan) * plotW;
     const yOf = (v) => padT + plotH - (Math.max(0, v) / yMax) * plotH;
     const ySoc = (s) => padT + plotH - (Math.max(0, Math.min(100, s)) / 100) * plotH;
 
-    const poly = (fn) => parsed.map((p) => `${xOf(p.mins).toFixed(1)},${yOf(fn(p)).toFixed(1)}`).join(" ");
-    const area = (fn) => {
-      const firstX = xOf(parsed[0].mins).toFixed(1);
-      const lastX = xOf(parsed[parsed.length - 1].mins).toFixed(1);
-      const baseY = (padT + plotH).toFixed(1);
-      return `${firstX},${baseY} ${poly(fn)} ${lastX},${baseY}`;
+    // Helper: build stacked area polygon between bottom(p) and top(p)
+    const stackedBand = (lowFn, highFn, fill, opacity = 0.88) => {
+      let hasAny = false;
+      for (let i = 0; i < parsed.length; i++) {
+        if (highFn(parsed[i]) - lowFn(parsed[i]) > 2) {
+          hasAny = true;
+          break;
+        }
+      }
+      if (!hasAny) return "";
+      const upper = parsed.map((p) => `${xOf(p.mins).toFixed(1)},${yOf(highFn(p)).toFixed(1)}`).join(" ");
+      const lower = parsed
+        .slice()
+        .reverse()
+        .map((p) => `${xOf(p.mins).toFixed(1)},${yOf(lowFn(p)).toFixed(1)}`)
+        .join(" ");
+      return `<polygon points="${upper} ${lower}" fill="${fill}" fill-opacity="${opacity}"/>`;
     };
+
+    const poly = (fn) => parsed.map((p) => `${xOf(p.mins).toFixed(1)},${yOf(fn(p)).toFixed(1)}`).join(" ");
+
+    let bandsHtml = "";
+    let linesHtml = "";
+    let legendHtml = "";
+
+    if (persp === "consumption") {
+      // Original Solar.web VERBRAUCH: Gelb (Direkt PV) -> Hellgrün (BYD) -> Grau (Netz)
+      bandsHtml = [
+        stackedBand(() => 0, (p) => p.dirPv, SOLAR_COLORS.directPv, 0.9),
+        stackedBand((p) => p.dirPv, (p) => p.dirPv + p.bDis, SOLAR_COLORS.byd, 0.9),
+        stackedBand((p) => p.dirPv + p.bDis, (p) => p.dirPv + p.bDis + p.imp, SOLAR_COLORS.grid, 0.78),
+      ].join("");
+      linesHtml = `<polyline points="${poly((p) => p.ld)}" fill="none" stroke="${SOLAR_COLORS.loadLine}" stroke-width="1.8"/>`;
+      legendHtml = `
+        <span><i style="background:${SOLAR_COLORS.directPv}"></i>Direkt von PV</span>
+        <span><i style="background:${SOLAR_COLORS.byd}"></i>Aus Batterie (BYD)</span>
+        <span><i style="background:${SOLAR_COLORS.grid}"></i>Vom Netz bezogen</span>
+        <span><i style="background:${SOLAR_COLORS.loadLine}"></i>Hausverbrauch</span>
+        <span><i style="background:${SOLAR_COLORS.socLine}"></i>BYD SoC (%)</span>
+      `;
+    } else if (persp === "consumers") {
+      // NEU: VERBRAUCHER: Blau (Rest-Haus) -> Orange (Vitocal) -> Lila (Wattpilot 1+2)
+      bandsHtml = [
+        stackedBand(() => 0, (p) => p.restW, SOLAR_COLORS.loadLine, 0.65),
+        stackedBand((p) => p.restW, (p) => p.restW + p.vit, SOLAR_COLORS.vitocal, 0.9),
+        stackedBand((p) => p.restW + p.vit, (p) => p.restW + p.vit + p.ev, SOLAR_COLORS.wattpilot, 0.92),
+      ].join("");
+      linesHtml = `<polyline points="${poly((p) => p.pv)}" fill="none" stroke="${SOLAR_COLORS.directPv}" stroke-width="1.8" stroke-dasharray="4 3"/>`;
+      legendHtml = `
+        <span><i style="background:${SOLAR_COLORS.loadLine}"></i>Rest-Haushalt</span>
+        <span><i style="background:${SOLAR_COLORS.vitocal}"></i>Heizung (Vitocal + Vitotrans)</span>
+        <span><i style="background:${SOLAR_COLORS.wattpilot}"></i>Wattpilot 1+2</span>
+        <span><i style="background:${SOLAR_COLORS.directPv}"></i>PV-Erzeugung</span>
+        <span><i style="background:${SOLAR_COLORS.socLine}"></i>BYD SoC (%)</span>
+      `;
+    } else {
+      // Original Solar.web PRODUKTION: Gelb (Direkt-Rest) -> Lila (Wattpilot PV) -> Orange (Vitocal PV) -> Hellgrün (in BYD) -> Grau (Einspeisung) + Hausverbrauch-Linie (Blau)
+      bandsHtml = [
+        stackedBand(() => 0, (p) => p.dirRestPv, SOLAR_COLORS.directPv, 0.92),
+        stackedBand((p) => p.dirRestPv, (p) => p.dirRestPv + p.evPv, SOLAR_COLORS.wattpilot, 0.92),
+        stackedBand((p) => p.dirRestPv + p.evPv, (p) => p.dirRestPv + p.evPv + p.vitPv, SOLAR_COLORS.vitocal, 0.92),
+        stackedBand((p) => p.dirRestPv + p.evPv + p.vitPv, (p) => p.dirRestPv + p.evPv + p.vitPv + p.bCh, SOLAR_COLORS.byd, 0.9),
+        stackedBand(
+          (p) => p.dirRestPv + p.evPv + p.vitPv + p.bCh,
+          (p) => p.dirRestPv + p.evPv + p.vitPv + p.bCh + p.exp,
+          SOLAR_COLORS.grid,
+          0.78
+        ),
+      ].join("");
+      linesHtml = `<polyline points="${poly((p) => p.ld)}" fill="none" stroke="${SOLAR_COLORS.loadLine}" stroke-width="1.8"/>`;
+      legendHtml = `
+        <span><i style="background:${SOLAR_COLORS.directPv}"></i>Direkt verbraucht</span>
+        ${hasEv ? `<span><i style="background:${SOLAR_COLORS.wattpilot}"></i>Wattpilot (PV)</span>` : ""}
+        ${hasVit ? `<span><i style="background:${SOLAR_COLORS.vitocal}"></i>Vitocal (PV)</span>` : ""}
+        <span><i style="background:${SOLAR_COLORS.byd}"></i>In BYD gespeichert</span>
+        <span><i style="background:${SOLAR_COLORS.grid}"></i>Einspeisung</span>
+        <span><i style="background:${SOLAR_COLORS.loadLine}"></i>Hausverbrauch</span>
+        <span><i style="background:${SOLAR_COLORS.socLine}"></i>BYD SoC (%)</span>
+      `;
+    }
 
     const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
       const v = yMax * f;
@@ -1454,7 +1635,7 @@
       socPts.length >= 2
         ? `<polyline points="${socPts
             .map((p) => `${xOf(p.mins).toFixed(1)},${ySoc(p.soc).toFixed(1)}`)
-            .join(" ")}" fill="none" stroke="#10b981" stroke-width="2.2"/>`
+            .join(" ")}" fill="none" stroke="${SOLAR_COLORS.socLine}" stroke-width="2.2"/>`
         : "";
 
     const chartId = registerChart({
@@ -1472,14 +1653,15 @@
       getY: (p) => (p.soc !== null ? ySoc(p.soc) : yOf(p.pv)),
       formatHtml: (p) => `
         <div class="ep-tt-head">${esc(p.timeLabel)} Uhr</div>
-        <div class="ep-tt-row"><i style="background:#f59e0b"></i><span>PV</span><strong>${esc(fmtW(p.pv))}</strong></div>
-        <div class="ep-tt-row"><i style="background:#38bdf8"></i><span>Haus</span><strong>${esc(fmtW(p.ld))}</strong></div>
-        ${p.bCh > 0 || hasBattPwr ? `<div class="ep-tt-row"><i style="background:#06b6d4"></i><span>BYD Laden</span><strong>${esc(fmtW(p.bCh))}</strong></div>` : ""}
-        ${p.bDis > 0 || hasBattPwr ? `<div class="ep-tt-row"><i style="background:#3b82f6"></i><span>BYD Entladen</span><strong>${esc(fmtW(p.bDis))}</strong></div>` : ""}
-        <div class="ep-tt-row"><i style="background:#10b981"></i><span>BYD SoC</span><strong>${p.soc !== null ? `${Math.round(p.soc)} %` : "—"}</strong></div>
-        ${hasEv ? `<div class="ep-tt-row"><i style="background:#a855f7"></i><span>Wattpilot</span><strong>${esc(fmtW(p.ev))}</strong></div>` : ""}
-        ${p.imp > 0 ? `<div class="ep-tt-row"><i style="background:#f87171"></i><span>Netzbezug</span><strong>${esc(fmtW(p.imp))}</strong></div>` : ""}
-        ${p.exp > 0 ? `<div class="ep-tt-row"><i style="background:#fbbf24"></i><span>Einspeisung</span><strong>${esc(fmtW(p.exp))}</strong></div>` : ""}
+        <div class="ep-tt-row"><i style="background:${SOLAR_COLORS.directPv}"></i><span>PV-Erzeugung</span><strong>${esc(fmtW(p.pv))}</strong></div>
+        <div class="ep-tt-row"><i style="background:${SOLAR_COLORS.loadLine}"></i><span>Hausverbrauch</span><strong>${esc(fmtW(p.ld))}</strong></div>
+        ${p.vit > 5 || hasVit ? `<div class="ep-tt-row"><i style="background:${SOLAR_COLORS.vitocal}"></i><span>Vitocal (Heizung)</span><strong>${esc(fmtW(p.vit))}</strong></div>` : ""}
+        ${p.ev > 5 || hasEv ? `<div class="ep-tt-row"><i style="background:${SOLAR_COLORS.wattpilot}"></i><span>Wattpilot 1+2</span><strong>${esc(fmtW(p.ev))}</strong></div>` : ""}
+        ${p.bCh > 5 ? `<div class="ep-tt-row"><i style="background:${SOLAR_COLORS.byd}"></i><span>In BYD geladen</span><strong>${esc(fmtW(p.bCh))}</strong></div>` : ""}
+        ${p.bDis > 5 ? `<div class="ep-tt-row"><i style="background:${SOLAR_COLORS.byd}"></i><span>Aus BYD entladen</span><strong>${esc(fmtW(p.bDis))}</strong></div>` : ""}
+        ${p.imp > 5 ? `<div class="ep-tt-row"><i style="background:${SOLAR_COLORS.grid}"></i><span>Netzbezug</span><strong>${esc(fmtW(p.imp))}</strong></div>` : ""}
+        ${p.exp > 5 ? `<div class="ep-tt-row"><i style="background:${SOLAR_COLORS.grid}"></i><span>Einspeisung</span><strong>${esc(fmtW(p.exp))}</strong></div>` : ""}
+        <div class="ep-tt-row"><i style="background:${SOLAR_COLORS.socLine}"></i><span>BYD SoC</span><strong>${p.soc !== null ? `${Math.round(p.soc)} %` : "—"}</strong></div>
       `,
     }, isFs);
 
@@ -1492,46 +1674,45 @@
           ${yTicks.join("")}
           ${xTicks.join("")}
           <g clip-path="url(#${clipId})">
-            <polygon points="${area((p) => p.pv)}" fill="rgba(245, 158, 11, 0.22)"/>
-            <polyline points="${poly((p) => p.pv)}" fill="none" stroke="#f59e0b" stroke-width="2.1"/>
-            <polyline points="${poly((p) => p.ld)}" fill="none" stroke="#38bdf8" stroke-width="1.9"/>
-            ${hasBattPwr ? `<polyline points="${poly((p) => p.bCh)}" fill="none" stroke="#06b6d4" stroke-width="1.4" opacity="0.85"/>` : ""}
-            ${hasBattPwr ? `<polyline points="${poly((p) => p.bDis)}" fill="none" stroke="#3b82f6" stroke-width="1.4" opacity="0.85"/>` : ""}
-            ${hasEv ? `<polyline points="${poly((p) => p.ev)}" fill="none" stroke="#a855f7" stroke-width="1.5" opacity="0.9"/>` : ""}
-            <polyline points="${poly((p) => p.imp)}" fill="none" stroke="#f87171" stroke-width="1.3" opacity="0.8"/>
+            ${bandsHtml}
+            ${linesHtml}
             ${socPath}
           </g>
           <line class="ep-cursor-line" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" style="display:none"/>
-          <circle class="ep-cursor-dot" cx="0" cy="0" r="4" fill="#10b981" style="display:none"/>
+          <circle class="ep-cursor-dot" cx="0" cy="0" r="4" fill="${SOLAR_COLORS.socLine}" style="display:none"/>
         </svg>
         <div class="ep-chart-tooltip" style="display:none"></div>
         <div class="ep-legend">
-          <span><i style="background:#f59e0b"></i>PV-Erzeugung</span>
-          <span><i style="background:#38bdf8"></i>Hausverbrauch</span>
-          ${hasBattPwr ? `<span><i style="background:#06b6d4"></i>BYD Laden</span><span><i style="background:#3b82f6"></i>BYD Entladen</span>` : ""}
-          ${hasEv ? `<span><i style="background:#a855f7"></i>Wattpilot 1+2</span>` : ""}
-          <span><i style="background:#f87171"></i>Netzbezug</span>
-          <span><i style="background:#10b981"></i>BYD SoC (0–100 %)</span>
+          ${legendHtml}
         </div>
       </div>
     `;
   }
 
   function renderSolarBarChartSvg(items, labelFn, clickRange = null, opts = {}) {
-    if (!Array.isArray(items) || !items.length) {
+    const paddedItems =
+      clickRange === "day" && opts.ym && opts.daysInMonth
+        ? padMonthDays(items, opts.ym, opts.daysInMonth, opts.forecastBars)
+        : items;
+
+    if (!Array.isArray(paddedItems) || !paddedItems.length) {
       return `<div class="ep-empty-chart">Für diesen Zeitraum liegen noch keine historischen Daten vor.</div>`;
     }
     const isFs = Boolean(opts.fullscreen);
     const persp = ep.solarPerspective || "production";
     const isEuro = persp === "profitability" || persp === "costs";
     const W = opts.width || 640;
-    const H = opts.height || 235;
+    const H = opts.height || 240;
     const padL = 54;
     const padR = 14;
     const padT = 16;
     const padB = 30;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
+
+    let anyEvPv = false;
+    let anyVitPv = false;
+    let anyForecast = false;
 
     const extractSegments = (it) => {
       const pv = Math.max(0, Number(it.pv_kwh || 0));
@@ -1546,6 +1727,16 @@
       const dirCons = it.direct_cons_kwh !== undefined && it.direct_cons_kwh !== null
         ? Math.max(0, Number(it.direct_cons_kwh))
         : Math.max(0, load > 0 ? load - imp - bDis : dirProd);
+      const evPv = Math.max(0, Number(it.ev_pv_kwh || 0));
+      const vitPv = Math.max(0, Number(it.vitocal_pv_kwh || 0));
+      const dirRestPv = it.direct_rest_pv_kwh !== undefined && it.direct_rest_pv_kwh !== null
+        ? Math.max(0, Number(it.direct_rest_pv_kwh))
+        : Math.max(0, dirProd - evPv - vitPv);
+      const evTot = Math.max(0, Number(it.ev_total_kwh ?? it.ev_kwh ?? 0));
+      const vitTot = Math.max(0, Number(it.vitocal_total_kwh || 0));
+      const restTot = it.rest_total_kwh !== undefined && it.rest_total_kwh !== null
+        ? Math.max(0, Number(it.rest_total_kwh))
+        : Math.max(0, load - evTot - vitTot);
       const feedEur = it.feedin_revenue_eur !== undefined && it.feedin_revenue_eur !== null
         ? Math.max(0, Number(it.feedin_revenue_eur))
         : Math.max(0, exp * Number(it.tariff_export_eur || 0.1115));
@@ -1555,51 +1746,97 @@
       const costEur = it.grid_cost_eur !== undefined && it.grid_cost_eur !== null
         ? Math.max(0, Number(it.grid_cost_eur))
         : Math.max(0, imp * Number(it.tariff_import_eur || 0.2551));
+      const fcKwh = persp === "production" ? Math.max(0, Number(it._forecast_kwh || 0)) : 0;
+
+      if (evPv > 0.05) anyEvPv = true;
+      if (vitPv > 0.05) anyVitPv = true;
+      if (fcKwh > 0.05) anyForecast = true;
+
+      const meta = {
+        pv,
+        load,
+        dirProd,
+        dirCons,
+        bCh,
+        bDis,
+        exp,
+        imp,
+        evTot,
+        vitTot,
+        restTot,
+        feedEur,
+        savEur,
+        costEur,
+        fcKwh,
+        rev: Number(it.revenue_eur || 0),
+      };
 
       if (persp === "consumption") {
+        // Original Solar.web VERBRAUCH: Gelb (Direkt PV) -> Hellgrün (BYD) -> Grau (Netz)
         return {
           total: dirCons + bDis + imp,
+          fcKwh: 0,
           segs: [
-            { val: dirCons, color: "#10b981", label: "Direkt verbraucht" },
-            { val: bDis, color: "#3b82f6", label: "Aus Batterie (BYD)" },
-            { val: imp, color: "#f87171", label: "Vom Netz bezogen" },
+            { val: dirCons, color: SOLAR_COLORS.directPv, label: "Direkt von PV" },
+            { val: bDis, color: SOLAR_COLORS.byd, label: "Aus Batterie (BYD)" },
+            { val: imp, color: SOLAR_COLORS.grid, label: "Vom Netz bezogen" },
           ],
-          meta: { pv, load, dirProd, dirCons, bCh, bDis, exp, imp, feedEur, savEur, costEur, rev: Number(it.revenue_eur || 0) },
+          meta,
+        };
+      }
+      if (persp === "consumers") {
+        // NEU: VERBRAUCHER: Blau (Rest-Haus) -> Orange (Vitocal) -> Lila (Wattpilot 1+2)
+        return {
+          total: restTot + vitTot + evTot,
+          fcKwh: 0,
+          segs: [
+            { val: restTot, color: SOLAR_COLORS.loadLine, label: "Rest-Haushalt" },
+            { val: vitTot, color: SOLAR_COLORS.vitocal, label: "Heizung (Vitocal + Vitotrans)" },
+            { val: evTot, color: SOLAR_COLORS.wattpilot, label: "Wattpilot 1+2" },
+          ],
+          meta,
         };
       }
       if (persp === "profitability") {
+        // Original Solar.web RENTABILITÄT: Grün (Ersparnis) -> Gelb (Einspeisung)
         return {
           total: feedEur + savEur,
+          fcKwh: 0,
           segs: [
-            { val: savEur, color: "#10b981", label: "Ersparnis (Eigenverbrauch)" },
-            { val: feedEur, color: "#f59e0b", label: "Ertrag (Einspeisung)" },
+            { val: savEur, color: SOLAR_COLORS.profitSavings, label: "Ersparnis (Eigenverbrauch)" },
+            { val: feedEur, color: SOLAR_COLORS.profitFeedin, label: "Ertrag (Einspeisung)" },
           ],
-          meta: { pv, load, dirProd, dirCons, bCh, bDis, exp, imp, feedEur, savEur, costEur, rev: Number(it.revenue_eur || 0) },
+          meta,
         };
       }
       if (persp === "costs") {
         return {
           total: savEur + costEur,
+          fcKwh: 0,
           segs: [
-            { val: savEur, color: "#10b981", label: "Ersparnis (Direkt & BYD)" },
-            { val: costEur, color: "#ef4444", label: "Netzbezugskosten" },
+            { val: savEur, color: SOLAR_COLORS.profitSavings, label: "Ersparnis (Direkt & BYD)" },
+            { val: costEur, color: SOLAR_COLORS.gridCost, label: "Netzbezugskosten" },
           ],
-          meta: { pv, load, dirProd, dirCons, bCh, bDis, exp, imp, feedEur, savEur, costEur, rev: Number(it.revenue_eur || 0) },
+          meta,
         };
       }
-      // Default: production
+      // Default: Original Solar.web PRODUKTION: Gelb (Direkt-Rest) -> Lila (Wattpilot PV) -> Orange (Vitocal PV) -> Hellgrün (BYD) -> Grau (Einspeisung)
       return {
-        total: dirProd + bCh + exp,
+        total: Math.max(dirRestPv + evPv + vitPv + bCh + exp, fcKwh),
+        actualTotal: dirRestPv + evPv + vitPv + bCh + exp,
+        fcKwh,
         segs: [
-          { val: dirProd, color: "#10b981", label: "Direkt verbraucht" },
-          { val: bCh, color: "#06b6d4", label: "In Batterie (BYD)" },
-          { val: exp, color: "#f59e0b", label: "Ins Netz eingespeist" },
+          { val: dirRestPv, color: SOLAR_COLORS.directPv, label: "Direkt verbraucht" },
+          { val: evPv, color: SOLAR_COLORS.wattpilot, label: "Wattpilot (PV)" },
+          { val: vitPv, color: SOLAR_COLORS.vitocal, label: "Vitocal (PV)" },
+          { val: bCh, color: SOLAR_COLORS.byd, label: "In Batterie (BYD)" },
+          { val: exp, color: SOLAR_COLORS.grid, label: "Ins Netz eingespeist" },
         ],
-        meta: { pv, load, dirProd, dirCons, bCh, bDis, exp, imp, feedEur, savEur, costEur, rev: Number(it.revenue_eur || 0) },
+        meta,
       };
     };
 
-    const computedAll = items.map((it) => ({ it, ...extractSegments(it) }));
+    const computedAll = paddedItems.map((it) => ({ it, ...extractSegments(it) }));
     const nAll = computedAll.length;
     const vStart = clamp01(opts.viewStart ?? 0);
     const vEnd = Math.max(vStart + 0.01, clamp01(opts.viewEnd ?? 1));
@@ -1607,49 +1844,24 @@
     const i1 = Math.max(i0 + 1, Math.min(nAll, Math.ceil(vEnd * nAll)));
     const computed = computedAll.slice(i0, i1);
 
-    let maxV = isEuro ? 5 : 10;
+    let maxV = isEuro ? 1 : 5;
     computed.forEach((c) => {
       maxV = Math.max(maxV, c.total);
     });
-    const yMax = isEuro
-      ? (maxV >= 1000 ? Math.ceil(maxV / 500) * 500 : maxV >= 100 ? Math.ceil(maxV / 50) * 50 : Math.ceil(maxV / 10) * 10)
-      : (maxV >= 1000 ? Math.ceil(maxV / 500) * 500 : maxV >= 50 ? Math.ceil(maxV / 25) * 25 : Math.ceil(maxV / 5) * 5);
+    const yMax = niceAxisMax(maxV, isEuro);
     const step = plotW / computed.length;
-    const barW = Math.max(5, Math.min(48, step * 0.62));
+    const barW = Math.max(5, Math.min(46, step * 0.64));
 
-    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+    const yTicks = [0, 0.2, 0.4, 0.6, 0.8, 1].map((f) => {
       const v = yMax * f;
       const y = padT + plotH - f * plotH;
       const lbl = isEuro
-        ? `${Math.round(v).toLocaleString("de-DE")} €`
+        ? `${Number.isInteger(v) ? v.toLocaleString("de-DE") : v.toFixed(1).replace(".", ",")} €`
         : yMax >= 5000
           ? `${(v / 1000).toFixed(1)} MWh`
           : `${Math.round(v)} kWh`;
       return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="ep-grid-line"/>
               <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="ep-axis-lbl">${lbl}</text>`;
-    });
-
-    const bars = computed.map((c, idx) => {
-      const cx = padL + idx * step + step / 2;
-      const base = padT + plotH;
-      let accY = base;
-      const rects = c.segs
-        .map((sg) => {
-          const h = (sg.val / yMax) * plotH;
-          if (h <= 0.1) return "";
-          accY -= h;
-          return `<rect x="${(cx - barW / 2).toFixed(1)}" y="${accY.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" fill="${sg.color}"/>`;
-        })
-        .join("");
-      const lbl = labelFn(c.it);
-      const showLbl = computed.length <= 14 || idx % Math.ceil(computed.length / 10) === 0 || idx === computed.length - 1;
-      const canDrill = Boolean(clickRange && (c.it.date || c.it.ym || c.it.year));
-      return `
-        <g style="${canDrill ? "cursor:pointer" : ""}">
-          ${rects}
-          ${showLbl ? `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" class="ep-axis-lbl">${esc(lbl)}</text>` : ""}
-        </g>
-      `;
     });
 
     const chartId = registerChart({
@@ -1665,10 +1877,10 @@
       items: computed,
       getX: (_c, idx) => padL + idx * step + step / 2,
       getY: (c) => padT + plotH - (c.total / yMax) * plotH,
-      canTap: (c) => Boolean(clickRange && (c.it.date || c.it.ym || c.it.year)),
+      canTap: (c) => Boolean(clickRange && !c.it._empty && (c.it.date || c.it.ym || c.it.year)),
       onTap: (c) => {
         const targetDate = c.it.date || (c.it.ym ? `${c.it.ym}-01` : `${c.it.year}-01-01`);
-        if (clickRange && targetDate) {
+        if (clickRange && !c.it._empty && targetDate) {
           ep.solarRange = clickRange;
           ep.solarDate = targetDate;
           if (ep.fsOpen) ep.fsZoom = { start: 0, end: 1 };
@@ -1679,25 +1891,83 @@
         const lbl = labelFn(c.it);
         const m = c.meta;
         const headerTitle = c.it.date || c.it.ym || c.it.year || lbl;
+        const visibleSegs = c.segs.filter((sg) => sg.val > 0.01);
         return `
           <div class="ep-tt-head">${esc(headerTitle)}</div>
-          ${c.segs.map((sg) => `<div class="ep-tt-row"><i style="background:${sg.color}"></i><span>${esc(sg.label)}</span><strong>${esc(isEuro ? fmtEur(sg.val) : fmtKwh(sg.val, 1))}</strong></div>`).join("")}
-          <div class="ep-tt-sep"></div>
-          <div class="ep-tt-row"><span>PV-Ertrag / Haus</span><strong>${esc(fmtKwh(m.pv, 1))} / ${esc(fmtKwh(m.load, 1))}</strong></div>
-          <div class="ep-tt-row"><span>BYD Lad / Entl</span><strong>${esc(fmtKwh(m.bCh, 1))} / ${esc(fmtKwh(m.bDis, 1))}</strong></div>
-          <div class="ep-tt-row"><span>Rentabilität</span><strong>${esc(fmtEur(m.rev))}</strong></div>
+          ${visibleSegs.map((sg) => `<div class="ep-tt-row"><i style="background:${sg.color}"></i><span>${esc(sg.label)}</span><strong>${esc(isEuro ? fmtEur(sg.val) : fmtKwh(sg.val, 1))}</strong></div>`).join("")}
+          ${m.fcKwh > 0.05 ? `<div class="ep-tt-row"><i style="background:${SOLAR_COLORS.directPv}"></i><span>☀️ PV-Prognose</span><strong>${esc(fmtKwh(m.fcKwh, 1))}</strong></div>` : ""}
+          ${!c.it._empty ? `
+            <div class="ep-tt-sep"></div>
+            <div class="ep-tt-row"><span>PV-Ertrag / Haus</span><strong>${esc(fmtKwh(m.pv, 1))} / ${esc(fmtKwh(m.load, 1))}</strong></div>
+            <div class="ep-tt-row"><span>BYD Lad / Entl</span><strong>${esc(fmtKwh(m.bCh, 1))} / ${esc(fmtKwh(m.bDis, 1))}</strong></div>
+            <div class="ep-tt-row"><span>Rentabilität</span><strong>${esc(fmtEur(m.rev))}</strong></div>
+          ` : ""}
         `;
       },
     }, isFs);
 
-    const legendItems = computed[0].segs.map(
+    const hatchId = `ep-hatch-pv-${chartId}`;
+    const bars = computed.map((c, idx) => {
+      const cx = padL + idx * step + step / 2;
+      const base = padT + plotH;
+      let accY = base;
+      const rects = c.segs
+        .map((sg) => {
+          const h = (sg.val / yMax) * plotH;
+          if (h <= 0.15) return "";
+          accY -= h;
+          return `<rect x="${(cx - barW / 2).toFixed(1)}" y="${accY.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="1.2" fill="${sg.color}"/>`;
+        })
+        .join("");
+
+      // Hatched PV forecast bar (if forecast exceeds actual production or empty future day)
+      let fcRect = "";
+      if (c.fcKwh > 0.05) {
+        const actualH = ((c.actualTotal || 0) / yMax) * plotH;
+        const fcH = (c.fcKwh / yMax) * plotH;
+        if (fcH > actualH + 1) {
+          const topY = base - fcH;
+          const remH = fcH - actualH;
+          fcRect = `<rect x="${(cx - barW / 2).toFixed(1)}" y="${topY.toFixed(1)}" width="${barW.toFixed(1)}" height="${remH.toFixed(1)}" rx="1.2" fill="url(#${hatchId})" stroke="${SOLAR_COLORS.directPv}" stroke-width="0.9"/>`;
+        }
+      }
+
+      const lbl = labelFn(c.it);
+      const showLbl =
+        computed.length <= 16
+          ? true
+          : idx % (computed.length > 26 ? 2 : 1) === 0 || idx === computed.length - 1;
+      const canDrill = Boolean(clickRange && !c.it._empty && (c.it.date || c.it.ym || c.it.year));
+      return `
+        <g style="${canDrill ? "cursor:pointer" : ""}">
+          ${fcRect}
+          ${rects}
+          ${showLbl ? `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" class="ep-axis-lbl">${esc(lbl)}</text>` : ""}
+        </g>
+      `;
+    });
+
+    const legendSegs = computed[0].segs.filter((sg) => {
+      if (persp === "production" && sg.label === "Wattpilot (PV)") return anyEvPv;
+      if (persp === "production" && sg.label === "Vitocal (PV)") return anyVitPv;
+      return true;
+    });
+    const legendItems = legendSegs.map(
       (sg) => `<span><i style="background:${sg.color}"></i>${esc(sg.label)}</span>`
     );
+    if (anyForecast && persp === "production") {
+      legendItems.push(`<span><i style="background:repeating-linear-gradient(-45deg,#ecd05b,#ecd05b 2px,transparent 2px,transparent 4px);border:1px solid #ecd05b"></i>PV-Prognose</span>`);
+    }
 
     return `
       <div class="ep-chart-wrap ${isFs ? "is-fs" : ""}" data-ep-scrub-chart="${chartId}">
         ${!isFs ? `<button type="button" class="ep-fs-btn" data-ep-fs-open="solar" title="Vollbild &amp; Zoom (oder Doppelklick)">⛶</button>` : ""}
         <svg class="ep-chart-svg" viewBox="0 0 ${W} ${H}">
+          <defs>
+            <pattern id="${hatchId}" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+              <line x1="0" y1="0" x2="0" y2="6" stroke="${SOLAR_COLORS.directPv}" stroke-width="3.2"/>
+            </pattern>
+          </defs>
           ${yTicks.join("")}
           ${bars.join("")}
           <line class="ep-cursor-line" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" style="display:none"/>
@@ -2377,11 +2647,24 @@
     const hist = data.history || {};
     const sum = hist.summary || {};
 
+    if (ep.solarRange === "day" && (ep.solarPerspective === "profitability" || ep.solarPerspective === "costs")) {
+      ep.solarPerspective = "production";
+    }
+
     let chartHtml = "";
     if (ep.solarRange === "day") {
       chartHtml = renderSolarDayCurveSvg(hist.points || []);
     } else if (ep.solarRange === "month") {
-      chartHtml = renderSolarBarChartSvg(hist.days || [], (d) => String(d.date || "").slice(8, 10), "day");
+      chartHtml = renderSolarBarChartSvg(
+        hist.days || [],
+        (d) => String(Number(String(d.date || "0").slice(8, 10)) || ""),
+        "day",
+        {
+          ym: hist.ym || String(ep.solarDate || "").slice(0, 7),
+          daysInMonth: hist.days_in_month || 31,
+          forecastBars: hist.forecast_bars || {},
+        }
+      );
     } else if (ep.solarRange === "year") {
       const mShort = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
       chartHtml = renderSolarBarChartSvg(
@@ -2393,22 +2676,30 @@
       chartHtml = renderSolarBarChartSvg(hist.years || [], (y) => String(y.year || ""), "year");
     }
 
-    const perspectiveBarHtml =
-      ep.solarRange !== "day"
-        ? `<div class="ep-perspective-bar" role="tablist" aria-label="Analyse-Perspektive">
-            ${[
-              ["production", "☀️ Produktion"],
-              ["consumption", "🏠 Verbrauch"],
-              ["profitability", "💶 Rentabilität"],
-              ["costs", "🔌 Kosten"],
-            ]
-              .map(
-                ([pk, lbl]) =>
-                  `<button type="button" class="ep-persp-btn ${ep.solarPerspective === pk ? "is-active" : ""}" data-ep-solar-persp="${pk}">${lbl}</button>`
-              )
-              .join("")}
-          </div>`
-        : "";
+    const perspOptions =
+      ep.solarRange === "day"
+        ? [
+            ["production", "☀️ Produktion"],
+            ["consumption", "🏠 Verbrauch"],
+            ["consumers", "⚡ Verbraucher"],
+          ]
+        : [
+            ["production", "☀️ Produktion"],
+            ["consumption", "🏠 Verbrauch"],
+            ["consumers", "⚡ Verbraucher"],
+            ["profitability", "💶 Rentabilität"],
+            ["costs", "🔌 Kosten"],
+          ];
+    const perspectiveBarHtml = `
+      <div class="ep-perspective-bar" role="tablist" aria-label="Analyse-Perspektive">
+        ${perspOptions
+          .map(
+            ([pk, lbl]) =>
+              `<button type="button" class="ep-persp-btn ${ep.solarPerspective === pk ? "is-active" : ""}" data-ep-solar-persp="${pk}">${lbl}</button>`
+          )
+          .join("")}
+      </div>
+    `;
 
     const pvVal = Number(sum.pv_kwh || 0);
     const scVal = Number(sum.self_consumption_kwh || 0);
@@ -3466,7 +3757,19 @@
     if (ep.fsSource === "solar") {
       const hist = (ep.solarData && ep.solarData.history) || {};
       if (ep.solarRange === "day") return renderSolarDayCurveSvg(hist.points || [], opts);
-      if (ep.solarRange === "month") return renderSolarBarChartSvg(hist.days || [], (d) => String(d.date || "").slice(8, 10), "day", opts);
+      if (ep.solarRange === "month") {
+        return renderSolarBarChartSvg(
+          hist.days || [],
+          (d) => String(Number(String(d.date || "0").slice(8, 10)) || ""),
+          "day",
+          {
+            ...opts,
+            ym: hist.ym || String(ep.solarDate || "").slice(0, 7),
+            daysInMonth: hist.days_in_month || 31,
+            forecastBars: hist.forecast_bars || {},
+          }
+        );
+      }
       if (ep.solarRange === "year") {
         const mShort = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
         return renderSolarBarChartSvg(hist.months || [], (m) => mShort[Math.max(0, Math.min(11, Number(String(m.ym || "01").slice(5, 7)) - 1))], "month", opts);
@@ -3646,20 +3949,27 @@
       title = "☀️ Solar.web";
       canStep = ep.solarRange !== "total";
       periodLabel = formatPeriodLabel(ep.solarDate, ep.solarRange);
-      if (ep.solarRange !== "day") {
-        switchesHtml = `
-          <div class="ep-fs-switches">
-            ${[
+      const fsPersps =
+        ep.solarRange === "day"
+          ? [
               ["production", "Produktion"],
               ["consumption", "Verbrauch"],
+              ["consumers", "Verbraucher"],
+            ]
+          : [
+              ["production", "Produktion"],
+              ["consumption", "Verbrauch"],
+              ["consumers", "Verbraucher"],
               ["profitability", "Ertrag"],
               ["costs", "Kosten"],
-            ]
-              .map(([k, l]) => `<button type="button" class="ep-fs-chip ${ep.solarPerspective === k ? "is-active" : ""}" data-ep-fs-act="solar-persp" data-ep-val="${k}">${l}</button>`)
-              .join("")}
-          </div>
-        `;
-      }
+            ];
+      switchesHtml = `
+        <div class="ep-fs-switches">
+          ${fsPersps
+            .map(([k, l]) => `<button type="button" class="ep-fs-chip ${ep.solarPerspective === k ? "is-active" : ""}" data-ep-fs-act="solar-persp" data-ep-val="${k}">${l}</button>`)
+            .join("")}
+        </div>
+      `;
     } else if (ep.fsSource === "vitocal_std") {
       title = "🔥 Vitocal 250-A";
       canStep = ep.vitocalRange !== "total";

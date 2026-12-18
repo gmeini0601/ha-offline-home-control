@@ -13,10 +13,11 @@ Provides:
 
 from __future__ import annotations
 
+import calendar
 import logging
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -569,6 +570,7 @@ class EnergyPortalManager:
                     "batt_soc_pct": flow["battery"]["soc_pct"],
                     "self_consumption_w": flow["live_ratios"]["self_consumption_w"],
                     "ev_w": round(flow["load"]["wattpilot_1_w"] + flow["load"]["wattpilot_2_w"], 0),
+                    "vitocal_w": flow["load"]["vitocal_w"],
                     "source": "local",
                 }
             ]
@@ -678,6 +680,9 @@ class EnergyPortalManager:
         else:
             td["self_consumption_pct"] = None
 
+        p_date, p_deltas, p_sessions = self._snapshot_pending_mix()
+        pending_for_today = p_deltas if (p_date == today_str) else None
+
         if rk == "day":
             d_key = (ref_date or today_str)[:10]
             history = self.db.query_solar_day(d_key)
@@ -690,15 +695,33 @@ class EnergyPortalManager:
                     history["summary"] = self.db._enrich_solar_revenue(history["summary"], d_key, tariffs)
         elif rk == "month":
             ym_key = (ref_date or today_str)[:7]
-            history = self.db.query_solar_month(ym_key)
+            history = self.db.query_solar_month(
+                ym_key, pending_today=pending_for_today, today_str=today_str
+            )
+            try:
+                y_i, m_i = int(ym_key[:4]), int(ym_key[5:7])
+                history["days_in_month"] = calendar.monthrange(y_i, m_i)[1]
+            except (ValueError, IndexError):
+                history["days_in_month"] = 31
+            forecast_bars: dict[str, float] = {}
+            if ym_key == today_str[:7]:
+                if td.get("forecast_today_kwh") is not None and float(td["forecast_today_kwh"]) > 0.05:
+                    forecast_bars[today_str] = round(float(td["forecast_today_kwh"]), 2)
+                if td.get("forecast_tomorrow_kwh") is not None and float(td["forecast_tomorrow_kwh"]) > 0.05:
+                    tom_str = (datetime.now(BERLIN_TZ).date() + timedelta(days=1)).isoformat()
+                    if tom_str.startswith(f"{ym_key}-"):
+                        forecast_bars[tom_str] = round(float(td["forecast_tomorrow_kwh"]), 2)
+            history["forecast_bars"] = forecast_bars
         elif rk == "year":
             y_key = (ref_date or today_str)[:4]
-            history = self.db.query_solar_year(y_key)
+            history = self.db.query_solar_year(
+                y_key, pending_today=pending_for_today, today_str=today_str
+            )
         else:
-            history = self.db.query_solar_total()
+            history = self.db.query_solar_total(
+                pending_today=pending_for_today, today_str=today_str
+            )
 
-        p_date, p_deltas, p_sessions = self._snapshot_pending_mix()
-        pending_for_today = p_deltas if (p_date == today_str) else None
         consumer_mix = self.db.query_consumer_source(
             range_kind=rk,
             ref_date=ref_date or today_str,

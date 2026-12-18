@@ -11561,6 +11561,91 @@ def test_v141_ui_and_help_markers() -> None:
     assert "Stromherkunft" in build_ai_help_index()
 
 
+def test_v142_solar_vitocal_join_and_consumer_breakdowns(tmp_path: Path) -> None:
+    from app.energy_db import EnergyHistoryDB
+
+    db = EnergyHistoryDB(tmp_path / "energy_history.db")
+    # Insert solar_5min WITHOUT vitocal_w + vitocal_5min WITH elec_w -> query_solar_day should join it!
+    db.upsert_solar_5min(
+        [
+            {
+                "ts_utc": "2026-12-16T10:00:00Z",
+                "date_local": "2026-12-16",
+                "pv_w": 2000,
+                "load_w": 3000,
+                "grid_import_w": 1000,
+                "grid_export_w": 0,
+                "batt_charge_w": 0,
+                "batt_discharge_w": 0,
+                "batt_soc_pct": 70,
+                "ev_w": 0,
+            }
+        ]
+    )
+    db.upsert_vitocal_5min(
+        [
+            {
+                "ts_utc": "2026-12-16T10:00:00Z",
+                "date_local": "2026-12-16",
+                "elec_w": 1850,
+            }
+        ]
+    )
+    day_res = db.query_solar_day("2026-12-16")
+    assert len(day_res["points"]) == 1
+    assert day_res["points"][0]["vitocal_w"] == 1850.0
+
+    # Insert historical solar_daily + vitocal_daily (no consumer_source_daily) -> fallback works!
+    db.upsert_solar_daily(
+        [
+            {
+                "date": "2026-12-16",
+                "pv_kwh": 10.0,
+                "load_kwh": 40.0,
+                "self_consumption_kwh": 10.0,
+                "grid_export_kwh": 0.0,
+                "grid_import_kwh": 30.0,
+                "batt_charge_kwh": 2.0,
+                "batt_discharge_kwh": 2.0,
+                "ev_kwh": 8.0,
+            }
+        ]
+    )
+    db.upsert_vitocal_daily([{"date": "2026-12-16", "elec_total_kwh": 20.0}])
+    m_res = db.query_solar_month("2026-12")
+    d0 = m_res["days"][0]
+    assert d0["vitocal_total_kwh"] == 20.0
+    assert d0["ev_total_kwh"] == 8.0
+    assert d0["rest_total_kwh"] == 12.0
+    # direct_prod = 10 - 0 - 2 = 8 kWh; proportional PV share = 8/40 = 20% -> ev_pv=1.6, vit_pv=4.0, rest=2.4
+    assert abs(d0["ev_pv_kwh"] - 1.6) < 0.05
+    assert abs(d0["vitocal_pv_kwh"] - 4.0) < 0.05
+    assert abs(d0["direct_rest_pv_kwh"] - 2.4) < 0.05
+
+
+def test_v142_original_solarweb_chart_markers() -> None:
+    from app.help_registry import MODAL_HELP
+
+    root = Path(__file__).resolve().parents[1]
+    ep_js = (root / "app" / "static" / "energy_portal.js").read_text(encoding="utf-8")
+    for marker in (
+        "SOLAR_COLORS",
+        "#ecd05b",
+        "#9b6bb5",
+        "#f97316",
+        "#82be66",
+        "#949494",
+        "#5b9bd5",
+        "#5ea844",
+        "padMonthDays",
+        "ep-hatch-pv",
+        '"consumers"',
+    ):
+        assert marker in ep_js, f"Missing energy_portal.js marker: {marker}"
+    for kw in ("verbraucher", "prognose", "flächenkurve"):
+        assert kw in MODAL_HELP["energy_portal"]["keywords"]
+
+
 
 
 

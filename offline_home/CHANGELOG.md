@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.42.0
+- **Solar.web-Klon Charts im Original-Look inkl. Vitocal & Verbraucher-Ansicht (`energy_db.py`, `energy_portal.py`, `energy_portal.js`, `styles.css`):** Original-Fronius-Farben (Gelb Direkt-PV, Lila Wattpilot, Hellgrün BYD, Grau Netz) plus **Korall-Orange (`#f97316`)** für die Vitocal, gestapelte Tages-Flächenkurven (`Produktion` / `Verbrauch` / `⚡ Verbraucher`), neue Verbraucher-Perspektive in Tag/Monat/Jahr/Gesamt (inkl. Vollbild), vollständige Monats-X-Achse (`1..31`) und gelb schraffierte PV-Prognose-Balken.
+
 ## 1.41.0
 - **Stromherkunft nach Verbraucher (PV / BYD / Netz) (`energy_db.py`, `energy_portal.py`, `main.py`, `energy_portal.js`, `app.js`):** 10-Sekunden-Proportional-Mix mit SQLite-Persistenz für **Wattpilot 1**, **Wattpilot 2** (inkl. laufender/letzter Ladesession), **Heizung (Vitocal + Vitotrans)** und **Rest-Haushalt** inkl. 3-Farben-Balken, Netzkosten & PV/BYD-Ersparnis im Solar.web-Klon, ViCare-Klon und den Geräte-Detailansichten (`/api/energy/consumer-mix`).
 - **Einklappbare ViCare Wochen-Zeitprogramme (`energy_portal.js`, `styles.css`):** Die Wochen-Zeitprogramme für Heizung & Warmwasser starten eingeklappt mit kompakter Sollwert-Zusammenfassung in der Kopfzeile und öffnen per Antippen.

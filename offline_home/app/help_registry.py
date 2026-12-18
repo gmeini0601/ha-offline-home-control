@@ -370,14 +370,18 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
             "ladesession",
             "zeitprogramm",
             "vitotrans",
+            "verbraucher",
+            "prognose",
+            "flächenkurve",
         ],
         "sections": [
             {
                 "heading": "☀️ Tab 1: Solar.web (100 % lokal)",
                 "items": [
                     "<strong>5-Knoten-Live-Energiefluss:</strong> Animierte Echtzeit-Darstellung zwischen PV-Anlage (22 kWp = GEN24 + Symo), GEN24 Wechselrichter, BYD HVS 20 kWh Speicher (inkl. SoC %), öffentlichem Stromnetz und Hausverbrauch (mit Live-Aufschlüsselung für Vitocal, Wattpilot 1, Wattpilot 2 und Rest-Haus).",
-                    "<strong>BYD-Batterie &amp; 4 Analyse-Perspektiven (Monat / Jahr / Gesamt):</strong> Wechsle oberhalb des Balkendiagramms zwischen <em>Produktion</em> (Direkt + in BYD gespeichert + Einspeisung), <em>Verbrauch</em> (Direkt + aus BYD bezogen + Netzbezug), <em>Rentabilität</em> (Einspeise-Ertrag + Eigenverbrauchs-Ersparnis in €) und <em>Kosten</em> (Ersparnis vs. tatsächliche Netzbezugskosten in €).",
-                    "<strong>Tageskurve mit BYD SoC (%):</strong> Die 5-Minuten-Tagesansicht zeigt PV, Hausverbrauch, BYD-Laden/-Entladen, Wattpilot 1+2 und Netzbezug auf der linken kW-Achse sowie durchgehend den grünen BYD-Ladezustand (0–100 %) auf der rechten Y-Achse.",
+                    "<strong>Original-Solar.web-Farben &amp; 5 Analyse-Perspektiven:</strong> Gelb = Direkt-PV, Lila = Wattpilot 1+2, Korall-Orange = Heizung (Vitocal + Vitotrans), Hellgrün = BYD Speicher, Grau = Netz (Einspeisung/Bezug), Blau = Hausverbrauch/Rest-Haus. Wechsle zwischen <em>☀️ Produktion</em>, <em>🏠 Verbrauch</em>, <em>⚡ Verbraucher</em> (neu: Rest-Haus + Vitocal + Wattpilot), <em>💶 Rentabilität</em> und <em>🔌 Kosten</em>.",
+                    "<strong>Tages-Flächenkurve mit BYD SoC (%):</strong> Gestapelte Solar.web-Flächenkurven am Tag (umschaltbar zwischen <em>Produktion</em>, <em>Verbrauch</em> und <em>Verbraucher</em>) inkl. blauer Hausverbrauchslinie und grüner BYD-SoC-Linie (0–100 %, rechte Achse).",
+                    "<strong>Vollständige Monats-X-Achse &amp; PV-Prognose:</strong> Im Monats-Chart werden alle Kalendertage (1–31) sowie gelb schraffierte PV-Prognose-Balken (aus Forecast.Solar) angezeigt.",
                     "<strong>Hover &amp; Finger-Scrubbing + Reinzoomen:</strong> Fahre mit Maus oder Finger über jeden Balken bzw. jede Kurve, um eine Detail-Box mit exakten Einzelwerten abzulesen; kurzes Antippen zoomt in den Tag hinein.",
                     "<strong>Ertragsformel (EUR) &amp; Tarife:</strong> Berechnet <code>(Eigenverbrauch × Bezugspreis) + (Einspeisung × Vergütung)</code> anhand konfigurierbarer Tarif-Zeiträume (im Bearbeitungsmodus über <em>💶 Tarife</em> pflegbar).",
                     "<strong>⚡ Stromherkunft nach Verbraucher (PV / BYD / Netz):</strong> Berechnet alle 10 Sek. per proportionalem Haus-Strommix den Anteil aus ☀️ PV direkt, 🔋 BYD-Entladung und ⚡ Netzbezug für <em>Wattpilot 1</em>, <em>Wattpilot 2</em> (inkl. aktueller/letzter Ladesession), <em>Heizung (Vitocal + Vitotrans)</em> und <em>Rest-Haushalt</em> — inkl. Netzkosten &amp; Ersparnis in € für Tag, Monat, Jahr und Gesamt.",

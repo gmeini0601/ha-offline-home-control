@@ -12028,15 +12028,15 @@ html[data-theme="light"] .ep-mix-row {
 }
 
 .ep-mix-seg.is-pv {
-  background: linear-gradient(90deg, #facc15, #22c55e);
+  background: #ecd05b;
 }
 
 .ep-mix-seg.is-byd {
-  background: #38bdf8;
+  background: #82be66;
 }
 
 .ep-mix-seg.is-grid {
-  background: #f87171;
+  background: #949494;
 }
 
 .ep-mix-meta {
@@ -12049,27 +12049,27 @@ html[data-theme="light"] .ep-mix-row {
 }
 
 .ep-mix-chip.is-pv {
-  color: #4ade80;
+  color: #facc15;
 }
 
 .ep-mix-chip.is-byd {
-  color: #38bdf8;
+  color: #82be66;
 }
 
 .ep-mix-chip.is-grid {
-  color: #fca5a5;
+  color: #cbd5e1;
 }
 
 html[data-theme="light"] .ep-mix-chip.is-pv {
-  color: #15803d;
+  color: #a16207;
 }
 
 html[data-theme="light"] .ep-mix-chip.is-byd {
-  color: #0369a1;
+  color: #3f7d20;
 }
 
 html[data-theme="light"] .ep-mix-chip.is-grid {
-  color: #b91c1c;
+  color: #475569;
 }
 
 .ep-mix-costs {
