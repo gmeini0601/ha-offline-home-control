@@ -221,6 +221,10 @@ def extract_dhw_auto_sensors(
     if ww_mode and ww_mode.lower() in _UNAVAILABLE:
         ww_mode = None
 
+    from .solar_thermal import compute_solar_thermal_snapshot
+
+    st_snap = compute_solar_thermal_snapshot(sm)
+
     return {
         "ww_temp_c": _safe_float(_val(pm["ww_temp"])),
         "ww_target_c": _safe_float(_val(pm["ww_target_temp"])),
@@ -231,6 +235,7 @@ def extract_dhw_auto_sensors(
         "pv_power_w": _safe_float(_val("sensor.solarnet_pv_leistung")),
         "heizstab_starts": _safe_int(_val("sensor.e3_vitocal_16_heizstab_starts")),
         "heizstab_hours": _safe_float(_val("sensor.e3_vitocal_16_heizstab_stunden")),
+        "solar_thermal_w": float(st_snap.get("thermal_w") or 0.0),
     }
 
 
@@ -241,6 +246,7 @@ def evaluate_dhw_automation(
     *,
     now_loc: datetime | None = None,
     notstrom_active: bool = False,
+    solar_thermal_w: float | None = None,
 ) -> dict[str, Any]:
     """Pure decision step for Smart DHW Automation.
 
@@ -261,6 +267,11 @@ def evaluate_dhw_automation(
     byd_soc = _safe_float(sensors.get("byd_soc_pct"))
     pv_w = _safe_float(sensors.get("pv_power_w"))
     hz_starts = _safe_int(sensors.get("heizstab_starts"))
+    st_w = (
+        float(solar_thermal_w)
+        if solar_thermal_w is not None
+        else float(_safe_float(sensors.get("solar_thermal_w")) or 0.0)
+    )
 
     # 1) Active Heizstab-Wächter (Backup-heater guard)
     if cfg.get("heizstab_guard_enabled", True) and hz_starts is not None:
@@ -536,6 +547,23 @@ def evaluate_dhw_automation(
             and ww_temp_c < trig_c
             and not ww_boost_active
         ):
+            if st_w >= 800.0 and ww_temp_c >= 43.5:
+                st_kw_txt = f"{st_w / 1000.0:.1f} kW"
+                reason = (
+                    f"Solarthermie aktiv (~{st_kw_txt}) – Mittags-Hauptladung verschoben "
+                    f"(Puffer {ww_temp_c:.1f} °C ≥ 43,5 °C, Dachkollektoren heizen vor)."
+                )
+                patch["last_reason"] = reason
+                return {
+                    "mode": "base",
+                    "mode_label": MODE_LABELS["base"],
+                    "action": None,
+                    "target_value": None,
+                    "reason": reason,
+                    "state_patch": patch,
+                    "notify_message": None,
+                    "urgent": False,
+                }
             out_txt = f"{outdoor_c:.1f} °C" if outdoor_c is not None else "–"
             reason = (
                 f"Mittagsfenster ({cfg['midday_start']}–{cfg['midday_end']}): Puffer {ww_temp_c:.1f} °C < "

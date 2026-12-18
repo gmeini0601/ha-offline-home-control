@@ -11743,6 +11743,92 @@ def test_v144_solarweb_5min_bulk_import(tmp_path: Path) -> None:
     assert cm["consumers"]["vitocal"]["total_kwh"] == 3.5
 
 
+def test_v145_solar_thermal_and_vicare_mix_scopes(tmp_path: Path) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.dhw_automation import DEFAULT_DHW_AUTO_CONFIG, DEFAULT_DHW_AUTO_STATE, evaluate_dhw_automation
+    from app.energy_portal import EnergyPortalManager
+    from app.help_registry import MODAL_HELP
+    from app.solar_thermal import SolarThermalTracker, compute_solar_thermal_snapshot
+
+    # 1) Shadow-compensated irradiance via max(MPPT1/6000, MPPT2/3000)
+    # MPPT1 (6 kWp garage) shaded -> 600 W (100 W/m²); MPPT2 (3 kWp SE) sunny -> 2100 W (700 W/m²)
+    state_sunny = {
+        "sensor.heizungskeller_gemeinholzer_mppt_1_dc_leistung": {"state": "600"},
+        "sensor.heizungskeller_gemeinholzer_mppt_2_dc_leistung": {"state": "2100"},
+        "sensor.e3_vitocal_puffertemperatur": {"state": "44.0"},
+        "sensor.e3_vitocal_16_aussentemperatur": {"state": "12.0"},
+        "sensor.energy_production_today_4": {"state": "12.0"},
+        "sensor.energy_production_today_5": {"state": "20.58"},
+        "sensor.energy_production_tomorrow_4": {"state": "15.0"},
+        "sensor.energy_production_tomorrow_5": {"state": "25.725"},
+    }
+    snap = compute_solar_thermal_snapshot(state_sunny)
+    assert snap["irradiance_wm2"] == 700.0
+    assert snap["active"] is True
+    assert snap["thermal_w"] > 1500.0
+    assert snap["forecast_today_kwh"] is not None and snap["forecast_today_kwh"] > 0
+    assert snap["forecast_tomorrow_kwh"] is not None and snap["forecast_tomorrow_kwh"] > snap["forecast_today_kwh"]
+
+    # 2) Buffer verification & fault hint (UI-only, no push)
+    tr = SolarThermalTracker()
+    loc = datetime(2026, 6, 15, 11, 0, tzinfo=ZoneInfo("Europe/Berlin"))
+    tr.tick(state_sunny, compressor_on=False, now_ts=1000.0, now_local=loc)
+    # After 95 min with strong sun and flat buffer -> fault_hint appears
+    r_fault = tr.tick(state_sunny, compressor_on=False, now_ts=1000.0 + 5700.0, now_local=loc)
+    assert r_fault["snapshot"]["fault_hint"] is not None
+    assert r_fault["snapshot"]["buffer_verified"] is False
+    # Once buffer rises +2.0 K -> verified and fault_hint cleared
+    state_heated = dict(state_sunny)
+    state_heated["sensor.e3_vitocal_puffertemperatur"] = {"state": "46.0"}
+    r_ok = tr.tick(state_heated, compressor_on=False, now_ts=1000.0 + 5760.0, now_local=loc)
+    assert r_ok["snapshot"]["buffer_verified"] is True
+    assert r_ok["snapshot"]["fault_hint"] is None
+
+    # 3) Smart DHW Automation defers midday charge when solar thermal >= 800 W & buffer >= 43.5 °C
+    cfg = dict(DEFAULT_DHW_AUTO_CONFIG)
+    st = dict(DEFAULT_DHW_AUTO_STATE)
+    midday_loc = datetime(2026, 6, 15, 13, 15, tzinfo=ZoneInfo("Europe/Berlin"))
+    sensors_midday = {
+        "ww_temp_c": 45.0,
+        "ww_target_c": 49.0,
+        "ww_mode": "efficient",
+        "ww_boost_active": False,
+        "outdoor_temp_c": 16.0,
+        "byd_soc_pct": 60.0,
+        "pv_power_w": 3000.0,
+        "heizstab_starts": 0,
+        "solar_thermal_w": 1400.0,
+    }
+    ev_defer = evaluate_dhw_automation(cfg, st, sensors_midday, now_loc=midday_loc)
+    assert ev_defer["action"] is None
+    assert "Solarthermie aktiv" in ev_defer["reason"]
+
+    # When buffer drops below 43.5 °C, midday charge still starts despite solar thermal
+    sensors_cold = dict(sensors_midday, ww_temp_c=42.8)
+    ev_start = evaluate_dhw_automation(cfg, st, sensors_cold, now_loc=midday_loc)
+    assert ev_start["action"] == "ww_boost_start"
+
+    # 4) EnergyPortalManager integration + solar_thermal_daily + 4-scope ViCare energy_mix_scopes
+    mgr = EnergyPortalManager(data_dir=tmp_path)
+    mgr.db.add_solar_thermal_delta("2026-06-15", dkwh=6.4, peak_w=2400.0, dsun_min=180.0, buffer_delta_k=4.2)
+    payload = mgr.build_vitocal_payload(state_map=state_sunny, range_kind="month", ref_date="2026-06-15")
+    assert set(payload["energy_mix_scopes"].keys()) == {"day", "month", "year", "total"}
+    assert payload["solar_thermal"]["yield"]["day"]["heat_kwh"] == 6.4
+    assert payload["solar_thermal"]["irradiance_wm2"] == 700.0
+
+    # 5) Frontend & help markers
+    root = Path(__file__).resolve().parents[1]
+    ep_js = (root / "app" / "static" / "energy_portal.js").read_text(encoding="utf-8")
+    assert "backupFeedback" in ep_js
+    assert "vitocalMixScope" in ep_js
+    assert "data-ep-vc-mix-scope" in ep_js
+    assert "renderSolarThermalCard" in ep_js
+    assert "solarthermie" in MODAL_HELP["energy_portal"]["keywords"]
+
+
+
 
 
 

@@ -325,6 +325,15 @@ class EnergyHistoryDB:
                         PRIMARY KEY (consumer, session_no)
                     );
                     CREATE INDEX IF NOT EXISTS idx_wb_hist_date ON wallbox_session_history(date_local);
+
+                    CREATE TABLE IF NOT EXISTS solar_thermal_daily (
+                        date TEXT PRIMARY KEY,
+                        heat_kwh REAL NOT NULL DEFAULT 0.0,
+                        peak_w REAL NOT NULL DEFAULT 0.0,
+                        sun_minutes REAL NOT NULL DEFAULT 0.0,
+                        buffer_delta_k REAL NOT NULL DEFAULT 0.0,
+                        updated_at TEXT NOT NULL DEFAULT ''
+                    );
                     """
                 )
                 for tbl, col, cdef in (
@@ -3105,6 +3114,96 @@ class EnergyHistoryDB:
                 conn.close()
 
         return {"solar_5min": n_5m, "solar_daily": n_day, "consumer_source_daily": n_csd}
+
+    def add_solar_thermal_delta(
+        self,
+        date_local: str,
+        *,
+        dkwh: float,
+        peak_w: float = 0.0,
+        dsun_min: float = 0.0,
+        buffer_delta_k: float = 0.0,
+    ) -> None:
+        d = str(date_local or "").strip()[:10]
+        if len(d) != 10:
+            return
+        inc_kwh = max(0.0, float(dkwh or 0.0))
+        inc_min = max(0.0, float(dsun_min or 0.0))
+        pk = max(0.0, float(peak_w or 0.0))
+        bdk = max(0.0, float(buffer_delta_k or 0.0))
+        if inc_kwh <= 1e-9 and pk <= 1.0 and bdk <= 0.01:
+            return
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO solar_thermal_daily (
+                        date, heat_kwh, peak_w, sun_minutes, buffer_delta_k, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(date) DO UPDATE SET
+                        heat_kwh = solar_thermal_daily.heat_kwh + excluded.heat_kwh,
+                        peak_w = MAX(solar_thermal_daily.peak_w, excluded.peak_w),
+                        sun_minutes = solar_thermal_daily.sun_minutes + excluded.sun_minutes,
+                        buffer_delta_k = MAX(solar_thermal_daily.buffer_delta_k, excluded.buffer_delta_k),
+                        updated_at = excluded.updated_at
+                    """,
+                    (d, inc_kwh, pk, inc_min, bdk, now_iso),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def query_solar_thermal(
+        self,
+        ref_date: str | None = None,
+        *,
+        pending_today_kwh: float = 0.0,
+        today_str: str | None = None,
+    ) -> dict[str, Any]:
+        """Return solar thermal yield totals for day, month, year, and total."""
+        t_str = (today_str or datetime.now(BERLIN_TZ).strftime("%Y-%m-%d"))[:10]
+        ref = (ref_date or t_str)[:10]
+        d_key = ref[:10]
+        m_key = ref[:7]
+        y_key = ref[:4]
+        pend = max(0.0, float(pending_today_kwh or 0.0))
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                def _agg(where_sql: str, params: tuple[Any, ...]) -> tuple[float, float, float]:
+                    r = conn.execute(
+                        f"SELECT COALESCE(SUM(heat_kwh), 0) AS h, COALESCE(MAX(peak_w), 0) AS p, COALESCE(SUM(sun_minutes), 0) AS m FROM solar_thermal_daily {where_sql}",
+                        params,
+                    ).fetchone()
+                    return (float(r["h"] or 0.0), float(r["p"] or 0.0), float(r["m"] or 0.0))
+
+                dh, dp, dm = _agg("WHERE date = ?", (d_key,))
+                mh, mp, mm = _agg("WHERE date LIKE ?", (f"{m_key}%",))
+                yh, yp, ym_ = _agg("WHERE date LIKE ?", (f"{y_key}%",))
+                th, tp, tm = _agg("", ())
+                first_row = conn.execute("SELECT MIN(date) AS fd FROM solar_thermal_daily").fetchone()
+                first_date = first_row["fd"] if first_row else None
+            finally:
+                conn.close()
+
+        if d_key == t_str:
+            dh += pend
+        if m_key == t_str[:7]:
+            mh += pend
+        if y_key == t_str[:4]:
+            yh += pend
+        th += pend
+
+        return {
+            "first_date": first_date,
+            "day": {"heat_kwh": round(dh, 2), "peak_w": round(dp, 0), "sun_hours": round(dm / 60.0, 1)},
+            "month": {"heat_kwh": round(mh, 1), "peak_w": round(mp, 0), "sun_hours": round(mm / 60.0, 1)},
+            "year": {"heat_kwh": round(yh, 1), "peak_w": round(yp, 0), "sun_hours": round(ym_ / 60.0, 1)},
+            "total": {"heat_kwh": round(th, 1), "peak_w": round(tp, 0), "sun_hours": round(tm / 60.0, 1)},
+        }
 
     def upsert_wallbox_session(self, consumer: str, session: dict[str, Any]) -> None:
         if consumer not in ("wattpilot_1", "wattpilot_2") or not isinstance(session, dict):

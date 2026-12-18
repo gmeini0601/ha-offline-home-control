@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.45.0
+- **Virtueller Solarthermie-Sensor (5 m² Flachkollektoren · 45° Süd-Ost):** Nutzt die dachparallelen GEN24-Strings (schattenkompensiert) + Puffer-/Außentemperatur für Live-Wärmeleistung, Tages-/Monats-/Jahres-/Gesamt-Erträge (`solar_thermal_daily`), Forecast.Solar-Wärmeprognose, Puffer-Plausibilitätsprüfung (UI-Hinweis ohne Push) und Verschiebung der Vitocal-Mittagsladung bei `≥ 800 W` Solarwärme. MaStR-PV-Peak auf `21,89 kWp` aktualisiert.
+- **ViCare „⚡ Stromherkunft Heizung“ (`Tag | Monat | Jahr | Gesamt`):** Eigene 4-Tab-Umschaltung direkt in der Karte (Standard `Monat`, auch in *Erweiterte Berichte*).
+- **Google-Drive-Backup Inline-Feedback:** *„Jetzt auf Drive sichern“* zeigt sofort Fortschritt, Ergebnis (Dateiname, MB, Uhrzeit) oder klare Fehler-/Einrichtungs-Hinweise direkt in der Karte.
+
 ## 1.44.0
 - **5-Minuten Solar.web-Komplettarchiv-Importer (`energy_db.py`, `main.py`):** Gzip-fähiger Bulk-Import (`POST /api/energy/migration/solarweb-5min-bulk`) für hochauflösende 5-Minuten-Solar.web-Jahresberichte (2022–2026) inkl. BYD SoC, Wattpilot 1+2, Vitocal (`vitocal_w`) und exakter 5-Minuten-Stromherkunft (`consumer_source_daily`, `estimated = 0`).
 

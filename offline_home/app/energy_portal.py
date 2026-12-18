@@ -30,6 +30,7 @@ from .energy_db import (
     lookup_tariff_for_date,
     resolve_cloud_backup_root,
 )
+from .solar_thermal import SolarThermalTracker, compute_solar_thermal_snapshot
 from .vitocal_provider import (
     VitocalProviderConfig,
     VitocalScheduleService,
@@ -207,7 +208,7 @@ def extract_solar_live_flow(
             "gen24_w": round(gen24_pv_w or 0.0, 0),
             "symo_w": round(symo_pv_w, 0),
             "symo_online": symo_online,
-            "peak_kwp": 22.0,
+            "peak_kwp": 21.89,
         },
         "battery": {
             "soc_pct": byd_soc,
@@ -347,6 +348,11 @@ class EnergyPortalManager:
         self._mix_last_flush_ts: float = 0.0
         self._mix_pending_date: str | None = None
         self._mix_pending: dict[str, dict[str, float]] = {}
+        self.solar_thermal = SolarThermalTracker()
+        self._st_pending_kwh: float = 0.0
+        self._st_pending_min: float = 0.0
+        self._st_pending_peak: float = 0.0
+        self._st_pending_bdk: float = 0.0
         self._wb_sessions: dict[str, dict[str, Any]] = {}
         self._wb_sessions_dirty: set[str] = set()
         self._load_wallbox_sessions_from_db()
@@ -441,6 +447,22 @@ class EnergyPortalManager:
                 bucket["byd_kwh"] += dkwh * shares["byd"]
                 bucket["grid_kwh"] += dkwh * shares["grid"]
 
+            # Virtual solar thermal integration & buffer health check
+            comp_state = str(
+                (state_map.get("binary_sensor.e3_vitocal_16_verdichter") or {}).get("state") or ""
+            ).strip().lower()
+            comp_on = (comp_state == "on") or (float(consumers_w.get("vitocal") or 0.0) > 250.0)
+            st_res = self.solar_thermal.tick(
+                state_map,
+                compressor_on=comp_on,
+                now_ts=ts,
+                now_local=loc_dt,
+            )
+            self._st_pending_kwh += float(st_res.get("dkwh") or 0.0)
+            self._st_pending_min += float(st_res.get("dsun_min") or 0.0)
+            self._st_pending_peak = max(self._st_pending_peak, float(st_res.get("peak_w") or 0.0))
+            self._st_pending_bdk = max(self._st_pending_bdk, float(st_res.get("buffer_delta_k") or 0.0))
+
             # Update Wattpilot 1 & 2 charging sessions
             for idx, c in ((1, "wattpilot_1"), (2, "wattpilot_2")):
                 w = consumers_w[c]
@@ -485,12 +507,26 @@ class EnergyPortalManager:
             return True
 
     def flush_consumer_sources(self) -> int:
-        """Persist buffered consumer-source deltas and dirty wallbox sessions to SQLite."""
+        """Persist buffered consumer-source deltas, solar thermal yield, and dirty wallbox sessions to SQLite."""
         with self._mix_lock:
             written = 0
             if self._mix_pending and self._mix_pending_date:
                 written = self.db.add_consumer_source_deltas(self._mix_pending_date, self._mix_pending)
                 self._mix_pending = {}
+            if self._mix_pending_date and (
+                self._st_pending_kwh > 1e-9 or self._st_pending_peak > 1.0 or self._st_pending_bdk > 0.01
+            ):
+                self.db.add_solar_thermal_delta(
+                    self._mix_pending_date,
+                    dkwh=self._st_pending_kwh,
+                    peak_w=self._st_pending_peak,
+                    dsun_min=self._st_pending_min,
+                    buffer_delta_k=self._st_pending_bdk,
+                )
+                self._st_pending_kwh = 0.0
+                self._st_pending_min = 0.0
+                self._st_pending_peak = 0.0
+                self._st_pending_bdk = 0.0
             if self._wb_sessions_dirty:
                 for c in list(self._wb_sessions_dirty):
                     sess = self._wb_sessions.get(c)
@@ -819,27 +855,50 @@ class EnergyPortalManager:
         tariffs = self.db.list_tariffs()
         p_date, p_deltas, _ = self._snapshot_pending_mix()
         pending_for_today = p_deltas if (p_date == today_str) else None
-        cmix = self.db.query_consumer_source(
-            range_kind=rk,
-            ref_date=ref_date or today_str,
-            tariffs=tariffs,
-            pending_today=pending_for_today,
+        ref_eff = ref_date or today_str
+
+        def _build_vit_mix(scope: str) -> dict[str, Any]:
+            c_res = self.db.query_consumer_source(
+                range_kind=scope,
+                ref_date=ref_eff,
+                tariffs=tariffs,
+                pending_today=pending_for_today,
+                today_str=today_str,
+            )
+            vm = dict((c_res.get("consumers") or {}).get("vitocal") or {})
+            vm["range"] = c_res.get("range")
+            vm["ref_date"] = c_res.get("ref_date")
+            vm["first_date"] = c_res.get("first_date")
+            vm["has_data"] = float(vm.get("total_kwh") or 0.0) > 0.0
+            vm["has_estimated"] = bool(c_res.get("has_estimated"))
+            vm["model"] = "proportional"
+            return vm
+
+        energy_mix_scopes = {sc: _build_vit_mix(sc) for sc in ("day", "month", "year", "total")}
+        vit_mix = energy_mix_scopes.get(rk) or energy_mix_scopes["month"]
+
+        with self._mix_lock:
+            st_pending_today = self._st_pending_kwh if (self._mix_pending_date == today_str) else 0.0
+            st_latest = dict(self.solar_thermal.latest or {})
+        st_snap = compute_solar_thermal_snapshot(state_map)
+        st_snap["buffer_verified"] = bool(st_latest.get("buffer_verified"))
+        st_snap["buffer_delta_k"] = float(st_latest.get("buffer_delta_k") or 0.0)
+        st_snap["fault_hint"] = st_latest.get("fault_hint")
+        st_snap["yield"] = self.db.query_solar_thermal(
+            ref_eff,
+            pending_today_kwh=st_pending_today,
             today_str=today_str,
         )
-        vit_mix = dict((cmix.get("consumers") or {}).get("vitocal") or {})
-        vit_mix["range"] = cmix.get("range")
-        vit_mix["ref_date"] = cmix.get("ref_date")
-        vit_mix["first_date"] = cmix.get("first_date")
-        vit_mix["has_data"] = float(vit_mix.get("total_kwh") or 0.0) > 0.0
-        vit_mix["model"] = "proportional"
 
         return {
             "range": rk,
-            "ref_date": ref_date or today_str,
+            "ref_date": ref_eff,
             "live": live,
             "provider": self.vitocal_provider.to_dict(),
             "history": history,
             "energy_mix": vit_mix,
+            "energy_mix_scopes": energy_mix_scopes,
+            "solar_thermal": st_snap,
             "winter_comparison": (winter_payload or {}).get("winter_comparison"),
             "db_stats": self.db.stats_overview(),
         }

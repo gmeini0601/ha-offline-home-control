@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.45.0
+- **Virtueller Solarthermie-Sensor (5 m² Flachkollektoren · 45° Süd-Ost) (`solar_thermal.py`, `energy_db.py`, `energy_portal.py`, `dhw_automation.py`, `energy_portal.js`, `styles.css`, `help_registry.py`):**
+  - Berechnet die Live-Einstrahlung $G_{\text{SO}}$ schattenkompensiert über die dachparallelen GEN24-Strings (`MPPT 1 = 6,0 kWp`, `MPPT 2 = 3,0 kWp`), schätzt über die Flachkollektor-Kennlinie ($\eta_0 = 0{,}77$, $a_1 = 3{,}8$, $a_2 = 0{,}012$) gegen Puffer- & Außentemperatur die aktuelle Wärmeleistung sowie Heute-/Morgen-Prognosen (Forecast.Solar SE `_4`/`_5`) und speichert Tageserträge in `solar_thermal_daily`.
+  - **Puffer-Plausibilitätsprüfung (UI-Hinweis ohne Push):** Bestätigt Puffer-Temperaturanstiege ohne Verdichterlauf und blendet bei starker Süd-Ost-Sonne ohne Temperaturanstieg einen kompakten Wartungshinweis in der ViCare-Karte ein.
+  - **Integration in Smarte Warmwasser-Automatik:** Verschiebt die Vitocal-Mittags-Hauptladung (`13:00–15:30`), solange die Dachkollektoren aktiv liefern (`≥ 800 W`) und der Puffer noch `≥ 43,5 °C` hat.
+  - Exakte MaStR-Gesamtleistung auf `21,89 kWp` aktualisiert (`5,145 + 9,0 + 7,74 kWp`).
+- **ViCare „⚡ Stromherkunft Heizung“ mit 4-Tab-Umschaltung (`energy_portal.py`, `energy_portal.js`):**
+  - Direkte Umschaltung `Tag | Monat | Jahr | Gesamt` (Standard `Monat`) direkt in der Karte — auch bei aktiver Ansicht *Erweiterte Berichte*.
+- **Google-Drive-Backup Sofort-Feedback (`energy_portal.js`, `styles.css`):**
+  - Klick auf *„☁️ Jetzt auf Drive sichern“* zeigt nun ein dauerhaftes Inline-Statusbanner direkt in der Backup-Karte (Fortschritt, Dateiname/Größe/Uhrzeit bei Erfolg, Hinweis bei fehlender OAuth-Verknüpfung oder Fehler).
+
 ## 1.44.0
 - **5-Minuten Solar.web-Komplettarchiv-Importer (`energy_db.py`, `main.py`):**
   - Neuer gzip-fähiger Bulk-Endpunkt `POST /api/energy/migration/solarweb-5min-bulk` & `EnergyHistoryDB.upsert_solarweb_5min_bulk(...)` für schnellen, transaktionalen Import hochauflösender 5-Minuten-Solar.web-Jahresberichte (`2022–2026`, inkl. `solar_5min` mit `vitocal_w` & `ev_w`, `solar_daily` und exakter 5-Minuten-Stromherkunft in `consumer_source_daily` mit `estimated = 0`).

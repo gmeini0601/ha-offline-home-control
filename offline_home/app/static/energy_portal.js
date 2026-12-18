@@ -38,6 +38,7 @@
     solarPerspective: "production", // "production" | "consumption" | "profitability" | "costs"
     solarDate: isoToday(),
     vitocalRange: "month", // "day" | "month" | "year" | "total"
+    vitocalMixScope: "month", // "day" | "month" | "year" | "total"
     vitocalDate: isoToday(),
     vitocalView: "standard", // "standard" | "report"
     reportFrom: "2023-09-21",
@@ -52,6 +53,7 @@
     vitocalData: null,
     backupData: null,
     backupBusy: false,
+    backupFeedback: null, // { kind: "busy"|"ok"|"info"|"error", text: string }
     backupSetupOpen: false,
     backupAuthDraft: {
       client_id: "",
@@ -2502,6 +2504,14 @@
 
         ${st.last_error ? `<div class="ep-muted-note" style="color:var(--danger,#f87171)">⚠️ Letzter Drive-Hinweis: ${esc(st.last_error)}</div>` : ""}
 
+        ${
+          ep.backupFeedback && ep.backupFeedback.text
+            ? `<div class="ep-backup-feedback is-${esc(ep.backupFeedback.kind || "info")}" role="status" aria-live="polite">
+                 <span>${esc(ep.backupFeedback.text)}</span>
+               </div>`
+            : ""
+        }
+
         <div class="ep-backup-actions">
           ${
             !ro
@@ -2627,20 +2637,98 @@
     `;
   }
 
-  function renderVitocalMixCard(emix, periodLabel) {
-    const e = emix || {};
+  function renderVitocalMixCard(scopes, fallbackMix) {
+    const scope = ep.vitocalMixScope || "month";
+    const scMap = scopes && typeof scopes === "object" ? scopes : {};
+    const e = scMap[scope] || fallbackMix || {};
     const tot = Number(e.total_kwh || 0);
     const digits = tot > 0 && tot < 1 ? 2 : 1;
+    const scopeLabel =
+      scope === "total"
+        ? "Gesamt"
+        : formatPeriodLabel(ep.vitocalDate || isoToday(), scope);
     return `
       <div class="detail-section ep-card ep-mix-card">
         <div class="detail-section-head">
-          <span class="detail-section-title">⚡ Stromherkunft Heizung (${esc(periodLabel)})</span>
+          <span class="detail-section-title">⚡ Stromherkunft Heizung (${esc(scopeLabel)})</span>
           <strong class="ep-mix-total">${esc(fmtKwh(tot, digits))}</strong>
+        </div>
+        <div class="ep-toolbar" style="margin-bottom:6px">
+          <div class="ep-seg" role="tablist" aria-label="Stromherkunft Heizung Zeitraum">
+            ${[
+              ["day", "Tag"],
+              ["month", "Monat"],
+              ["year", "Jahr"],
+              ["total", "Gesamt"],
+            ]
+              .map(
+                ([sk, lbl]) =>
+                  `<button type="button" class="ep-seg-btn ${scope === sk ? "is-active" : ""}" data-ep-vc-mix-scope="${sk}">${lbl}</button>`
+              )
+              .join("")}
+          </div>
         </div>
         <div class="ep-mix-note">Smart Meter Heizung (Vitocal 250-A inkl. Frischwassermodul Vitotrans &amp; Zirkulation)</div>
         ${renderMixBar(e, { compact: true })}
         <div class="ep-muted-note" style="margin-top:6px">
-          ℹ️ Proportionaler Strommix (10-Sek.-Integration)${e.first_date ? ` · aktiv seit ${esc(e.first_date)}` : ""}.
+          ℹ️ Proportionaler Strommix (10-Sek.-Integration${e.has_estimated ? " + 5-Min.-Archiv" : ""})${e.first_date ? ` · aktiv seit ${esc(e.first_date)}` : ""}.
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSolarThermalCard(st) {
+    if (!st || typeof st !== "object") return "";
+    const w = Number(st.thermal_w || 0);
+    const irr = Number(st.irradiance_wm2 || 0);
+    const y = st.yield || {};
+    const dDay = y.day || {};
+    const dMon = y.month || {};
+    const dYr = y.year || {};
+    const dTot = y.total || {};
+    const isAct = Boolean(st.active);
+    const liveStr = w >= 1000 ? `${fmtNum(w / 1000, 2)} kW` : `${Math.round(w)} W`;
+    const fcToday = st.forecast_today_kwh;
+    const fcTom = st.forecast_tomorrow_kwh;
+
+    let statusPill = isAct
+      ? `<span class="caretaker-pill is-ok">☀️ Aktiv · ${esc(liveStr)}</span>`
+      : `<span class="caretaker-pill is-neutral">Standby · ${Math.round(irr)} W/m²</span>`;
+
+    let verifyBanner = "";
+    if (st.fault_hint) {
+      verifyBanner = `<div class="ep-st-hint is-warn">⚠️ ${esc(st.fault_hint)}</div>`;
+    } else if (st.buffer_verified) {
+      verifyBanner = `<div class="ep-st-hint is-ok">✅ Puffer-Anstieg heute ohne Verdichter bestätigt (+${fmtNum(st.buffer_delta_k || 0, 1)} K)</div>`;
+    }
+
+    return `
+      <div class="detail-section ep-card ep-st-card">
+        <div class="detail-section-head">
+          <span class="detail-section-title">☀️ Solarthermie (5 m² Flachkollektoren · 45° Süd-Ost)</span>
+          ${statusPill}
+        </div>
+        <div class="ep-balance-grid">
+          <div class="ep-bal-item">
+            <span>Heute (Wärme)</span>
+            <strong class="is-pv">${esc(fmtKwh(dDay.heat_kwh || 0, 1))}</strong>
+          </div>
+          <div class="ep-bal-item">
+            <span>Monat (Wärme)</span>
+            <strong>${esc(fmtKwh(dMon.heat_kwh || 0, 1))}</strong>
+          </div>
+          <div class="ep-bal-item">
+            <span>Jahr / Gesamt</span>
+            <strong>${esc(fmtKwh(dYr.heat_kwh || 0, 0))} / ${esc(fmtKwh(dTot.heat_kwh || 0, 0))}</strong>
+          </div>
+          <div class="ep-bal-item">
+            <span>Prognose Heute / Morgen</span>
+            <strong>${fcToday !== null && fcToday !== undefined ? esc(fmtKwh(fcToday, 1)) : "—"} / ${fcTom !== null && fcTom !== undefined ? esc(fmtKwh(fcTom, 1)) : "—"}</strong>
+          </div>
+        </div>
+        ${verifyBanner}
+        <div class="ep-muted-note" style="margin-top:6px">
+          ℹ️ Virtueller Sensor über GEN24 Süd-Ost-Strings (Einstrahlung ${Math.round(irr)} W/m² · Puffer ${st.buffer_c !== null && st.buffer_c !== undefined ? `${fmtNum(st.buffer_c, 1)} °C` : "—"} · ΔT ${fmtNum(st.delta_t_k || 0, 0)} K). Verschiebt bei ≥ 0,8 kW Solarwärme die Vitocal-Mittagsladung.
         </div>
       </div>
     `;
@@ -3878,7 +3966,9 @@
         }
       </div>
 
-      ${renderVitocalMixCard(data.energy_mix, ep.vitocalRange === "total" ? "Gesamt" : formatPeriodLabel(ep.vitocalDate, ep.vitocalRange))}
+      ${renderSolarThermalCard(data.solar_thermal)}
+
+      ${renderVitocalMixCard(data.energy_mix_scopes, data.energy_mix)}
 
       ${renderBackupCard()}
     `;
@@ -4394,7 +4484,15 @@
     const vRange = ev.target.closest("[data-ep-vc-range]");
     if (vRange) {
       ep.vitocalRange = vRange.dataset.epVcRange || "month";
+      ep.vitocalMixScope = ep.vitocalRange;
       loadVitocal(false);
+      return;
+    }
+
+    const vMixScope = ev.target.closest("[data-ep-vc-mix-scope]");
+    if (vMixScope) {
+      ep.vitocalMixScope = vMixScope.dataset.epVcMixScope || "month";
+      render();
       return;
     }
 
@@ -4474,8 +4572,20 @@
         return;
       }
       if (act === "run-backup") {
-        if (isFamilyMode() || ep.backupBusy) return;
+        if (isFamilyMode()) {
+          ep.backupFeedback = {
+            kind: "info",
+            text: "ℹ️ Im Familien-/Lesemodus können keine manuellen Backups gestartet werden.",
+          };
+          render();
+          return;
+        }
+        if (ep.backupBusy) return;
         ep.backupBusy = true;
+        ep.backupFeedback = {
+          kind: "busy",
+          text: "⏳ Erstelle komprimiertes Energie-Archiv & lade auf Google Drive hoch… (kann bei 5 Jahren Daten 5–15 Sek. dauern)",
+        };
         render();
         try {
           const resp = await fetch("./api/energy/backup/run", {
@@ -4486,18 +4596,29 @@
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
           if (data.backup) ep.backupData = data.backup;
-          if (data.drive) {
-            toast(`Google-Drive-Backup gespeichert (${data.drive.file_name})`, "success");
+          const nowTime = new Date().toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+          const sizeTxt = data.local && data.local.size_mb !== undefined ? `${fmtNum(data.local.size_mb, 2)} MB` : "";
+          if (data.drive && data.drive.file_name) {
+            const msg = `✅ Auf Google Drive gesichert: ${data.drive.file_name}${sizeTxt ? ` (${sizeTxt})` : ""} um ${nowTime} Uhr`;
+            ep.backupFeedback = { kind: "ok", text: msg };
+            toast(msg, "success");
           } else if (data.drive_pending_auth) {
-            toast(`Lokal-Snapshot (${data.local.size_mb} MB) erstellt — für Drive-Upload bitte einmalig verknüpfen`, "info");
+            const msg = `⚠️ Lokales Archiv${sizeTxt ? ` (${sizeTxt})` : ""} um ${nowTime} Uhr erstellt — für automatischen Google-Drive-Upload bitte unter „⚙️ Drive-Sync einrichten“ einmalig verknüpfen.`;
+            ep.backupFeedback = { kind: "info", text: msg };
+            toast(msg, "info");
           } else {
-            toast("Lokale Sicherung abgeschlossen", "success");
+            const msg = `✅ Lokale Sicherung${sizeTxt ? ` (${sizeTxt})` : ""} um ${nowTime} Uhr abgeschlossen.`;
+            ep.backupFeedback = { kind: "ok", text: msg };
+            toast(msg, "success");
           }
         } catch (err) {
-          toast(`Backup fehlgeschlagen: ${err.message}`, "error");
+          const msg = `❌ Backup fehlgeschlagen: ${err.message}`;
+          ep.backupFeedback = { kind: "error", text: msg };
+          toast(msg, "error");
         } finally {
           ep.backupBusy = false;
           await loadBackupStatus(false);
+          render();
         }
         return;
       }
