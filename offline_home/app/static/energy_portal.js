@@ -89,6 +89,10 @@
     dhwAutoBusy: false,
     tariffEditorOpen: false,
     tariffDraft: [],
+    evCmpOpen: false,
+    evCmpDraft: null,
+    evCmpMode: null, // "opportunity" | "cash" | null (follows config)
+    evCmpBusy: false,
     providerEditorOpen: false,
     helpOpen: false,
     pollTimer: null,
@@ -2762,6 +2766,136 @@
     }
   }
 
+  function renderEvComparisonCard(evCmp, periodLabel) {
+    if (!evCmp || typeof evCmp !== "object") return "";
+    const cfg = evCmp.config || {};
+    const ro = isFamilyMode();
+    const mode = ep.evCmpMode || cfg.cost_mode || "opportunity";
+    const useCash = mode === "cash";
+    const fuelLbl = evCmp.fuel_label || "Diesel";
+
+    const bev100 = useCash ? Number(evCmp.bev_eur_per_100km_cash || 0) : Number(evCmp.bev_eur_per_100km_opp || 0);
+    const ice100 = Number(evCmp.ice_eur_per_100km || 0);
+    const max100 = Math.max(ice100, bev100, 1);
+    const bevPct = Math.min(100, Math.round((bev100 / max100) * 100));
+    const icePct = Math.min(100, Math.round((ice100 / max100) * 100));
+
+    const bevCost = useCash ? Number(evCmp.bev_cost_cash_eur || 0) : Number(evCmp.bev_cost_opp_eur || 0);
+    const iceCost = Number(evCmp.ice_cost_eur || 0);
+    const savings = useCash ? Number(evCmp.savings_cash_eur || 0) : Number(evCmp.savings_opp_eur || 0);
+    const co2Kg = Number(evCmp.co2_saved_kg || 0);
+    const co2Txt = co2Kg >= 1000 ? `${fmtNum(co2Kg / 1000, 2)} t` : `${Math.round(co2Kg)} kg`;
+
+    const ann = evCmp.annual || {};
+    const annBev = useCash ? ann.bev_cost_cash_eur : ann.bev_cost_opp_eur;
+    const annSav = useCash ? ann.savings_cash_eur : ann.savings_opp_eur;
+    const annCov = ann.home_coverage_pct;
+
+    const draft = ep.evCmpDraft || cfg;
+    const settingsHtml =
+      ep.evCmpOpen && !ro
+        ? `<div class="ep-subcard" style="margin-top:8px">
+            <div class="detail-section-head">
+              <span class="detail-section-title">⚙️ Vergleichs-Parameter (BEV vs. Verbrenner)</span>
+            </div>
+            <div class="ep-ev-form">
+              <label>BEV-Verbrauch (kWh/100 km)
+                <input type="number" step="0.1" min="8" max="60" value="${esc(draft.bev_kwh_per_100km ?? 20)}" data-ep-ev-field="bev_kwh_per_100km">
+              </label>
+              <label>Verbrenner (L/100 km)
+                <input type="number" step="0.1" min="2" max="30" value="${esc(draft.ice_l_per_100km ?? 6.8)}" data-ep-ev-field="ice_l_per_100km">
+              </label>
+              <label>Kraftstoffart
+                <select data-ep-ev-field="fuel_type">
+                  <option value="diesel" ${(draft.fuel_type || "diesel") === "diesel" ? "selected" : ""}>Diesel (2,65 kg CO₂/L)</option>
+                  <option value="petrol" ${draft.fuel_type === "petrol" ? "selected" : ""}>Benzin (2,37 kg CO₂/L)</option>
+                </select>
+              </label>
+              <label>Kraftstoffpreis (€/L)
+                <input type="number" step="0.01" min="0.5" max="5" value="${esc(draft.fuel_price_eur_l ?? 1.65)}" data-ep-ev-field="fuel_price_eur_l">
+              </label>
+              <label>Jahresfahrleistung (km/Jahr)
+                <input type="number" step="500" min="1000" max="200000" value="${esc(draft.annual_km ?? 15000)}" data-ep-ev-field="annual_km">
+              </label>
+            </div>
+            <div class="ep-tariff-actions" style="margin-top:8px">
+              <button type="button" class="detail-pill active" data-ep-action="save-ev-cmp" ${ep.evCmpBusy ? "disabled" : ""}>💾 Parameter speichern</button>
+              <button type="button" class="caretaker-mini-btn" data-ep-action="toggle-ev-cmp">Schließen</button>
+            </div>
+          </div>`
+        : "";
+
+    const bodyHtml = evCmp.has_data
+      ? `
+        <div class="ep-ev-bars">
+          <div class="ep-ev-bar-row">
+            <span class="ep-ev-bar-lbl">⚡ BEV (${fmtNum(cfg.bev_kwh_per_100km, 1)} kWh)</span>
+            <div class="ep-ev-bar-track"><div class="ep-ev-bar-fill is-bev" style="width:${bevPct}%"></div></div>
+            <span class="ep-ev-bar-val">${esc(fmtEur(bev100))} / 100 km</span>
+          </div>
+          <div class="ep-ev-bar-row">
+            <span class="ep-ev-bar-lbl">⛽ ${esc(fuelLbl)} (${fmtNum(cfg.ice_l_per_100km, 1)} L)</span>
+            <div class="ep-ev-bar-track"><div class="ep-ev-bar-fill is-ice" style="width:${icePct}%"></div></div>
+            <span class="ep-ev-bar-val">${esc(fmtEur(ice100))} / 100 km</span>
+          </div>
+        </div>
+
+        <div class="ep-balance-grid">
+          <div class="ep-bal-item">
+            <span>Geladene Reichweite</span>
+            <strong>${Math.round(evCmp.charged_km || 0).toLocaleString("de-DE")} km</strong>
+          </div>
+          <div class="ep-bal-item">
+            <span>Ersparnis (${esc(periodLabel)})</span>
+            <strong class="is-ok">${esc(fmtEur(savings))}</strong>
+          </div>
+          <div class="ep-bal-item">
+            <span>Eingesparter ${esc(fuelLbl)}</span>
+            <strong>${fmtNum(evCmp.ice_liters || 0, 1)} L</strong>
+          </div>
+          <div class="ep-bal-item">
+            <span>CO₂ eingespart</span>
+            <strong class="is-pv">${esc(co2Txt)}</strong>
+          </div>
+        </div>
+
+        ${
+          annBev !== null && annBev !== undefined
+            ? `<div class="ep-ev-annual">
+                 <strong>📅 Hochrechnung auf ${Math.round(ann.annual_km || 15000).toLocaleString("de-DE")} km/Jahr:</strong>
+                 BEV ca. <strong>${Math.round(annBev).toLocaleString("de-DE")} €</strong> vs. ${esc(fuelLbl)} <strong>${Math.round(ann.ice_cost_eur || 0).toLocaleString("de-DE")} €</strong>
+                 → <strong class="is-ok">${Math.round(annSav || 0).toLocaleString("de-DE")} €/Jahr gespart</strong>
+                 ${annCov !== null && annCov !== undefined ? ` · Heimlade-Abdeckung: <strong>${fmtNum(annCov, 0)} %</strong>` : ""}
+               </div>`
+            : ""
+        }
+
+        <div class="ep-muted-note" style="margin-top:6px">
+          ℹ️ Basis: ${esc(fmtKwh(evCmp.total_kwh, 1))} an Wattpilot 1+2 (${fmtNum(evCmp.solar_share_pct, 0)} % Solar/BYD) · BEV ${esc(fmtEur(bevCost))} vs. ${esc(fuelLbl)} ${esc(fmtEur(iceCost))} (${fmtNum(cfg.fuel_price_eur_l, 2)} €/L${useCash ? ", PV/BYD = 0 €" : `, inkl. ${fmtNum((evCmp.export_eur_kwh || 0) * 100, 2)} ct entg. Einspeisung`}).
+        </div>
+      `
+      : `<div class="ep-muted-note">Keine Wallbox-Ladedaten in diesem Zeitraum — wechsle auf Monat, Jahr oder Gesamt für den Solar-BEV vs. ${esc(fuelLbl)}-Vergleich.</div>`;
+
+    return `
+      <div class="detail-section ep-card ep-ev-card">
+        <div class="detail-section-head">
+          <span class="detail-section-title">🚗 Solar-BEV vs. ${esc(fuelLbl)} (${esc(periodLabel)})</span>
+          <div class="ep-head-badges">
+            ${!ro ? `<button type="button" class="caretaker-mini-btn" data-ep-action="toggle-ev-cmp" title="Verbrauch, Fahrleistung &amp; Preis anpassen">⚙️</button>` : ""}
+          </div>
+        </div>
+        <div class="ep-toolbar" style="margin-bottom:6px">
+          <div class="ep-seg" role="tablist" aria-label="BEV Kostenmodus">
+            <button type="button" class="ep-seg-btn ${useCash ? "is-active" : ""}" data-ep-ev-mode="cash">💶 Nur Netz</button>
+            <button type="button" class="ep-seg-btn ${!useCash ? "is-active" : ""}" data-ep-ev-mode="opportunity">⚖️ Inkl. entg. Einspeisung</button>
+          </div>
+        </div>
+        ${bodyHtml}
+        ${settingsHtml}
+      </div>
+    `;
+  }
+
   function renderWallboxHistoryCard(wbSum, periodLabel) {
     const isOpen = Boolean(ep.wbHistOpen);
     const ro = isFamilyMode();
@@ -3081,6 +3215,8 @@
       </div>
 
       ${renderConsumerMixCard(data.consumer_mix, data.wallbox_sessions, ep.solarRange === "total" ? "Gesamt" : formatPeriodLabel(ep.solarDate, ep.solarRange))}
+
+      ${renderEvComparisonCard(data.ev_comparison, ep.solarRange === "total" ? "Gesamt" : formatPeriodLabel(ep.solarDate, ep.solarRange))}
 
       ${renderWallboxHistoryCard(data.wallbox_history_summary, ep.solarRange === "total" ? "Gesamt" : formatPeriodLabel(ep.solarDate, ep.solarRange))}
 
@@ -4504,9 +4640,59 @@
       return;
     }
 
+    const evModeBtn = ev.target.closest("[data-ep-ev-mode]");
+    if (evModeBtn) {
+      const m = evModeBtn.dataset.epEvMode || "opportunity";
+      ep.evCmpMode = m;
+      if (ep.evCmpDraft) ep.evCmpDraft.cost_mode = m;
+      render();
+      if (!isFamilyMode() && ep.solarData && ep.solarData.ev_comparison && ep.solarData.ev_comparison.config) {
+        const nextCfg = { ...ep.solarData.ev_comparison.config, cost_mode: m };
+        fetch("./api/energy/ev-comparison", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(nextCfg),
+        }).catch(() => {});
+      }
+      return;
+    }
+
     const actionEl = ev.target.closest("[data-ep-action]");
     if (actionEl) {
       const act = actionEl.dataset.epAction;
+      if (act === "toggle-ev-cmp") {
+        ep.evCmpOpen = !ep.evCmpOpen;
+        if (ep.evCmpOpen && ep.solarData && ep.solarData.ev_comparison && ep.solarData.ev_comparison.config) {
+          ep.evCmpDraft = { ...ep.solarData.ev_comparison.config };
+          if (ep.evCmpMode) ep.evCmpDraft.cost_mode = ep.evCmpMode;
+        }
+        render();
+        return;
+      }
+      if (act === "save-ev-cmp") {
+        if (isFamilyMode() || ep.evCmpBusy || !ep.evCmpDraft) return;
+        ep.evCmpBusy = true;
+        render();
+        try {
+          const payload = { ...ep.evCmpDraft, cost_mode: ep.evCmpMode || ep.evCmpDraft.cost_mode || "opportunity" };
+          const resp = await fetch("./api/energy/ev-comparison", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+          ep.evCmpOpen = false;
+          toast("BEV-Vergleichsparameter gespeichert & neu berechnet", "success");
+          await loadSolar(false);
+        } catch (err) {
+          toast(`Speichern fehlgeschlagen: ${err.message}`, "error");
+        } finally {
+          ep.evCmpBusy = false;
+          render();
+        }
+        return;
+      }
       if (act === "toggle-tariffs") {
         ep.tariffEditorOpen = !ep.tariffEditorOpen;
         if (ep.tariffEditorOpen && ep.solarData && Array.isArray(ep.solarData.tariffs)) {
@@ -5367,12 +5553,22 @@
       }
       ep.dhwAutoDirty = true;
       render();
+    } else if (t.dataset.epEvField) {
+      if (!ep.evCmpDraft) ep.evCmpDraft = {};
+      const ef = t.dataset.epEvField;
+      ep.evCmpDraft[ef] = ef === "fuel_type" ? String(t.value || "diesel") : Number(t.value);
     }
   });
 
   elBody.addEventListener("input", (ev) => {
     const t = ev.target;
     if (!t) return;
+    if (t.dataset.epEvField) {
+      if (!ep.evCmpDraft) ep.evCmpDraft = {};
+      const ef = t.dataset.epEvField;
+      ep.evCmpDraft[ef] = ef === "fuel_type" ? String(t.value || "diesel") : Number(t.value);
+      return;
+    }
     if (t.dataset.epDhwField && t.type !== "checkbox") {
       if (!ep.dhwAutoDraft) ep.dhwAutoDraft = defaultDhwAutoDraft();
       const df = t.dataset.epDhwField;

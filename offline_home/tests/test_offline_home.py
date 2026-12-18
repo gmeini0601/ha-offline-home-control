@@ -11869,6 +11869,56 @@ def test_v1451_tariff_ev_bonus(tmp_path: Path) -> None:
     assert abs(enriched["revenue_eur"] - (enriched["savings_eur"] + enriched["feedin_revenue_eur"])) <= 0.02
 
 
+def test_v146_ev_vs_ice_comparison(tmp_path: Path) -> None:
+    from app.energy_db import EnergyHistoryDB, compute_ev_vs_ice_comparison
+    from app.help_registry import MODAL_HELP
+
+    db = EnergyHistoryDB(tmp_path / "energy_history.db")
+    cfg = db.get_ev_comparison_config()
+    assert cfg["bev_kwh_per_100km"] == 20.0
+    assert cfg["ice_l_per_100km"] == 6.8
+    assert cfg["fuel_type"] == "diesel"
+
+    saved = db.save_ev_comparison_config(
+        {
+            "bev_kwh_per_100km": 20.0,
+            "ice_l_per_100km": 6.8,
+            "fuel_type": "diesel",
+            "fuel_price_eur_l": 1.65,
+            "annual_km": 18000,
+            "cost_mode": "opportunity",
+        }
+    )
+    assert saved["annual_km"] == 18000.0
+    assert db.get_ev_comparison_config()["annual_km"] == 18000.0
+
+    # 2000 kWh total -> 10,000 km; 1600 kWh solar/BYD + 400 kWh grid (100 EUR)
+    res = compute_ev_vs_ice_comparison(
+        [{"pv_kwh": 1400.0, "byd_kwh": 200.0, "grid_kwh": 400.0, "grid_cost_eur": 100.0}],
+        saved,
+        export_eur_kwh=0.1122,
+        range_kind="year",
+    )
+    assert res["has_data"] is True
+    assert res["charged_km"] == 10000.0
+    assert res["ice_liters"] == 680.0
+    assert res["ice_eur_per_100km"] == round(6.8 * 1.65, 2)
+    assert res["bev_cost_cash_eur"] == 100.0
+    assert res["bev_cost_opp_eur"] == round(100.0 + 1600.0 * 0.1122, 2)
+    assert res["savings_cash_eur"] > res["savings_opp_eur"] > 800.0
+    assert res["co2_saved_kg"] > 1500.0
+    assert res["annual"]["home_coverage_pct"] == round((10000.0 / 18000.0) * 100.0, 1)
+
+    root = Path(__file__).resolve().parents[1]
+    ep_js = (root / "app" / "static" / "energy_portal.js").read_text(encoding="utf-8")
+    app_js = (root / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "renderEvComparisonCard" in ep_js
+    assert "data-ep-ev-mode" in ep_js
+    assert "ev_comparison" in app_js
+    assert "verbrenner" in MODAL_HELP["energy_portal"]["keywords"]
+
+
+
 
 
 

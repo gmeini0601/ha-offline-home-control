@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.46.0
+- **🚗 Solar-BEV vs. Verbrenner Vergleich (Wattpilot 1 + 2) (`energy_db.py`, `energy_portal.py`, `main.py`, `energy_portal.js`, `app.js`, `styles.css`, `help_registry.py`):**
+  - Vergleicht den realen PV/BYD/Netz-Lademix aus Wattpilot 1 + 2 gegen einen konfigurierbaren Verbrenner (Standard: BEV `20,0 kWh/100 km`, Diesel `6,8 L/100 km`, `1,65 €/L`, Jahresfahrleistung `15.000 km`) über **Tag / Monat / Jahr / Gesamt**.
+  - **Einstellbare Parameter (`GET/POST /api/energy/ev-comparison`, `portal_settings`):** BEV-Verbrauch (`kWh/100 km`), Verbrenner-Verbrauch (`L/100 km`), Kraftstoffart (`Diesel` / `Benzin`), Kraftstoffpreis (`€/L`), Jahresfahrleistung (`km/Jahr`) sowie 1-Klick-Toggle **💶 Nur Netz** vs. **⚖️ Inkl. entg. Einspeisung**.
+  - **Kennzahlen & UI:** Visueller `€/100 km`-Balkenvergleich, geladene Reichweite (`km`), Ersparnis (`€`), eingesparter Kraftstoff (`L`), CO₂-Ersparnis (`kg`/`t`) sowie Jahresfahrleistungs-Hochrechnung inkl. Heimlade-Abdeckung (`%`) — sowohl als eigene Karte im Solar.web-Klon als auch kompakt in den Wattpilot 1 & 2 Detail-Sheets.
+
 ## 1.45.1
 - **EEG-2012 Eigenverbrauchs-Bonus (`self_consumption_bonus_eur_kwh`) im Energieportal (`energy_db.py`, `main.py`, `energy_portal.js`, `help_registry.py`):**
   - Neues optionales Tarif-Feld `EV-Bonus €/kWh` in `solar_tariffs`, Tarif-API (`/api/energy/tariffs`) und im Solar.web-Tarif-Editor für vergüteten Eigenverbrauch nach § 33 Abs. 2 EEG 2012 (z. B. `+0,0186 €/kWh` echter Cash-Wert nach USt für PV #1). Fließt automatisch in `ev_bonus_eur`, `feedin_revenue_eur` und `revenue_eur` über Tag/Monat/Jahr/Gesamt ein.

@@ -113,6 +113,131 @@ def compute_solar_revenue_eur(
     return round(sc * (float(import_eur_kwh) + evb) + ex * float(export_eur_kwh), 2)
 
 
+DEFAULT_EV_COMPARISON_CONFIG: dict[str, Any] = {
+    "bev_kwh_per_100km": 20.0,
+    "ice_l_per_100km": 6.8,
+    "fuel_type": "diesel",  # "diesel" | "petrol"
+    "fuel_price_eur_l": 1.65,
+    "annual_km": 15000.0,
+    "cost_mode": "opportunity",  # "opportunity" (inkl. entg. Einspeisung) | "cash" (nur Netz)
+}
+
+
+def sanitize_ev_comparison_config(raw: dict[str, Any] | None) -> dict[str, Any]:
+    src = raw if isinstance(raw, dict) else {}
+    bev = _f(src.get("bev_kwh_per_100km"), 1)
+    if bev is None or bev < 8.0 or bev > 60.0:
+        bev = DEFAULT_EV_COMPARISON_CONFIG["bev_kwh_per_100km"]
+    ice = _f(src.get("ice_l_per_100km"), 1)
+    if ice is None or ice < 2.0 or ice > 30.0:
+        ice = DEFAULT_EV_COMPARISON_CONFIG["ice_l_per_100km"]
+    ft = str(src.get("fuel_type") or "diesel").strip().lower()
+    if ft not in ("diesel", "petrol"):
+        ft = "diesel"
+    fp = _f(src.get("fuel_price_eur_l"), 2)
+    if fp is None or fp < 0.5 or fp > 5.0:
+        fp = DEFAULT_EV_COMPARISON_CONFIG["fuel_price_eur_l"]
+    akm = _f(src.get("annual_km"), 0)
+    if akm is None or akm < 1000.0 or akm > 200000.0:
+        akm = DEFAULT_EV_COMPARISON_CONFIG["annual_km"]
+    cm = str(src.get("cost_mode") or "opportunity").strip().lower()
+    if cm not in ("opportunity", "cash"):
+        cm = "opportunity"
+    return {
+        "bev_kwh_per_100km": float(bev),
+        "ice_l_per_100km": float(ice),
+        "fuel_type": ft,
+        "fuel_price_eur_l": float(fp),
+        "annual_km": float(akm),
+        "cost_mode": cm,
+    }
+
+
+def compute_ev_vs_ice_comparison(
+    mix_entries: list[dict[str, Any]],
+    cfg: dict[str, Any],
+    *,
+    export_eur_kwh: float = 0.1122,
+    range_kind: str = "month",
+) -> dict[str, Any]:
+    """Compare real Wattpilot EV charging (PV/BYD/Grid mix) against an ICE vehicle."""
+    c = sanitize_ev_comparison_config(cfg)
+    pv_kwh = sum(max(0.0, _f0(m.get("pv_kwh"))) for m in mix_entries if isinstance(m, dict))
+    byd_kwh = sum(max(0.0, _f0(m.get("byd_kwh"))) for m in mix_entries if isinstance(m, dict))
+    grid_kwh = sum(max(0.0, _f0(m.get("grid_kwh"))) for m in mix_entries if isinstance(m, dict))
+    total_kwh = pv_kwh + byd_kwh + grid_kwh
+    grid_cost_eur = sum(max(0.0, _f0(m.get("grid_cost_eur"))) for m in mix_entries if isinstance(m, dict))
+
+    bev_per_100 = c["bev_kwh_per_100km"]
+    ice_per_100 = c["ice_l_per_100km"]
+    fuel_price = c["fuel_price_eur_l"]
+    annual_km = c["annual_km"]
+    fuel_label = "Diesel" if c["fuel_type"] == "diesel" else "Benzin"
+    co2_per_l = 2.65 if c["fuel_type"] == "diesel" else 2.37  # kg CO2 / L (Tank-to-Wheel)
+    grid_co2_per_kwh = 0.38  # kg CO2 / kWh German grid mix
+
+    charged_km = (total_kwh / bev_per_100) * 100.0 if bev_per_100 > 0 else 0.0
+    solar_kwh = pv_kwh + byd_kwh
+    solar_share_pct = round((solar_kwh / total_kwh) * 100.0, 1) if total_kwh > 0 else 0.0
+
+    bev_cost_cash = grid_cost_eur
+    bev_cost_opp = grid_cost_eur + solar_kwh * max(0.0, float(export_eur_kwh))
+
+    ice_liters = (charged_km / 100.0) * ice_per_100
+    ice_cost_eur = ice_liters * fuel_price
+    ice_eur_per_100 = ice_per_100 * fuel_price
+
+    if charged_km > 0.1:
+        bev_eur_100_cash = (bev_cost_cash / charged_km) * 100.0
+        bev_eur_100_opp = (bev_cost_opp / charged_km) * 100.0
+    else:
+        bev_eur_100_cash = 0.0
+        bev_eur_100_opp = 0.0
+
+    co2_ice_kg = ice_liters * co2_per_l
+    co2_bev_kg = grid_kwh * grid_co2_per_kwh
+    co2_saved_kg = max(0.0, co2_ice_kg - co2_bev_kg)
+
+    # Annual projection using the real EUR/100km from the active period (or 0 if no data yet)
+    ann_ice_liters = (annual_km / 100.0) * ice_per_100
+    ann_ice_eur = ann_ice_liters * fuel_price
+    ann_bev_cash = (annual_km / 100.0) * bev_eur_100_cash if charged_km > 0.1 else None
+    ann_bev_opp = (annual_km / 100.0) * bev_eur_100_opp if charged_km > 0.1 else None
+    home_cov_pct = round((charged_km / annual_km) * 100.0, 1) if (range_kind == "year" and annual_km > 0) else None
+
+    return {
+        "config": c,
+        "fuel_label": fuel_label,
+        "has_data": total_kwh > 0.05,
+        "total_kwh": round(total_kwh, 2),
+        "solar_kwh": round(solar_kwh, 2),
+        "grid_kwh": round(grid_kwh, 2),
+        "solar_share_pct": solar_share_pct,
+        "charged_km": round(charged_km, 0),
+        "ice_liters": round(ice_liters, 1),
+        "ice_cost_eur": round(ice_cost_eur, 2),
+        "ice_eur_per_100km": round(ice_eur_per_100, 2),
+        "bev_cost_cash_eur": round(bev_cost_cash, 2),
+        "bev_cost_opp_eur": round(bev_cost_opp, 2),
+        "bev_eur_per_100km_cash": round(bev_eur_100_cash, 2),
+        "bev_eur_per_100km_opp": round(bev_eur_100_opp, 2),
+        "savings_cash_eur": round(ice_cost_eur - bev_cost_cash, 2),
+        "savings_opp_eur": round(ice_cost_eur - bev_cost_opp, 2),
+        "co2_saved_kg": round(co2_saved_kg, 1),
+        "export_eur_kwh": round(float(export_eur_kwh), 4),
+        "annual": {
+            "annual_km": round(annual_km, 0),
+            "home_coverage_pct": home_cov_pct,
+            "ice_liters": round(ann_ice_liters, 0),
+            "ice_cost_eur": round(ann_ice_eur, 0),
+            "bev_cost_cash_eur": round(ann_bev_cash, 0) if ann_bev_cash is not None else None,
+            "bev_cost_opp_eur": round(ann_bev_opp, 0) if ann_bev_opp is not None else None,
+            "savings_cash_eur": round(ann_ice_eur - ann_bev_cash, 0) if ann_bev_cash is not None else None,
+            "savings_opp_eur": round(ann_ice_eur - ann_bev_opp, 0) if ann_bev_opp is not None else None,
+        },
+    }
+
+
 class EnergyHistoryDB:
     """Thread-safe SQLite store for Solar.web & Vitocal/ViCare history."""
 
@@ -345,6 +470,12 @@ class EnergyHistoryDB:
                         buffer_delta_k REAL NOT NULL DEFAULT 0.0,
                         updated_at TEXT NOT NULL DEFAULT ''
                     );
+
+                    CREATE TABLE IF NOT EXISTS portal_settings (
+                        key TEXT PRIMARY KEY,
+                        value_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL DEFAULT ''
+                    );
                     """
                 )
                 for tbl, col, cdef in (
@@ -435,6 +566,44 @@ class EnergyHistoryDB:
             finally:
                 conn.close()
         return self.list_tariffs()
+
+    def get_ev_comparison_config(self) -> dict[str, Any]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT value_json FROM portal_settings WHERE key = 'ev_comparison'"
+                ).fetchone()
+            finally:
+                conn.close()
+        if not row:
+            return dict(DEFAULT_EV_COMPARISON_CONFIG)
+        try:
+            raw = json.loads(str(row["value_json"] or "{}"))
+        except Exception:
+            raw = {}
+        return sanitize_ev_comparison_config(raw)
+
+    def save_ev_comparison_config(self, raw: dict[str, Any]) -> dict[str, Any]:
+        cfg = sanitize_ev_comparison_config(raw)
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO portal_settings (key, value_json, updated_at)
+                    VALUES ('ev_comparison', ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value_json = excluded.value_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (json.dumps(cfg, ensure_ascii=False), now_iso),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return cfg
 
     # ── Solar Writes ──────────────────────────────────────────────────────────
 

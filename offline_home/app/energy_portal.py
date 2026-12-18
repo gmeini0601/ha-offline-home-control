@@ -26,6 +26,7 @@ from .energy_db import (
     EnergyHistoryDB,
     _f,
     _f0,
+    compute_ev_vs_ice_comparison,
     compute_solar_revenue_eur,
     lookup_tariff_for_date,
     resolve_cloud_backup_root,
@@ -574,11 +575,23 @@ class EnergyPortalManager:
             ).get("items", [])
             for c in ("wattpilot_1", "wattpilot_2")
         }
+        ev_cfg = self.db.get_ev_comparison_config()
+        _, exp_p = lookup_tariff_for_date(ref_date or today_str, tariffs)
+        ev_cmp: dict[str, Any] = {}
+        for c in ("wattpilot_1", "wattpilot_2"):
+            s_entry = sessions.get(c) or {}
+            m_entry = (month_mix.get("consumers") or {}).get(c) or {}
+            ev_cmp[c] = {
+                "session": compute_ev_vs_ice_comparison([s_entry], ev_cfg, export_eur_kwh=exp_p, range_kind="day"),
+                "month": compute_ev_vs_ice_comparison([m_entry], ev_cfg, export_eur_kwh=exp_p, range_kind="month"),
+            }
         return {
             "today": day_mix,
             "month": month_mix,
             "wallbox_sessions": sessions,
             "recent_sessions": recent_sessions,
+            "ev_comparison": ev_cmp,
+            "ev_comparison_config": ev_cfg,
             "model": "proportional",
         }
 
@@ -790,6 +803,16 @@ class EnergyPortalManager:
             tariffs=tariffs,
         )
 
+        ev_cfg = self.db.get_ev_comparison_config()
+        _, exp_p = lookup_tariff_for_date(ref_date or today_str, tariffs)
+        cm_cons = consumer_mix.get("consumers") or {}
+        ev_comparison = compute_ev_vs_ice_comparison(
+            [cm_cons.get("wattpilot_1") or {}, cm_cons.get("wattpilot_2") or {}],
+            ev_cfg,
+            export_eur_kwh=exp_p,
+            range_kind=rk,
+        )
+
         return {
             "range": rk,
             "ref_date": ref_date or today_str,
@@ -804,6 +827,7 @@ class EnergyPortalManager:
                 "wp1_kwh": wb_hist_sum["wp1_kwh"],
                 "wp2_kwh": wb_hist_sum["wp2_kwh"],
             },
+            "ev_comparison": ev_comparison,
             "tariffs": tariffs,
             "db_stats": self.db.stats_overview(),
         }

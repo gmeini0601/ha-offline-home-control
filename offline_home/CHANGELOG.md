@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.46.0
+- **🚗 Solar-BEV vs. Verbrenner (Wattpilot 1 + 2):** Neue Vergleichskarte im Solar.web-Klon + kompakte Ansicht in den Wattpilot-Detail-Sheets mit frei einstellbarem BEV-Verbrauch (`kWh/100 km`), Verbrenner-Verbrauch (`L/100 km`), Kraftstoffart (Diesel/Benzin), Kraftstoffpreis (`€/L`) und Jahresfahrleistung (`km/Jahr`), umschaltbar zwischen *Nur Netz* und *Inkl. entg. Einspeisung* (inkl. €/100 km, Ersparnis, Liter, CO₂ & Jahreshochrechnung).
+
 ## 1.45.1
 - **EEG-2012 Eigenverbrauchs-Bonus (`EV-Bonus €/kWh`):** Optionales Feld im Tarif-Editor & SQLite (`solar_tariffs.self_consumption_bonus_eur_kwh`) für vergüteten Eigenverbrauch nach § 33 Abs. 2 EEG 2012 — berücksichtigt den echten Cash-Bonus (nach USt auf fiktive Rücklieferung) direkt in der Rentabilitäts- & Einspeisevergütungs-Auswertung.
 

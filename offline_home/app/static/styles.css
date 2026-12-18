@@ -12299,5 +12299,125 @@ html[data-theme="light"] .ep-backup-feedback.is-error { color: #b91c1c; }
 html[data-theme="light"] .ep-st-hint.is-ok { color: #15803d; }
 html[data-theme="light"] .ep-st-hint.is-warn { color: #b45309; }
 
+/* ============================================================================
+   Solar-BEV vs. Verbrenner Vergleich (v1.46.0)
+   ============================================================================ */
+
+.ep-ev-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 8px 0 10px;
+}
+
+.ep-ev-bar-row {
+  display: grid;
+  grid-template-columns: 118px 1fr 94px;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.ep-ev-bar-lbl {
+  color: var(--text-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ep-ev-bar-track {
+  height: 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+html[data-theme="light"] .ep-ev-bar-track {
+  background: rgba(15, 23, 42, 0.09);
+}
+
+.ep-ev-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.ep-ev-bar-fill.is-bev {
+  background: linear-gradient(90deg, #82be66, #4ade80);
+}
+
+.ep-ev-bar-fill.is-ice {
+  background: linear-gradient(90deg, #949494, #ef4444);
+}
+
+.ep-ev-bar-val {
+  text-align: right;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ep-ev-annual {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(130, 190, 102, 0.11);
+  border: 1px solid rgba(130, 190, 102, 0.3);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.ep-ev-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ep-ev-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.ep-ev-form input,
+.ep-ev-form select {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-pill);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.ep-ev-detail-box {
+  margin-top: 6px;
+}
+
+.ep-ev-detail-line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ep-ev-detail-line strong.is-ok {
+  color: #4ade80;
+}
+
+html[data-theme="light"] .ep-ev-detail-line strong.is-ok {
+  color: #15803d;
+}
+
+
 
 

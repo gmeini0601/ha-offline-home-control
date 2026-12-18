@@ -378,6 +378,10 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
             "solarthermie",
             "flachkollektor",
             "solarkollektor",
+            "verbrenner",
+            "diesel",
+            "bev",
+            "jahresfahrleistung",
         ],
         "sections": [
             {
@@ -390,6 +394,7 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
                     "<strong>Hover &amp; Finger-Scrubbing + Reinzoomen:</strong> Fahre mit Maus oder Finger über jeden Balken bzw. jede Kurve, um eine Detail-Box mit exakten Einzelwerten abzulesen; kurzes Antippen zoomt in den Tag hinein.",
                     "<strong>Ertragsformel (EUR) &amp; Tarife:</strong> Berechnet <code>Eigenverbrauch × (Bezugspreis + EV-Bonus) + (Einspeisung × Vergütung)</code> anhand konfigurierbarer Tarif-Zeiträume (im Bearbeitungsmodus über <em>💶 Tarife</em> pflegbar — inkl. optionalem Eigenverbrauchs-Bonus für EEG-2012-Altanlagen).",
                     "<strong>⚡ Stromherkunft nach Verbraucher (PV / BYD / Netz):</strong> Berechnet alle 10 Sek. per proportionalem Haus-Strommix den Anteil aus ☀️ PV direkt, 🔋 BYD-Entladung und ⚡ Netzbezug für <em>Wattpilot 1</em>, <em>Wattpilot 2</em> (inkl. aktueller/letzter Ladesession), <em>Heizung (Vitocal + Vitotrans)</em> und <em>Rest-Haushalt</em> — inkl. Netzkosten &amp; Ersparnis in € für Tag, Monat, Jahr und Gesamt (historische Tage ab 2022 aus 5-Min.-Solar.web-Archiv).",
+                    "<strong>🚗 Solar-BEV vs. Verbrenner (Wattpilot 1 + 2):</strong> Vergleicht den realen PV/BYD/Netz-Lademix gegen deinen vorherigen Verbrenner — mit einstellbarem BEV-Verbrauch (<code>kWh/100 km</code>), Verbrenner-Verbrauch (<code>L/100 km</code>), Kraftstoffart (Diesel/Benzin), Kraftstoffpreis (<code>€/L</code>) und Jahresfahrleistung (<code>km/Jahr</code>), umschaltbar zwischen <em>Nur Netz</em> und <em>Inkl. entg. Einspeisung</em> (inkl. €/100 km, Ersparnis, Liter, CO₂ &amp; Jahreshochrechnung; auch kompakt in den Wattpilot-Detail-Sheets).",
                     "<strong>🔌 Ladehistorie Wattpilot 1 &amp; 2 &amp; CSV-Import:</strong> Einklappbare Historie aller Ladevorgänge (mit Filter WP1/WP2/Alle, Ladezeit, Max-kW, Eco-%, PV/BYD/Netz-% und Kosten/Ersparnis) sowie direktem CSV-Upload für Fronius-Wattpilot-Exporte; abgeschlossene Live-Ladungen werden automatisch fortgeschrieben.",
                 ],
             },

@@ -6643,6 +6643,42 @@
         </div>
       `
       : "";
+    const evCmpObj = isWb && detailConsumerMix.ev_comparison ? detailConsumerMix.ev_comparison[consumerKey] : null;
+    let evCmpHtml = "";
+    if (evCmpObj) {
+      const mCmp = evCmpObj.month || {};
+      const sCmp = evCmpObj.session || {};
+      const cfg = mCmp.config || sCmp.config || {};
+      const useCash = cfg.cost_mode === "cash";
+      const fuelLbl = mCmp.fuel_label || sCmp.fuel_label || "Diesel";
+      const fmtE = (v) => `${Number(v || 0).toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+      const lines = [];
+      if (sCmp.has_data) {
+        const bevC = useCash ? sCmp.bev_cost_cash_eur : sCmp.bev_cost_opp_eur;
+        const sav = useCash ? sCmp.savings_cash_eur : sCmp.savings_opp_eur;
+        lines.push(
+          `<div class="ep-ev-detail-line"><span>Ladung: <strong>+${Math.round(sCmp.charged_km || 0)} km</strong></span><span>${fmtE(bevC)} statt ${fmtE(sCmp.ice_cost_eur)} ${escapeHtml(fuelLbl)} → <strong class="is-ok">${fmtE(sav)} gespart</strong></span></div>`
+        );
+      }
+      if (mCmp.has_data) {
+        const bevC = useCash ? mCmp.bev_cost_cash_eur : mCmp.bev_cost_opp_eur;
+        const sav = useCash ? mCmp.savings_cash_eur : mCmp.savings_opp_eur;
+        const b100 = useCash ? mCmp.bev_eur_per_100km_cash : mCmp.bev_eur_per_100km_opp;
+        lines.push(
+          `<div class="ep-ev-detail-line"><span>Monat: <strong>${Math.round(mCmp.charged_km || 0).toLocaleString("de-DE")} km</strong> (${fmtE(b100)}/100 km)</span><span>${fmtE(bevC)} statt ${fmtE(mCmp.ice_cost_eur)} → <strong class="is-ok">${fmtE(sav)} gespart</strong></span></div>`
+        );
+      }
+      if (lines.length) {
+        evCmpHtml = `
+          <div class="ep-mix-subblock ep-ev-detail-box">
+            <div class="ep-mix-row-head" style="margin-bottom:4px">
+              <span class="ep-mix-sublabel">🚗 Solar-BEV vs. ${escapeHtml(fuelLbl)} (${useCash ? "Nur Netz" : "inkl. entg. Einspeisung"})</span>
+            </div>
+            ${lines.join("")}
+          </div>
+        `;
+      }
+    }
     return `
       <div class="detail-section ep-mix-detail">
         <div class="detail-section-head">
@@ -6652,6 +6688,7 @@
         ${sessHtml}
         ${renderDetailMixBarHtml(todayEntry, "Heute")}
         ${renderDetailMixBarHtml(monthEntry, "Aktueller Monat")}
+        ${evCmpHtml}
         ${recentHtml}
       </div>
     `;

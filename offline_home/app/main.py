@@ -135,6 +135,15 @@ class EnergyTariffsRequest(BaseModel):
     tariffs: list[EnergyTariffItem]
 
 
+class EvComparisonConfigRequest(BaseModel):
+    bev_kwh_per_100km: float = 20.0
+    ice_l_per_100km: float = 6.8
+    fuel_type: str = "diesel"
+    fuel_price_eur_l: float = 1.65
+    annual_km: float = 15000.0
+    cost_mode: str = "opportunity"
+
+
 class VitocalControlRequest(BaseModel):
     action: str
     value: Any = None
@@ -958,6 +967,15 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"status": "ok", "tariffs": saved}
+
+    @application.get("/api/energy/ev-comparison")
+    async def get_ev_comparison_config() -> dict[str, Any]:
+        return {"config": runtime.energy_portal.db.get_ev_comparison_config()}
+
+    @application.post("/api/energy/ev-comparison")
+    async def set_ev_comparison_config(body: EvComparisonConfigRequest) -> dict[str, Any]:
+        saved = runtime.energy_portal.db.save_ev_comparison_config(body.model_dump())
+        return {"status": "ok", "config": saved}
 
     @application.get("/api/energy/vitocal")
     async def get_energy_vitocal(
