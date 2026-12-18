@@ -2944,6 +2944,168 @@ class EnergyHistoryDB:
             "items": items,
         }
 
+    def upsert_solarweb_5min_bulk(
+        self,
+        *,
+        solar_5min: list[list[Any]] | None = None,
+        solar_daily: list[dict[str, Any]] | None = None,
+        consumer_source_daily: list[list[Any]] | None = None,
+        label: str = "solarweb_5min",
+    ) -> dict[str, int]:
+        """Fast single-transaction bulk import for 5-minute Solar.web archive batches."""
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        today_str = datetime.now(BERLIN_TZ).strftime("%Y-%m-%d")
+        n_5m = 0
+        n_day = 0
+        n_csd = 0
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                if solar_5min:
+                    rows_5m = [
+                        (
+                            str(r[0]),
+                            str(r[1]),
+                            _f(r[2], 1),
+                            _f(r[3], 1),
+                            _f(r[4], 1),
+                            _f(r[5], 1),
+                            _f(r[6], 1),
+                            _f(r[7], 1),
+                            _f(r[8], 1),
+                            _f(r[9], 1),
+                            _f(r[10], 1),
+                            _f(r[11], 1),
+                            "solarweb_5min",
+                        )
+                        for r in solar_5min
+                        if isinstance(r, (list, tuple)) and len(r) >= 12 and r[0] and r[1]
+                    ]
+                    if rows_5m:
+                        conn.executemany(
+                            """
+                            INSERT INTO solar_5min (
+                                ts_utc, date_local, pv_w, load_w, grid_import_w, grid_export_w,
+                                batt_charge_w, batt_discharge_w, batt_soc_pct, self_consumption_w,
+                                ev_w, vitocal_w, source
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(ts_utc) DO UPDATE SET
+                                pv_w = COALESCE(excluded.pv_w, solar_5min.pv_w),
+                                load_w = COALESCE(excluded.load_w, solar_5min.load_w),
+                                grid_import_w = COALESCE(excluded.grid_import_w, solar_5min.grid_import_w),
+                                grid_export_w = COALESCE(excluded.grid_export_w, solar_5min.grid_export_w),
+                                batt_charge_w = COALESCE(excluded.batt_charge_w, solar_5min.batt_charge_w),
+                                batt_discharge_w = COALESCE(excluded.batt_discharge_w, solar_5min.batt_discharge_w),
+                                batt_soc_pct = COALESCE(excluded.batt_soc_pct, solar_5min.batt_soc_pct),
+                                self_consumption_w = COALESCE(excluded.self_consumption_w, solar_5min.self_consumption_w),
+                                ev_w = COALESCE(excluded.ev_w, solar_5min.ev_w),
+                                vitocal_w = COALESCE(excluded.vitocal_w, solar_5min.vitocal_w),
+                                source = excluded.source
+                            """,
+                            rows_5m,
+                        )
+                        n_5m = len(rows_5m)
+
+                if solar_daily:
+                    rows_d = []
+                    for raw in solar_daily:
+                        d = str(raw.get("date") or "").strip()[:10]
+                        if len(d) != 10:
+                            continue
+                        r = self._finalize_solar_row(raw)
+                        rows_d.append(
+                            (
+                                d,
+                                r["pv_kwh"],
+                                r["load_kwh"],
+                                r["self_consumption_kwh"],
+                                r["grid_export_kwh"],
+                                r["grid_import_kwh"],
+                                r["batt_charge_kwh"],
+                                r["batt_discharge_kwh"],
+                                r["ev_kwh"],
+                                r["autarky_pct"],
+                                r["self_consumption_pct"],
+                                r["solarweb_revenue_eur"],
+                                "solarweb_5min",
+                            )
+                        )
+                    if rows_d:
+                        conn.executemany(
+                            """
+                            INSERT INTO solar_daily (
+                                date, pv_kwh, load_kwh, self_consumption_kwh, grid_export_kwh,
+                                grid_import_kwh, batt_charge_kwh, batt_discharge_kwh, ev_kwh,
+                                autarky_pct, self_consumption_pct, solarweb_revenue_eur, source
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(date) DO UPDATE SET
+                                pv_kwh = COALESCE(excluded.pv_kwh, solar_daily.pv_kwh),
+                                load_kwh = COALESCE(excluded.load_kwh, solar_daily.load_kwh),
+                                self_consumption_kwh = COALESCE(excluded.self_consumption_kwh, solar_daily.self_consumption_kwh),
+                                grid_export_kwh = COALESCE(excluded.grid_export_kwh, solar_daily.grid_export_kwh),
+                                grid_import_kwh = COALESCE(excluded.grid_import_kwh, solar_daily.grid_import_kwh),
+                                batt_charge_kwh = COALESCE(excluded.batt_charge_kwh, solar_daily.batt_charge_kwh),
+                                batt_discharge_kwh = COALESCE(excluded.batt_discharge_kwh, solar_daily.batt_discharge_kwh),
+                                ev_kwh = COALESCE(excluded.ev_kwh, solar_daily.ev_kwh),
+                                autarky_pct = COALESCE(excluded.autarky_pct, solar_daily.autarky_pct),
+                                self_consumption_pct = COALESCE(excluded.self_consumption_pct, solar_daily.self_consumption_pct),
+                                source = excluded.source
+                            """,
+                            rows_d,
+                        )
+                        n_day = len(rows_d)
+
+                if consumer_source_daily:
+                    rows_c = []
+                    for r in consumer_source_daily:
+                        if not isinstance(r, (list, tuple)) or len(r) < 6:
+                            continue
+                        d = str(r[0])[:10]
+                        c = str(r[1])
+                        if len(d) != 10 or c not in self.CONSUMER_KEYS or d == today_str:
+                            continue
+                        pv = max(0.0, float(r[2] or 0.0))
+                        byd = max(0.0, float(r[3] or 0.0))
+                        grid = max(0.0, float(r[4] or 0.0))
+                        tot = max(0.0, float(r[5] or (pv + byd + grid)))
+                        est = int(r[6]) if len(r) > 6 else 0
+                        if tot <= 1e-6:
+                            continue
+                        rows_c.append((d, c, round(pv, 3), round(byd, 3), round(grid, 3), round(tot, 3), now_iso, est))
+                    if rows_c:
+                        conn.executemany(
+                            """
+                            INSERT INTO consumer_source_daily (
+                                date, consumer, pv_kwh, byd_kwh, grid_kwh, total_kwh, updated_at, estimated
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(date, consumer) DO UPDATE SET
+                                pv_kwh = excluded.pv_kwh,
+                                byd_kwh = excluded.byd_kwh,
+                                grid_kwh = excluded.grid_kwh,
+                                total_kwh = excluded.total_kwh,
+                                updated_at = excluded.updated_at,
+                                estimated = excluded.estimated
+                            """,
+                            rows_c,
+                        )
+                        n_csd = len(rows_c)
+
+                conn.execute(
+                    "INSERT INTO migration_log (ts_utc, source, status, details_json) VALUES (?, ?, ?, ?)",
+                    (
+                        now_iso,
+                        label,
+                        "ok",
+                        json.dumps({"solar_5min": n_5m, "solar_daily": n_day, "consumer_source_daily": n_csd}),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        return {"solar_5min": n_5m, "solar_daily": n_day, "consumer_source_daily": n_csd}
+
     def upsert_wallbox_session(self, consumer: str, session: dict[str, Any]) -> None:
         if consumer not in ("wattpilot_1", "wattpilot_2") or not isinstance(session, dict):
             return

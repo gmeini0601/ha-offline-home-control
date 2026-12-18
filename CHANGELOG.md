@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.44.0
+- **5-Minuten Solar.web-Komplettarchiv-Importer (`energy_db.py`, `main.py`):**
+  - Neuer gzip-fähiger Bulk-Endpunkt `POST /api/energy/migration/solarweb-5min-bulk` & `EnergyHistoryDB.upsert_solarweb_5min_bulk(...)` für schnellen, transaktionalen Import hochauflösender 5-Minuten-Solar.web-Jahresberichte (`2022–2026`, inkl. `solar_5min` mit `vitocal_w` & `ev_w`, `solar_daily` und exakter 5-Minuten-Stromherkunft in `consumer_source_daily` mit `estimated = 0`).
+
 ## 1.43.0
 - **Wattpilot 1 & 2 CSV-Import, Ladehistorie & historische Stromherkunft (`energy_db.py`, `energy_portal.py`, `main.py`, `energy_portal.js`, `app.js`, `styles.css`, `help_registry.py`):**
   - **SQLite-Tabelle `wallbox_session_history` & Fronius-CSV-Importer (`POST /api/energy/migration/wattpilot-csv`):** Importiert offizielle Fronius-Wattpilot-CSV-Exporte (automatische Zuordnung WP1 `33053865` / WP2 `91011720`), aktualisiert `solar_daily.ev_kwh` & `solar_monthly.ev_kwh` (sodass Wattpilot-Balken 2022–2026 in Produktion & Verbraucher erscheinen) und schätzt historische PV/BYD/Netz-Anteile (`estimated = 1`) aus Solar-Tagesbilanzen & Eco-Modus-Prozent, ohne echte 10-Sek.-Messungen (`estimated = 0`) anzutasten.

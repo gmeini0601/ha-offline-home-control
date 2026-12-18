@@ -923,6 +923,27 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return res
 
+    @application.post("/api/energy/migration/solarweb-5min-bulk")
+    async def import_energy_solarweb_5min_bulk(request: Request) -> dict[str, Any]:
+        import gzip as _gzip
+
+        raw_bytes = await request.body()
+        if not raw_bytes:
+            raise HTTPException(status_code=400, detail="Leerer Request-Body.")
+        if (request.headers.get("content-encoding") or "").lower() == "gzip" or raw_bytes[:2] == b"\x1f\x8b":
+            raw_bytes = _gzip.decompress(raw_bytes)
+        try:
+            body = json.loads(raw_bytes.decode("utf-8"))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Ungültiges JSON: {exc}") from exc
+        res = runtime.energy_portal.db.upsert_solarweb_5min_bulk(
+            solar_5min=body.get("solar_5min"),
+            solar_daily=body.get("solar_daily"),
+            consumer_source_daily=body.get("consumer_source_daily"),
+            label=str(body.get("label") or "solarweb_5min"),
+        )
+        return {"status": "ok", **res}
+
     @application.get("/api/energy/tariffs")
     async def get_energy_tariffs() -> dict[str, Any]:
         return {"tariffs": runtime.energy_portal.db.list_tariffs()}

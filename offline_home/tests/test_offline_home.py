@@ -11705,6 +11705,44 @@ def test_v143_wattpilot_csv_import_and_history(tmp_path: Path) -> None:
     assert "ladehistorie" in MODAL_HELP["energy_portal"]["keywords"]
 
 
+def test_v144_solarweb_5min_bulk_import(tmp_path: Path) -> None:
+    from app.energy_db import EnergyHistoryDB
+
+    db = EnergyHistoryDB(tmp_path / "energy_history.db")
+    res = db.upsert_solarweb_5min_bulk(
+        solar_5min=[
+            ["2025-05-10T10:00:00Z", "2025-05-10", 8400.0, 4200.0, 0.0, 2200.0, 2000.0, 0.0, 72.5, 4200.0, 3000.0, 600.0],
+        ],
+        solar_daily=[
+            {
+                "date": "2025-05-10",
+                "pv_kwh": 62.5,
+                "load_kwh": 28.0,
+                "self_consumption_kwh": 24.0,
+                "grid_export_kwh": 38.5,
+                "grid_import_kwh": 4.0,
+                "batt_charge_kwh": 12.0,
+                "batt_discharge_kwh": 11.0,
+                "ev_kwh": 15.0,
+            }
+        ],
+        consumer_source_daily=[
+            ["2025-05-10", "wattpilot_1", 14.5, 0.5, 0.0, 15.0, 0],
+            ["2025-05-10", "vitocal", 2.0, 1.0, 0.5, 3.5, 0],
+        ],
+        label="test_2025",
+    )
+    assert res == {"solar_5min": 1, "solar_daily": 1, "consumer_source_daily": 2}
+    day = db.query_solar_day("2025-05-10")
+    assert len(day["points"]) == 1
+    assert day["points"][0]["vitocal_w"] == 600.0
+    assert day["points"][0]["ev_w"] == 3000.0
+    cm = db.query_consumer_source("day", "2025-05-10", today_str="2026-12-18")
+    assert cm["has_estimated"] is False
+    assert cm["consumers"]["wattpilot_1"]["pv_kwh"] == 14.5
+    assert cm["consumers"]["vitocal"]["total_kwh"] == 3.5
+
+
 
 
 
