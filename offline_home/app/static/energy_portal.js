@@ -2940,7 +2940,7 @@
             <span class="detail-section-title">💶 Stromtarif-Zeiträume (Ertragsformel)</span>
             <button type="button" class="caretaker-mini-btn" data-ep-action="add-tariff">+ Zeitraum</button>
           </div>
-          <p class="ep-muted-note">Formel: <code>(Eigenverbrauch × Bezugspreis) + (Einspeisung × Vergütung)</code></p>
+          <p class="ep-muted-note">Formel: <code>Eigenverbrauch × (Bezugspreis + EV-Bonus) + (Einspeisung × Vergütung)</code></p>
           <div class="ep-tariff-rows">
             ${ep.tariffDraft
               .map(
@@ -2949,6 +2949,7 @@
                 <input type="date" value="${esc(t.valid_from || "2022-01-01")}" data-ep-tariff-idx="${i}" data-ep-tariff-field="valid_from" aria-label="Gültig ab">
                 <input type="number" step="0.0001" min="0" value="${esc(t.import_eur_kwh)}" data-ep-tariff-idx="${i}" data-ep-tariff-field="import_eur_kwh" placeholder="Bezug €/kWh" title="Bezugspreis €/kWh">
                 <input type="number" step="0.0001" min="0" value="${esc(t.export_eur_kwh)}" data-ep-tariff-idx="${i}" data-ep-tariff-field="export_eur_kwh" placeholder="Einspeis. €/kWh" title="Einspeisevergütung €/kWh">
+                <input type="number" step="0.0001" min="0" value="${esc(t.self_consumption_bonus_eur_kwh ?? 0)}" data-ep-tariff-idx="${i}" data-ep-tariff-field="self_consumption_bonus_eur_kwh" placeholder="EV-Bonus €/kWh" title="Eigenverbrauchs-Vergütung (EEG 2012) €/kWh">
                 <input type="text" value="${esc(t.label || "")}" data-ep-tariff-idx="${i}" data-ep-tariff-field="label" placeholder="Bezeichnung">
                 ${ep.tariffDraft.length > 1 ? `<button type="button" class="caretaker-mini-btn is-danger" data-ep-remove-tariff="${i}" title="Entfernen">✕</button>` : ""}
               </div>`
@@ -4517,8 +4518,9 @@
       if (act === "add-tariff") {
         ep.tariffDraft.push({
           valid_from: isoToday(),
-          import_eur_kwh: 0.2551,
-          export_eur_kwh: 0.1115,
+          import_eur_kwh: 0.244,
+          export_eur_kwh: 0.1122,
+          self_consumption_bonus_eur_kwh: 0.0,
           label: "Neuer Tarif",
         });
         render();

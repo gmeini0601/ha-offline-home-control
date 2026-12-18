@@ -127,6 +127,7 @@ class EnergyTariffItem(BaseModel):
     valid_from: str
     import_eur_kwh: float
     export_eur_kwh: float
+    self_consumption_bonus_eur_kwh: float = 0.0
     label: str = ""
 
 

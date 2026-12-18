@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.45.1
+- **EEG-2012 Eigenverbrauchs-Bonus (`self_consumption_bonus_eur_kwh`) im Energieportal (`energy_db.py`, `main.py`, `energy_portal.js`, `help_registry.py`):**
+  - Neues optionales Tarif-Feld `EV-Bonus €/kWh` in `solar_tariffs`, Tarif-API (`/api/energy/tariffs`) und im Solar.web-Tarif-Editor für vergüteten Eigenverbrauch nach § 33 Abs. 2 EEG 2012 (z. B. `+0,0186 €/kWh` echter Cash-Wert nach USt für PV #1). Fließt automatisch in `ev_bonus_eur`, `feedin_revenue_eur` und `revenue_eur` über Tag/Monat/Jahr/Gesamt ein.
+
 ## 1.45.0
 - **Virtueller Solarthermie-Sensor (5 m² Flachkollektoren · 45° Süd-Ost) (`solar_thermal.py`, `energy_db.py`, `energy_portal.py`, `dhw_automation.py`, `energy_portal.js`, `styles.css`, `help_registry.py`):**
   - Berechnet die Live-Einstrahlung $G_{\text{SO}}$ schattenkompensiert über die dachparallelen GEN24-Strings (`MPPT 1 = 6,0 kWp`, `MPPT 2 = 3,0 kWp`), schätzt über die Flachkollektor-Kennlinie ($\eta_0 = 0{,}77$, $a_1 = 3{,}8$, $a_2 = 0{,}012$) gegen Puffer- & Außentemperatur die aktuelle Wärmeleistung sowie Heute-/Morgen-Prognosen (Forecast.Solar SE `_4`/`_5`) und speichert Tageserträge in `solar_thermal_daily`.

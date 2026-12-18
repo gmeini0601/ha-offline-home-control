@@ -11828,6 +11828,48 @@ def test_v145_solar_thermal_and_vicare_mix_scopes(tmp_path: Path) -> None:
     assert "solarthermie" in MODAL_HELP["energy_portal"]["keywords"]
 
 
+def test_v1451_tariff_ev_bonus(tmp_path: Path) -> None:
+    from app.energy_db import EnergyHistoryDB, compute_solar_revenue_eur
+
+    db = EnergyHistoryDB(tmp_path / "energy_history.db")
+    saved = db.replace_tariffs(
+        [
+            {
+                "valid_from": "2024-05-15",
+                "import_eur_kwh": 0.2551,
+                "export_eur_kwh": 0.1122,
+                "self_consumption_bonus_eur_kwh": 0.0186,
+                "label": "PV #1+#2+#3",
+            },
+            {
+                "valid_from": "2026-12-01",
+                "import_eur_kwh": 0.2440,
+                "export_eur_kwh": 0.1122,
+                "self_consumption_bonus_eur_kwh": 0.0186,
+                "label": "VW Naturstrom",
+            },
+        ]
+    )
+    assert len(saved) == 2
+    assert saved[0]["self_consumption_bonus_eur_kwh"] == 0.0186
+
+    # Verify LEW 2025 numbers: 12440 kWh SC, 5447 kWh export
+    rev = compute_solar_revenue_eur(12440.0, 5447.0, 0.2551, 0.1122, 0.0186)
+    expected = round(12440.0 * (0.2551 + 0.0186) + 5447.0 * 0.1122, 2)
+    assert rev == expected
+
+    # Verify _enrich_solar_revenue includes ev_bonus_eur in feedin_revenue_eur & revenue_eur
+    enriched = db._enrich_solar_revenue(
+        {"pv_kwh": 100.0, "self_consumption_kwh": 70.0, "grid_export_kwh": 30.0, "load_kwh": 80.0, "grid_import_kwh": 10.0},
+        "2025-07-01",
+        saved,
+    )
+    assert enriched["ev_bonus_eur"] == round(70.0 * 0.0186, 2)
+    assert enriched["feedin_revenue_eur"] == round(30.0 * 0.1122 + 70.0 * 0.0186, 2)
+    assert abs(enriched["revenue_eur"] - (enriched["savings_eur"] + enriched["feedin_revenue_eur"])) <= 0.02
+
+
+
 
 
 

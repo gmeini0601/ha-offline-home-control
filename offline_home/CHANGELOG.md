@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.45.1
+- **EEG-2012 Eigenverbrauchs-Bonus (`EV-Bonus €/kWh`):** Optionales Feld im Tarif-Editor & SQLite (`solar_tariffs.self_consumption_bonus_eur_kwh`) für vergüteten Eigenverbrauch nach § 33 Abs. 2 EEG 2012 — berücksichtigt den echten Cash-Bonus (nach USt auf fiktive Rücklieferung) direkt in der Rentabilitäts- & Einspeisevergütungs-Auswertung.
+
 ## 1.45.0
 - **Virtueller Solarthermie-Sensor (5 m² Flachkollektoren · 45° Süd-Ost):** Nutzt die dachparallelen GEN24-Strings (schattenkompensiert) + Puffer-/Außentemperatur für Live-Wärmeleistung, Tages-/Monats-/Jahres-/Gesamt-Erträge (`solar_thermal_daily`), Forecast.Solar-Wärmeprognose, Puffer-Plausibilitätsprüfung (UI-Hinweis ohne Push) und Verschiebung der Vitocal-Mittagsladung bei `≥ 800 W` Solarwärme. MaStR-PV-Peak auf `21,89 kWp` aktualisiert.
 - **ViCare „⚡ Stromherkunft Heizung“ (`Tag | Monat | Jahr | Gesamt`):** Eigene 4-Tab-Umschaltung direkt in der Karte (Standard `Monat`, auch in *Erweiterte Berichte*).

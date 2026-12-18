@@ -65,12 +65,12 @@ def _f0(val: Any) -> float:
     return v if v is not None else 0.0
 
 
-def lookup_tariff_for_date(
+def lookup_tariff_full_for_date(
     iso_date: str, tariffs: list[dict[str, Any]]
-) -> tuple[float, float]:
-    """Return `(import_eur_kwh, export_eur_kwh)` active on `iso_date` (`YYYY-MM-DD` or `YYYY-MM`)."""
+) -> tuple[float, float, float]:
+    """Return `(import_eur_kwh, export_eur_kwh, self_consumption_bonus_eur_kwh)` active on `iso_date`."""
     if not tariffs:
-        return (0.2551, 0.1115)
+        return (0.2551, 0.1115, 0.0)
     key = str(iso_date or "")[:10]
     if len(key) == 7:
         key = f"{key}-15"
@@ -87,7 +87,16 @@ def lookup_tariff_for_date(
     return (
         _f0(chosen.get("import_eur_kwh")) or 0.2551,
         _f0(chosen.get("export_eur_kwh")) or 0.1115,
+        max(0.0, _f0(chosen.get("self_consumption_bonus_eur_kwh"))),
     )
+
+
+def lookup_tariff_for_date(
+    iso_date: str, tariffs: list[dict[str, Any]]
+) -> tuple[float, float]:
+    """Return `(import_eur_kwh, export_eur_kwh)` active on `iso_date` (`YYYY-MM-DD` or `YYYY-MM`)."""
+    imp, exp, _ = lookup_tariff_full_for_date(iso_date, tariffs)
+    return (imp, exp)
 
 
 def compute_solar_revenue_eur(
@@ -95,11 +104,13 @@ def compute_solar_revenue_eur(
     grid_export_kwh: float,
     import_eur_kwh: float,
     export_eur_kwh: float,
+    self_consumption_bonus_eur_kwh: float = 0.0,
 ) -> float:
-    """Solar.web standard revenue formula: (Eigenverbrauch * Bezugspreis) + (Einspeisung * Einspeiseverguetung)."""
+    """Solar.web revenue formula: Eigenverbrauch * (Bezugspreis + EV-Bonus) + Einspeisung * Einspeiseverguetung."""
     sc = max(0.0, float(self_consumption_kwh or 0.0))
     ex = max(0.0, float(grid_export_kwh or 0.0))
-    return round(sc * float(import_eur_kwh) + ex * float(export_eur_kwh), 2)
+    evb = max(0.0, float(self_consumption_bonus_eur_kwh or 0.0))
+    return round(sc * (float(import_eur_kwh) + evb) + ex * float(export_eur_kwh), 2)
 
 
 class EnergyHistoryDB:
@@ -339,6 +350,7 @@ class EnergyHistoryDB:
                 for tbl, col, cdef in (
                     ("solar_5min", "vitocal_w", "REAL"),
                     ("consumer_source_daily", "estimated", "INTEGER NOT NULL DEFAULT 0"),
+                    ("solar_tariffs", "self_consumption_bonus_eur_kwh", "REAL NOT NULL DEFAULT 0.0"),
                     ("vitocal_daily", "outdoor_min_c", "REAL"),
                     ("vitocal_daily", "outdoor_max_c", "REAL"),
                     ("vitocal_monthly", "outdoor_min_c", "REAL"),
@@ -353,13 +365,14 @@ class EnergyHistoryDB:
                         conn.execute(
                             """
                             INSERT OR IGNORE INTO solar_tariffs
-                            (valid_from, import_eur_kwh, export_eur_kwh, label)
-                            VALUES (?, ?, ?, ?)
+                            (valid_from, import_eur_kwh, export_eur_kwh, self_consumption_bonus_eur_kwh, label)
+                            VALUES (?, ?, ?, ?, ?)
                             """,
                             (
                                 t["valid_from"],
                                 float(t["import_eur_kwh"]),
                                 float(t["export_eur_kwh"]),
+                                float(t.get("self_consumption_bonus_eur_kwh") or 0.0),
                                 str(t.get("label") or ""),
                             ),
                         )
@@ -374,7 +387,8 @@ class EnergyHistoryDB:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    "SELECT id, valid_from, import_eur_kwh, export_eur_kwh, label "
+                    "SELECT id, valid_from, import_eur_kwh, export_eur_kwh, "
+                    "COALESCE(self_consumption_bonus_eur_kwh, 0.0) AS self_consumption_bonus_eur_kwh, label "
                     "FROM solar_tariffs ORDER BY valid_from ASC"
                 ).fetchall()
                 return [dict(r) for r in rows]
@@ -382,7 +396,7 @@ class EnergyHistoryDB:
                 conn.close()
 
     def replace_tariffs(self, tariffs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        cleaned: list[tuple[str, float, float, str]] = []
+        cleaned: list[tuple[str, float, float, float, str]] = []
         seen_dates: set[str] = set()
         for raw in tariffs:
             if not isinstance(raw, dict):
@@ -397,10 +411,13 @@ class EnergyHistoryDB:
             seen_dates.add(vf)
             imp = _f(raw.get("import_eur_kwh"), 4)
             exp = _f(raw.get("export_eur_kwh"), 4)
+            evb = _f(raw.get("self_consumption_bonus_eur_kwh"), 4)
+            if evb is None or evb < 0:
+                evb = 0.0
             if imp is None or imp < 0 or exp is None or exp < 0:
                 continue
             lbl = str(raw.get("label") or "").strip()[:80]
-            cleaned.append((vf, imp, exp, lbl))
+            cleaned.append((vf, imp, exp, evb, lbl))
         if not cleaned:
             raise ValueError("Mindestens ein gueltiger Tarif-Zeitraum (YYYY-MM-DD) erforderlich.")
         cleaned.sort(key=lambda x: x[0])
@@ -409,8 +426,9 @@ class EnergyHistoryDB:
             try:
                 conn.execute("DELETE FROM solar_tariffs")
                 conn.executemany(
-                    "INSERT INTO solar_tariffs (valid_from, import_eur_kwh, export_eur_kwh, label) "
-                    "VALUES (?, ?, ?, ?)",
+                    "INSERT INTO solar_tariffs "
+                    "(valid_from, import_eur_kwh, export_eur_kwh, self_consumption_bonus_eur_kwh, label) "
+                    "VALUES (?, ?, ?, ?, ?)",
                     cleaned,
                 )
                 conn.commit()
@@ -1120,16 +1138,17 @@ class EnergyHistoryDB:
         self, row: dict[str, Any], date_key: str, tariffs: list[dict[str, Any]]
     ) -> dict[str, Any]:
         out = dict(row)
-        imp_p, exp_p = lookup_tariff_for_date(date_key, tariffs)
+        imp_p, exp_p, ev_bonus = lookup_tariff_full_for_date(date_key, tariffs)
         sc = _f0(out.get("self_consumption_kwh"))
         ex = _f0(out.get("grid_export_kwh"))
         pv = _f0(out.get("pv_kwh"))
         if sc == 0.0 and pv > 0.0 and ex >= 0.0:
             sc = max(0.0, pv - ex)
             out["self_consumption_kwh"] = round(sc, 3)
-        out["revenue_eur"] = compute_solar_revenue_eur(sc, ex, imp_p, exp_p)
+        out["revenue_eur"] = compute_solar_revenue_eur(sc, ex, imp_p, exp_p, ev_bonus)
         out["tariff_import_eur"] = imp_p
         out["tariff_export_eur"] = exp_p
+        out["tariff_ev_bonus_eur"] = ev_bonus
         load = _f0(out.get("load_kwh"))
         imp = _f0(out.get("grid_import_kwh"))
         batt_ch = max(0.0, _f0(out.get("batt_charge_kwh")))
@@ -1139,7 +1158,9 @@ class EnergyHistoryDB:
         direct_cons = max(0.0, load - imp - batt_dis) if load > 0 else direct_prod
         out["direct_prod_kwh"] = round(direct_prod, 3)
         out["direct_cons_kwh"] = round(direct_cons, 3)
-        out["feedin_revenue_eur"] = round(ex * exp_p, 2)
+        ev_bonus_eur = round(max(0.0, sc) * ev_bonus, 2)
+        out["ev_bonus_eur"] = ev_bonus_eur
+        out["feedin_revenue_eur"] = round(ex * exp_p + ev_bonus_eur, 2)
         out["savings_eur"] = round(max(0.0, sc) * imp_p, 2)
         out["grid_cost_eur"] = round(max(0.0, imp) * imp_p, 2)
         if load > 0:
@@ -1494,9 +1515,9 @@ class EnergyHistoryDB:
         ev_pv = round(sum(_f0(r.get("ev_pv_kwh")) for r in rows), 2)
         vit_pv = round(sum(_f0(r.get("vitocal_pv_kwh")) for r in rows), 2)
         rev = round(sum(_f0(r.get("revenue_eur")) for r in rows), 2)
-        imp_p, exp_p = lookup_tariff_for_date(key, tariffs)
+        imp_p, exp_p, ev_bonus = lookup_tariff_full_for_date(key, tariffs)
         if rev == 0.0 and (sc > 0 or exp > 0):
-            rev = compute_solar_revenue_eur(sc, exp, imp_p, exp_p)
+            rev = compute_solar_revenue_eur(sc, exp, imp_p, exp_p, ev_bonus)
         d_prod = round(
             sum(
                 _f(r.get("direct_prod_kwh")) if r.get("direct_prod_kwh") is not None else max(0.0, _f0(r.get("pv_kwh")) - _f0(r.get("grid_export_kwh")) - _f0(r.get("batt_charge_kwh")))
@@ -1511,9 +1532,12 @@ class EnergyHistoryDB:
             ),
             2,
         )
+        ev_bonus_eur = round(sum(_f0(r.get("ev_bonus_eur")) for r in rows), 2)
+        if ev_bonus_eur == 0.0 and sc > 0 and ev_bonus > 0:
+            ev_bonus_eur = round(sc * ev_bonus, 2)
         feed_eur = round(sum(_f0(r.get("feedin_revenue_eur")) for r in rows), 2)
-        if feed_eur == 0.0 and exp > 0:
-            feed_eur = round(exp * exp_p, 2)
+        if feed_eur == 0.0 and (exp > 0 or ev_bonus_eur > 0):
+            feed_eur = round(exp * exp_p + ev_bonus_eur, 2)
         sav_eur = round(sum(_f0(r.get("savings_eur")) for r in rows), 2)
         if sav_eur == 0.0 and sc > 0:
             sav_eur = round(sc * imp_p, 2)
@@ -1549,6 +1573,7 @@ class EnergyHistoryDB:
             "autarky_pct": autarky,
             "self_consumption_pct": sc_pct,
             "revenue_eur": rev,
+            "ev_bonus_eur": ev_bonus_eur,
             "feedin_revenue_eur": feed_eur,
             "savings_eur": sav_eur,
             "grid_cost_eur": cost_eur,
