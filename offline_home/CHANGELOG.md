@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.47.0
+- **⊟ Alle 14 Solar.web- & ViCare-Kacheln einzeln einklappbar (persistent pro Gerät):** Jede Kachel lässt sich per Kopfzeile ein-/ausklappen (inkl. 1-Zeilen-KPI-Vorschau, *Alle ein-/ausklappen*-Button und dauerhafter Speicherung im Browser `localStorage`). Jede zeitabhängige Kachel enthält zusätzlich die synchronisierte `Tag | Monat | Jahr | Gesamt`-Auswahl inkl. `◀ ▶`-Navigation.
+
 ## 1.46.0
 - **🚗 Solar-BEV vs. Verbrenner (Wattpilot 1 + 2):** Neue Vergleichskarte im Solar.web-Klon + kompakte Ansicht in den Wattpilot-Detail-Sheets mit frei einstellbarem BEV-Verbrauch (`kWh/100 km`), Verbrenner-Verbrauch (`L/100 km`), Kraftstoffart (Diesel/Benzin), Kraftstoffpreis (`€/L`) und Jahresfahrleistung (`km/Jahr`), umschaltbar zwischen *Nur Netz* und *Inkl. entg. Einspeisung* (inkl. €/100 km, Ersparnis, Liter, CO₂ & Jahreshochrechnung).
 

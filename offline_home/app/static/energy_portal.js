@@ -106,7 +106,138 @@
     fsStepCooldownUntil: 0,
     fsOverscrollPx: 0,
     fsEl: null,
+    cardsOpen: {},
   };
+
+  const EP_COLLAPSE_KEY = "oh_ep_cards_open_v1";
+  const SOLAR_CARD_IDS = [
+    "solar_live",
+    "solar_history",
+    "solar_mix",
+    "solar_ev_cmp",
+    "solar_wb_hist",
+    "solar_backup",
+  ];
+  const VITOCAL_CARD_IDS = [
+    "vitocal_live",
+    "vitocal_controls",
+    "vitocal_dhw_auto",
+    "vitocal_schedules",
+    "vitocal_history",
+    "vitocal_solar_thermal",
+    "vitocal_mix",
+    "vitocal_backup",
+  ];
+
+  function loadCardsOpenState() {
+    try {
+      const raw = window.localStorage.getItem(EP_COLLAPSE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  function saveCardsOpenState() {
+    try {
+      window.localStorage.setItem(EP_COLLAPSE_KEY, JSON.stringify(ep.cardsOpen || {}));
+    } catch (_) {}
+  }
+
+  ep.cardsOpen = loadCardsOpenState();
+  if (Object.prototype.hasOwnProperty.call(ep.cardsOpen, "vitocal_schedules")) {
+    ep.schedOpen = Boolean(ep.cardsOpen.vitocal_schedules);
+  }
+  if (Object.prototype.hasOwnProperty.call(ep.cardsOpen, "solar_wb_hist")) {
+    ep.wbHistOpen = Boolean(ep.cardsOpen.solar_wb_hist);
+  }
+
+  function isCardOpen(cardId, defaultOpen = true) {
+    if (ep.cardsOpen && Object.prototype.hasOwnProperty.call(ep.cardsOpen, cardId)) {
+      return Boolean(ep.cardsOpen[cardId]);
+    }
+    return Boolean(defaultOpen);
+  }
+
+  function setCardOpen(cardId, open) {
+    if (!ep.cardsOpen) ep.cardsOpen = {};
+    ep.cardsOpen[cardId] = Boolean(open);
+    if (cardId === "vitocal_schedules") ep.schedOpen = Boolean(open);
+    if (cardId === "solar_wb_hist") ep.wbHistOpen = Boolean(open);
+    saveCardsOpenState();
+  }
+
+  function renderCardShell(
+    cardId,
+    { title, summary = "", headerRight = "", body = "", extraClass = "", defaultOpen = true }
+  ) {
+    const open = isCardOpen(cardId, defaultOpen);
+    return `
+      <div class="detail-section ep-card ep-coll-card ${extraClass} ${open ? "is-open" : "is-collapsed"}">
+        <div class="ep-coll-head" role="button" tabindex="0" aria-expanded="${open ? "true" : "false"}" data-ep-card-toggle="${esc(cardId)}" data-ep-card-def="${defaultOpen ? "1" : "0"}">
+          <div class="ep-coll-title-wrap">
+            <span class="detail-section-title">${title}</span>
+            ${!open && summary ? `<span class="ep-coll-summary">${esc(summary)}</span>` : ""}
+          </div>
+          <div class="ep-coll-right">
+            ${headerRight}
+            <span class="ep-coll-chev" aria-hidden="true">${open ? "▾" : "▸"}</span>
+          </div>
+        </div>
+        ${open ? `<div class="ep-coll-body">${body}</div>` : ""}
+      </div>
+    `;
+  }
+
+  function renderSolarPeriodBar({ compact = true, showTariffs = false } = {}) {
+    return `
+      <div class="ep-toolbar ${compact ? "is-compact" : ""}">
+        <div class="ep-seg" role="tablist" aria-label="Zeitraum Solar">
+          ${[
+            ["day", "Tag"],
+            ["month", "Monat"],
+            ["year", "Jahr"],
+            ["total", "Gesamt"],
+          ]
+            .map(
+              ([rk, lbl]) =>
+                `<button type="button" class="ep-seg-btn ${ep.solarRange === rk ? "is-active" : ""}" data-ep-solar-range="${rk}">${lbl}</button>`
+            )
+            .join("")}
+        </div>
+        <div class="ep-date-nav">
+          ${
+            ep.solarRange !== "total"
+              ? `<button type="button" class="caretaker-mini-btn" data-ep-solar-step="-1" title="Zurück">◀</button>
+                 <span class="ep-period-lbl">${esc(formatPeriodLabel(ep.solarDate, ep.solarRange))}</span>
+                 <button type="button" class="caretaker-mini-btn" data-ep-solar-step="1" title="Vor">▶</button>`
+              : `<span class="ep-period-lbl">Gesamt (ab 2022)</span>`
+          }
+          ${
+            showTariffs && !isFamilyMode()
+              ? `<button type="button" class="caretaker-mini-btn" data-ep-action="toggle-tariffs" title="Stromtarif-Zeiträume bearbeiten">💶 Tarife</button>`
+              : ""
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  function renderTabCollapseBar(tabName) {
+    const ids = tabName === "solar" ? SOLAR_CARD_IDS : VITOCAL_CARD_IDS;
+    const anyOpen = ids.some((id) =>
+      isCardOpen(id, id !== "solar_wb_hist" && id !== "vitocal_schedules")
+    );
+    return `
+      <div class="ep-cards-bar">
+        <button type="button" class="caretaker-mini-btn" data-ep-cards-all="${anyOpen ? "collapse" : "expand"}" data-ep-cards-tab="${esc(tabName)}">
+          ${anyOpen ? "⊟ Alle Kacheln einklappen" : "⊞ Alle Kacheln ausklappen"}
+        </button>
+      </div>
+    `;
+  }
 
   function esc(str) {
     return String(str ?? "")
@@ -2420,18 +2551,17 @@
 
   // ── Google Drive Backup Status Card ───────────────────────────────────────
 
-  function renderBackupCard() {
+  function renderBackupCard(cardId = "solar_backup") {
     const bd = ep.backupData;
     const ro = isFamilyMode();
     if (!bd) {
-      return `
-        <div class="detail-section ep-card ep-backup-card">
-          <div class="detail-section-head">
-            <span class="detail-section-title">☁️ Automatische Cloud-Sicherung (Google Drive)</span>
-            <span class="caretaker-pill is-neutral">Lade Status…</span>
-          </div>
-        </div>
-      `;
+      return renderCardShell(cardId, {
+        title: "☁️ Automatische Cloud-Sicherung (Google Drive)",
+        summary: "Lade Status…",
+        headerRight: `<span class="caretaker-pill is-neutral">Lade…</span>`,
+        body: `<div class="ep-muted-note">Backup-Status wird geladen…</div>`,
+        extraClass: "ep-backup-card",
+      });
     }
     const st = bd.status || {};
     const haBk = bd.ha_backup || {};
@@ -2477,16 +2607,8 @@
           </div>`
         : "";
 
-    return `
-      <div class="detail-section ep-card ep-backup-card">
-        <div class="detail-section-head">
-          <span class="detail-section-title">☁️ Automatische Sicherung nach Google Drive</span>
-          <div class="ep-head-badges">
-            ${driveBadge}
-            ${addonBadge}
-          </div>
-        </div>
-
+    const sumTxt = `${bd.drive_configured ? "Drive aktiv" : "Drive ausstehend"} · Letzter Upload ${st.last_drive_upload_at ? fmtIsoShort(st.last_drive_upload_at) : "—"}`;
+    const bodyHtml = `
         <div class="ep-balance-grid">
           <div class="ep-bal-item">
             <span>Letztes Energie-Archiv</span>
@@ -2532,8 +2654,15 @@
           }
         </div>
         ${setupDrawerHtml}
-      </div>
     `;
+
+    return renderCardShell(cardId, {
+      title: "☁️ Automatische Sicherung nach Google Drive",
+      summary: sumTxt,
+      headerRight: `<div class="ep-head-badges">${driveBadge}${addonBadge}</div>`,
+      body: bodyHtml,
+      extraClass: "ep-backup-card",
+    });
   }
 
   // ── Stromherkunft nach Verbraucher (PV / BYD / Netz) – v1.41.0 ────────────
@@ -2623,12 +2752,18 @@
       .join("");
 
     const hasEst = Boolean(cmix && cmix.has_estimated);
-    return `
-      <div class="detail-section ep-card ep-mix-card">
-        <div class="detail-section-head">
-          <span class="detail-section-title">⚡ Stromherkunft nach Verbraucher (${esc(periodLabel)})</span>
-          <span class="caretaker-pill is-neutral" title="Proportionaler Strommix aus Live-PV, BYD-Entladung und Netzbezug (10-Sek.-Integration)">${hasEst ? "Proportional-Mix · inkl. ~Historie" : "Proportional-Mix"}</span>
-        </div>
+    const wpTot = Number((consumers.wattpilot_1 && consumers.wattpilot_1.total_kwh) || 0) + Number((consumers.wattpilot_2 && consumers.wattpilot_2.total_kwh) || 0);
+    const vitTot = Number((consumers.vitocal && consumers.vitocal.total_kwh) || 0);
+    const restTot = Number((consumers.rest_house && consumers.rest_house.total_kwh) || 0);
+    const sumTxt = `WP1+2 ${fmtKwh(wpTot, 1)} · Vitocal ${fmtKwh(vitTot, 1)} · Haus ${fmtKwh(restTot, 1)}`;
+
+    return renderCardShell("solar_mix", {
+      title: `⚡ Stromherkunft nach Verbraucher (${esc(periodLabel)})`,
+      summary: sumTxt,
+      headerRight: `<span class="caretaker-pill is-neutral" title="Proportionaler Strommix aus Live-PV, BYD-Entladung und Netzbezug (10-Sek.-Integration)">${hasEst ? "Proportional-Mix · inkl. ~Historie" : "Proportional-Mix"}</span>`,
+      extraClass: "ep-mix-card",
+      body: `
+        ${renderSolarPeriodBar()}
         <div class="ep-mix-list">
           ${rowsHtml}
         </div>
@@ -2637,12 +2772,12 @@
           ${hasEst ? "Historische Tage vor dem 18.12.2026 sind aus Solar-Tagesbilanzen &amp; Eco-Modus-Anteil geschätzt. " : ""}
           ${firstDate ? `Daten ab ${esc(firstDate)}.` : "Erfassung startet ab sofort."}
         </div>
-      </div>
-    `;
+      `,
+    });
   }
 
   function renderVitocalMixCard(scopes, fallbackMix) {
-    const scope = ep.vitocalMixScope || "month";
+    const scope = ep.vitocalMixScope || ep.vitocalRange || "month";
     const scMap = scopes && typeof scopes === "object" ? scopes : {};
     const e = scMap[scope] || fallbackMix || {};
     const tot = Number(e.total_kwh || 0);
@@ -2651,13 +2786,15 @@
       scope === "total"
         ? "Gesamt"
         : formatPeriodLabel(ep.vitocalDate || isoToday(), scope);
-    return `
-      <div class="detail-section ep-card ep-mix-card">
-        <div class="detail-section-head">
-          <span class="detail-section-title">⚡ Stromherkunft Heizung (${esc(scopeLabel)})</span>
-          <strong class="ep-mix-total">${esc(fmtKwh(tot, digits))}</strong>
-        </div>
-        <div class="ep-toolbar" style="margin-bottom:6px">
+    const sumTxt = `${fmtKwh(tot, digits)} · ☀️ ${Math.round(e.pv_pct || 0)}% · 🔋 ${Math.round(e.byd_pct || 0)}% · ⚡ ${Math.round(e.grid_pct || 0)}%`;
+
+    return renderCardShell("vitocal_mix", {
+      title: `⚡ Stromherkunft Heizung (${esc(scopeLabel)})`,
+      summary: sumTxt,
+      headerRight: `<strong class="ep-mix-total">${esc(fmtKwh(tot, digits))}</strong>`,
+      extraClass: "ep-mix-card",
+      body: `
+        <div class="ep-toolbar is-compact" style="margin-bottom:6px">
           <div class="ep-seg" role="tablist" aria-label="Stromherkunft Heizung Zeitraum">
             ${[
               ["day", "Tag"],
@@ -2671,14 +2808,23 @@
               )
               .join("")}
           </div>
+          <div class="ep-date-nav">
+            ${
+              scope !== "total"
+                ? `<button type="button" class="caretaker-mini-btn" data-ep-vc-step="-1" title="Zurück">◀</button>
+                   <span class="ep-period-lbl">${esc(scopeLabel)}</span>
+                   <button type="button" class="caretaker-mini-btn" data-ep-vc-step="1" title="Vor">▶</button>`
+                : `<span class="ep-period-lbl">Gesamt</span>`
+            }
+          </div>
         </div>
         <div class="ep-mix-note">Smart Meter Heizung (Vitocal 250-A inkl. Frischwassermodul Vitotrans &amp; Zirkulation)</div>
         ${renderMixBar(e, { compact: true })}
         <div class="ep-muted-note" style="margin-top:6px">
           ℹ️ Proportionaler Strommix (10-Sek.-Integration${e.has_estimated ? " + 5-Min.-Archiv" : ""})${e.first_date ? ` · aktiv seit ${esc(e.first_date)}` : ""}.
         </div>
-      </div>
-    `;
+      `,
+    });
   }
 
   function renderSolarThermalCard(st) {
@@ -2706,12 +2852,13 @@
       verifyBanner = `<div class="ep-st-hint is-ok">✅ Puffer-Anstieg heute ohne Verdichter bestätigt (+${fmtNum(st.buffer_delta_k || 0, 1)} K)</div>`;
     }
 
-    return `
-      <div class="detail-section ep-card ep-st-card">
-        <div class="detail-section-head">
-          <span class="detail-section-title">☀️ Solarthermie (5 m² Flachkollektoren · 45° Süd-Ost)</span>
-          ${statusPill}
-        </div>
+    const sumTxt = `${isAct ? `Aktiv ${liveStr}` : "Standby"} · Heute ${fmtKwh(dDay.heat_kwh || 0, 1)} · Prognose ${fcToday !== null && fcToday !== undefined ? fmtKwh(fcToday, 1) : "—"}`;
+    return renderCardShell("vitocal_solar_thermal", {
+      title: "☀️ Solarthermie (5 m² Flachkollektoren · 45° Süd-Ost)",
+      summary: sumTxt,
+      headerRight: statusPill,
+      extraClass: "ep-st-card",
+      body: `
         <div class="ep-balance-grid">
           <div class="ep-bal-item">
             <span>Heute (Wärme)</span>
@@ -2734,8 +2881,8 @@
         <div class="ep-muted-note" style="margin-top:6px">
           ℹ️ Virtueller Sensor über GEN24 Süd-Ost-Strings (Einstrahlung ${Math.round(irr)} W/m² · Puffer ${st.buffer_c !== null && st.buffer_c !== undefined ? `${fmtNum(st.buffer_c, 1)} °C` : "—"} · ΔT ${fmtNum(st.delta_t_k || 0, 0)} K). Verschiebt bei ≥ 0,8 kW Solarwärme die Vitocal-Mittagsladung.
         </div>
-      </div>
-    `;
+      `,
+    });
   }
 
   async function loadWallboxHistory({ append = false } = {}) {
@@ -2876,15 +3023,20 @@
       `
       : `<div class="ep-muted-note">Keine Wallbox-Ladedaten in diesem Zeitraum — wechsle auf Monat, Jahr oder Gesamt für den Solar-BEV vs. ${esc(fuelLbl)}-Vergleich.</div>`;
 
-    return `
-      <div class="detail-section ep-card ep-ev-card">
-        <div class="detail-section-head">
-          <span class="detail-section-title">🚗 Solar-BEV vs. ${esc(fuelLbl)} (${esc(periodLabel)})</span>
-          <div class="ep-head-badges">
-            ${!ro ? `<button type="button" class="caretaker-mini-btn" data-ep-action="toggle-ev-cmp" title="Verbrauch, Fahrleistung &amp; Preis anpassen">⚙️</button>` : ""}
-          </div>
-        </div>
-        <div class="ep-toolbar" style="margin-bottom:6px">
+    const sumTxt = evCmp.has_data
+      ? `${Math.round(evCmp.charged_km || 0).toLocaleString("de-DE")} km · ${fmtEur(bev100)}/100 km · ${fmtEur(savings)} gespart`
+      : "Keine Wallbox-Daten in diesem Zeitraum";
+
+    return renderCardShell("solar_ev_cmp", {
+      title: `🚗 Solar-BEV vs. ${esc(fuelLbl)} (${esc(periodLabel)})`,
+      summary: sumTxt,
+      headerRight: !ro
+        ? `<button type="button" class="caretaker-mini-btn" data-ep-action="toggle-ev-cmp" title="Verbrauch, Fahrleistung &amp; Preis anpassen">⚙️</button>`
+        : "",
+      extraClass: "ep-ev-card",
+      body: `
+        ${renderSolarPeriodBar()}
+        <div class="ep-toolbar is-compact" style="margin-bottom:6px">
           <div class="ep-seg" role="tablist" aria-label="BEV Kostenmodus">
             <button type="button" class="ep-seg-btn ${useCash ? "is-active" : ""}" data-ep-ev-mode="cash">💶 Nur Netz</button>
             <button type="button" class="ep-seg-btn ${!useCash ? "is-active" : ""}" data-ep-ev-mode="opportunity">⚖️ Inkl. entg. Einspeisung</button>
@@ -2892,12 +3044,12 @@
         </div>
         ${bodyHtml}
         ${settingsHtml}
-      </div>
-    `;
+      `,
+    });
   }
 
   function renderWallboxHistoryCard(wbSum, periodLabel) {
-    const isOpen = Boolean(ep.wbHistOpen);
+    const isOpen = isCardOpen("solar_wb_hist", false);
     const ro = isFamilyMode();
     const s = wbSum || {};
     const cnt = Number(s.total_count || 0);
@@ -2914,7 +3066,8 @@
       const totalMatched = hd ? Number(hd.total_count || 0) : cnt;
       const hasMore = items.length < totalMatched;
       bodyHtml = `
-        <div class="ep-toolbar" style="margin-bottom:8px">
+        ${renderSolarPeriodBar()}
+        <div class="ep-toolbar is-compact" style="margin-bottom:8px">
           <div class="ep-seg" role="tablist" aria-label="Wallbox-Filter">
             ${[
               ["all", "Alle"],
@@ -2978,20 +3131,13 @@
       `;
     }
 
-    return `
-      <div class="detail-section ep-card ep-sched-card ${isOpen ? "is-open" : "is-collapsed"}">
-        <div class="detail-section-head ep-sched-head">
-          <button type="button" class="ep-sched-toggle" data-ep-action="toggle-wb-hist" aria-expanded="${isOpen ? "true" : "false"}">
-            <span class="ep-sched-chev">${isOpen ? "▾" : "▸"}</span>
-            <span class="ep-sched-title-wrap">
-              <span class="detail-section-title">🔌 Ladehistorie Wattpilot 1 &amp; 2 (${esc(periodLabel)})</span>
-              <span class="ep-sched-summary">${esc(summaryText)}</span>
-            </span>
-          </button>
-        </div>
-        ${bodyHtml}
-      </div>
-    `;
+    return renderCardShell("solar_wb_hist", {
+      title: `🔌 Ladehistorie Wattpilot 1 &amp; 2 (${esc(periodLabel)})`,
+      summary: summaryText,
+      body: bodyHtml,
+      extraClass: "ep-sched-card",
+      defaultOpen: false,
+    });
   }
 
   // ── Solar.web Tab Renderer ────────────────────────────────────────────────
@@ -3122,105 +3268,90 @@
           </div>`
         : "";
 
+    const pvLiveW = Number((live.pv && live.pv.total_w) || 0);
+    const bydSoc = live.battery && live.battery.soc_pct !== null && live.battery.soc_pct !== undefined ? Math.round(live.battery.soc_pct) : null;
+    const loadLiveW = Number((live.load && live.load.total_w) || 0);
+    const liveSummary = `PV ${fmtW(pvLiveW)}${bydSoc !== null ? ` · BYD ${bydSoc} %` : ""} · Haus ${fmtW(loadLiveW)}`;
+    const periodLbl = ep.solarRange === "total" ? "Gesamt" : formatPeriodLabel(ep.solarDate, ep.solarRange);
+    const histSummary = `PV ${fmtKwh(sum.pv_kwh, 1)} · Autarkie ${fmtPct(sum.autarky_pct)} · Ertrag ${fmtEur(sum.revenue_eur)}`;
+
     return `
-      <div class="detail-section ep-card">
-        <div class="detail-section-head">
-          <span class="detail-section-title">☀️ Live-Energiefluss (100 % lokal)</span>
-          <span class="caretaker-pill is-ok">Fronius GEN24 + Symo · Lokal</span>
-        </div>
-        <div data-ep-flow-container>${renderSolarFlowSvg(live)}</div>
-      </div>
+      ${renderTabCollapseBar("solar")}
 
-      <div class="ep-kpi-grid">
-        <div class="ep-kpi">
-          <span class="ep-kpi-lbl">PV heute</span>
-          <strong class="ep-kpi-val is-pv">${esc(fmtKwh(td.pv_kwh, 2))}</strong>
-          <span class="ep-kpi-sub">${td.forecast_today_kwh !== null && td.forecast_today_kwh !== undefined ? `Prognose: ${fmtKwh(td.forecast_today_kwh, 1)}` : "Lokal gemessen"}</span>
-        </div>
-        <div class="ep-kpi">
-          <span class="ep-kpi-lbl">Ertrag heute</span>
-          <strong class="ep-kpi-val is-ok">${esc(fmtEur(td.revenue_eur))}</strong>
-          <span class="ep-kpi-sub">Autarkie ${esc(fmtPct(td.autarky_pct))}</span>
-        </div>
-        <div class="ep-kpi">
-          <span class="ep-kpi-lbl">BYD heute (Lad / Entl)</span>
-          <strong class="ep-kpi-val">${esc(fmtKwh(td.batt_charge_kwh, 1))} / ${esc(fmtKwh(td.batt_discharge_kwh, 1))}</strong>
-          <span class="ep-kpi-sub">${live.battery && live.battery.temp_c !== null ? `${fmtTemp(live.battery.temp_c)} · ${Math.round(live.battery.voltage_v || 0)} V` : "BYD HVS 20 kWh"}</span>
-        </div>
-        <div class="ep-kpi">
-          <span class="ep-kpi-lbl">E-Auto &amp; Heizung heute</span>
-          <strong class="ep-kpi-val">${esc(fmtKwh(td.ev_kwh, 1))} · ${esc(fmtKwh(td.vitocal_kwh, 1))}</strong>
-          <span class="ep-kpi-sub">WP1+2 · Vitocal</span>
-        </div>
-      </div>
-
-      <div class="detail-section ep-card">
-        <div class="ep-toolbar">
-          <div class="ep-seg" role="tablist" aria-label="Zeitraum Solar">
-            ${[
-              ["day", "Tag"],
-              ["month", "Monat"],
-              ["year", "Jahr"],
-              ["total", "Gesamt"],
-            ]
-              .map(
-                ([rk, lbl]) =>
-                  `<button type="button" class="ep-seg-btn ${ep.solarRange === rk ? "is-active" : ""}" data-ep-solar-range="${rk}">${lbl}</button>`
-              )
-              .join("")}
+      ${renderCardShell("solar_live", {
+        title: "☀️ Live-Energiefluss (100 % lokal)",
+        summary: liveSummary,
+        headerRight: `<span class="caretaker-pill is-ok">Fronius GEN24 + Symo · Lokal</span>`,
+        body: `
+          <div data-ep-flow-container>${renderSolarFlowSvg(live)}</div>
+          <div class="ep-kpi-grid" style="margin-top:10px">
+            <div class="ep-kpi">
+              <span class="ep-kpi-lbl">PV heute</span>
+              <strong class="ep-kpi-val is-pv">${esc(fmtKwh(td.pv_kwh, 2))}</strong>
+              <span class="ep-kpi-sub">${td.forecast_today_kwh !== null && td.forecast_today_kwh !== undefined ? `Prognose: ${fmtKwh(td.forecast_today_kwh, 1)}` : "Lokal gemessen"}</span>
+            </div>
+            <div class="ep-kpi">
+              <span class="ep-kpi-lbl">Ertrag heute</span>
+              <strong class="ep-kpi-val is-ok">${esc(fmtEur(td.revenue_eur))}</strong>
+              <span class="ep-kpi-sub">Autarkie ${esc(fmtPct(td.autarky_pct))}</span>
+            </div>
+            <div class="ep-kpi">
+              <span class="ep-kpi-lbl">BYD heute (Lad / Entl)</span>
+              <strong class="ep-kpi-val">${esc(fmtKwh(td.batt_charge_kwh, 1))} / ${esc(fmtKwh(td.batt_discharge_kwh, 1))}</strong>
+              <span class="ep-kpi-sub">${live.battery && live.battery.temp_c !== null ? `${fmtTemp(live.battery.temp_c)} · ${Math.round(live.battery.voltage_v || 0)} V` : "BYD HVS 20 kWh"}</span>
+            </div>
+            <div class="ep-kpi">
+              <span class="ep-kpi-lbl">E-Auto &amp; Heizung heute</span>
+              <strong class="ep-kpi-val">${esc(fmtKwh(td.ev_kwh, 1))} · ${esc(fmtKwh(td.vitocal_kwh, 1))}</strong>
+              <span class="ep-kpi-sub">WP1+2 · Vitocal</span>
+            </div>
           </div>
-          <div class="ep-date-nav">
-            ${
-              ep.solarRange !== "total"
-                ? `<button type="button" class="caretaker-mini-btn" data-ep-solar-step="-1" title="Zurück">◀</button>
-                   <span class="ep-period-lbl">${esc(formatPeriodLabel(ep.solarDate, ep.solarRange))}</span>
-                   <button type="button" class="caretaker-mini-btn" data-ep-solar-step="1" title="Vor">▶</button>`
-                : `<span class="ep-period-lbl">Gesamt (ab 2022)</span>`
-            }
-            ${
-              !isFamilyMode()
-                ? `<button type="button" class="caretaker-mini-btn" data-ep-action="toggle-tariffs" title="Stromtarif-Zeiträume bearbeiten">💶 Tarife</button>`
-                : ""
-            }
+        `,
+      })}
+
+      ${renderCardShell("solar_history", {
+        title: `📊 Energie-Archiv &amp; Diagramme (${esc(periodLbl)})`,
+        summary: histSummary,
+        body: `
+          ${renderSolarPeriodBar({ compact: false, showTariffs: true })}
+
+          ${perspectiveBarHtml}
+          ${tariffEditorHtml}
+
+          <div class="ep-balance-grid">
+            <div class="ep-bal-item"><span>Erzeugung (Direkt / BYD / Netz)</span><strong class="is-pv">${esc(fmtKwh(sum.pv_kwh, 1))}</strong></div>
+            <div class="ep-bal-item"><span>BYD Speicher (Lad / Entl)</span><strong class="is-info">${esc(fmtKwh(sum.batt_charge_kwh, 1))} / ${esc(fmtKwh(sum.batt_discharge_kwh, 1))}</strong></div>
+            <div class="ep-bal-item"><span>Eigenverbrauch (${scBarPct} %)</span><strong class="is-ok">${esc(fmtKwh(sum.self_consumption_kwh, 1))}</strong></div>
+            <div class="ep-bal-item"><span>Einspeisung (${esc(fmtEur(sum.feedin_revenue_eur))})</span><strong>${esc(fmtKwh(sum.grid_export_kwh, 1))}</strong></div>
+            <div class="ep-bal-item"><span>Netzbezug (${esc(fmtEur(sum.grid_cost_eur))})</span><strong class="is-crit">${esc(fmtKwh(sum.grid_import_kwh, 1))}</strong></div>
+            <div class="ep-bal-item"><span>Ertrag &amp; Ersparnis (Autarkie ${esc(fmtPct(sum.autarky_pct))})</span><strong class="is-ok">${esc(fmtEur(sum.revenue_eur))}</strong></div>
           </div>
-        </div>
 
-        ${perspectiveBarHtml}
-        ${tariffEditorHtml}
-
-        <div class="ep-balance-grid">
-          <div class="ep-bal-item"><span>Erzeugung (Direkt / BYD / Netz)</span><strong class="is-pv">${esc(fmtKwh(sum.pv_kwh, 1))}</strong></div>
-          <div class="ep-bal-item"><span>BYD Speicher (Lad / Entl)</span><strong class="is-info">${esc(fmtKwh(sum.batt_charge_kwh, 1))} / ${esc(fmtKwh(sum.batt_discharge_kwh, 1))}</strong></div>
-          <div class="ep-bal-item"><span>Eigenverbrauch (${scBarPct} %)</span><strong class="is-ok">${esc(fmtKwh(sum.self_consumption_kwh, 1))}</strong></div>
-          <div class="ep-bal-item"><span>Einspeisung (${esc(fmtEur(sum.feedin_revenue_eur))})</span><strong>${esc(fmtKwh(sum.grid_export_kwh, 1))}</strong></div>
-          <div class="ep-bal-item"><span>Netzbezug (${esc(fmtEur(sum.grid_cost_eur))})</span><strong class="is-crit">${esc(fmtKwh(sum.grid_import_kwh, 1))}</strong></div>
-          <div class="ep-bal-item"><span>Ertrag &amp; Ersparnis (Autarkie ${esc(fmtPct(sum.autarky_pct))})</span><strong class="is-ok">${esc(fmtEur(sum.revenue_eur))}</strong></div>
-        </div>
-
-        <div class="ep-ratio-bars">
-          <div class="ep-ratio-row">
-            <span>Eigenverbrauchsquote</span>
-            <div class="ep-ratio-track"><div class="ep-ratio-fill is-ok" style="width:${scBarPct}%"></div></div>
-            <strong>${scBarPct} %</strong>
+          <div class="ep-ratio-bars">
+            <div class="ep-ratio-row">
+              <span>Eigenverbrauchsquote</span>
+              <div class="ep-ratio-track"><div class="ep-ratio-fill is-ok" style="width:${scBarPct}%"></div></div>
+              <strong>${scBarPct} %</strong>
+            </div>
+            <div class="ep-ratio-row">
+              <span>Autarkiegrad</span>
+              <div class="ep-ratio-track"><div class="ep-ratio-fill is-pv" style="width:${autBarPct}%"></div></div>
+              <strong>${autBarPct} %</strong>
+            </div>
           </div>
-          <div class="ep-ratio-row">
-            <span>Autarkiegrad</span>
-            <div class="ep-ratio-track"><div class="ep-ratio-fill is-pv" style="width:${autBarPct}%"></div></div>
-            <strong>${autBarPct} %</strong>
-          </div>
-        </div>
 
-        ${chartHtml}
-        ${yearsTableHtml}
-      </div>
+          ${chartHtml}
+          ${yearsTableHtml}
+        `,
+      })}
 
-      ${renderConsumerMixCard(data.consumer_mix, data.wallbox_sessions, ep.solarRange === "total" ? "Gesamt" : formatPeriodLabel(ep.solarDate, ep.solarRange))}
+      ${renderConsumerMixCard(data.consumer_mix, data.wallbox_sessions, periodLbl)}
 
-      ${renderEvComparisonCard(data.ev_comparison, ep.solarRange === "total" ? "Gesamt" : formatPeriodLabel(ep.solarDate, ep.solarRange))}
+      ${renderEvComparisonCard(data.ev_comparison, periodLbl)}
 
-      ${renderWallboxHistoryCard(data.wallbox_history_summary, ep.solarRange === "total" ? "Gesamt" : formatPeriodLabel(ep.solarDate, ep.solarRange))}
+      ${renderWallboxHistoryCard(data.wallbox_history_summary, periodLbl)}
 
-      ${renderBackupCard()}
+      ${renderBackupCard("solar_backup")}
     `;
   }
 
@@ -3748,15 +3879,13 @@
       ? `<span class="ep-dhw-pill is-danger">⚠️ ${esc(guard.status_label || "Heizstab-Sperre")}</span>`
       : `<span class="ep-dhw-pill is-ok">🛡️ ${esc(guard.status_label || "Heizstab aus")}</span>`;
 
-    return `
-      <div class="detail-section ep-card ep-dhw-auto-card">
-        <div class="ep-dhw-auto-head">
-          <div class="detail-section-title" style="margin:0">☀️ Smarte Warmwasser-Automatik (600-l-Puffer &amp; PV)</div>
-          <div class="ep-dhw-pills">
-            <span class="ep-dhw-pill ${modeCls}">${esc(ev.mode_label || "Basisbetrieb")}</span>
-            ${guardBadge}
-          </div>
-        </div>
+    const dhwSummary = `${cfg.enabled ? "Aktiv" : "Aus"} · ${ev.mode_label || "Basisbetrieb"} · Basis ${cfg.base_temp_c} °C${sens.ww_temp_c != null ? ` (Ist ${Number(sens.ww_temp_c).toFixed(1)} °C)` : ""}`;
+    return renderCardShell("vitocal_dhw_auto", {
+      title: "☀️ Smarte Warmwasser-Automatik (600-l-Puffer &amp; PV)",
+      summary: dhwSummary,
+      headerRight: `<div class="ep-dhw-pills"><span class="ep-dhw-pill ${modeCls}">${esc(ev.mode_label || "Basisbetrieb")}</span>${guardBadge}</div>`,
+      extraClass: "ep-dhw-auto-card",
+      body: `
 
         <div class="ep-dhw-telemetry">
           <div class="ep-dhw-tel-item"><span>Puffer oben</span><strong>${sens.ww_temp_c != null ? `${Number(sens.ww_temp_c).toFixed(1)} °C` : "–"}</strong></div>
@@ -3842,8 +3971,8 @@
                </div>`
             : `<div class="ep-dhw-readonly-hint">Änderungen im Bearbeitungsmodus möglich.</div>`
         }
-      </div>
-    `;
+      `,
+    });
   }
 
   function renderVitocalTab() {
@@ -3909,20 +4038,32 @@
     const pend = lv.pending_sync || {};
     const hasPendingSync = Object.keys(pend).length > 0 && prov.mode !== "open3e_mqtt";
 
+    const vcLiveSummary = `${lv.compressor_on ? "● Läuft" : "Standby"} · Puffer ${fmtTemp(lv.buffer_c)} · WW ${fmtTemp(lv.ww_temp_c)} · COP ${fmtNum(lv.cop_live ?? lv.cop_day, 2)}`;
+    const vcCtrlSummary = `${modeLabels[lv.operating_mode] || lv.operating_mode || "—"} · Heizkreis ${normTemp} °C · WW ${wwTarget} °C (${wwModeLabels[lv.ww_mode] || lv.ww_mode || "Eco"})`;
+    const vcPeriodLbl = ep.vitocalView === "report"
+      ? "Erweiterte Berichte"
+      : ep.vitocalRange === "total"
+        ? "Gesamt"
+        : formatPeriodLabel(ep.vitocalDate, ep.vitocalRange);
+    const vcHistSummary = ep.vitocalView === "report"
+      ? "Energie vs. Außentemperatur (ab 21.09.2023)"
+      : `Strom ${fmtKwh(sum.elec_total_kwh, 1)} · Wärme ${fmtKwh(sum.heat_total_kwh, 1)} · COP ${fmtNum(sum.cop ?? sum.jaz, 2)}`;
+
     return `
-      <div class="detail-section ep-card">
-        <div class="detail-section-head">
-          <span class="detail-section-title">🔥 Vitocal 250-A Live-Status &amp; Kältekreis</span>
-          <div class="ep-head-badges">
+      ${renderTabCollapseBar("vitocal")}
+
+      ${renderCardShell("vitocal_live", {
+        title: "🔥 Vitocal 250-A Live-Status &amp; Kältekreis",
+        summary: vcLiveSummary,
+        headerRight: `<div class="ep-head-badges">
             <span class="caretaker-pill ${prov.mode === "open3e_mqtt" ? "is-ok" : "is-info"}">${prov.mode === "open3e_mqtt" ? "🔌 Lokal CAN (open3e)" : "☁️ ViCare Cloud"}</span>
             ${
               !ro
                 ? `<button type="button" class="caretaker-mini-btn" data-ep-action="toggle-provider" title="Datenquelle (ViCare Cloud vs. open3e CAN-Bus)">⚙️ Quelle</button>`
                 : ""
             }
-          </div>
-        </div>
-
+          </div>`,
+        body: `
         ${providerSwitchHtml}
 
         <div class="ep-kpi-grid">
@@ -3972,17 +4113,17 @@
             </div>
           </div>
         </details>
-      </div>
+      `,
+      })}
 
-      <div class="detail-section ep-card">
-        <div class="detail-section-head">
-          <span class="detail-section-title">🎛️ Schnellsteuerung Vitocal 250-A</span>
-          <div class="ep-head-badges">
+      ${renderCardShell("vitocal_controls", {
+        title: "🎛️ Schnellsteuerung Vitocal 250-A",
+        summary: vcCtrlSummary,
+        headerRight: `<div class="ep-head-badges">
             ${hasPendingSync ? `<span class="ep-sync-badge">⏳ Cloud-Sync läuft…</span>` : ""}
             ${ro ? `<span class="caretaker-pill is-neutral">🔒 Familienansicht (nur Lesen)</span>` : ""}
-          </div>
-        </div>
-
+          </div>`,
+        body: `
         <div class="ep-ctrl-row">
           <div class="ep-ctrl-head-row">
             <span class="ep-ctrl-lbl">Betriebsmodus</span>
@@ -4049,12 +4190,16 @@
             }
           </div>
         </div>
-      </div>
+      `,
+      })}
 
       ${renderDhwAutomationCard()}
       ${renderVitocalSchedulesCard(lv, prov)}
 
-      <div class="detail-section ep-card">
+      ${renderCardShell("vitocal_history", {
+        title: `📈 Heizungs-Archiv &amp; Berichte (${esc(vcPeriodLbl)})`,
+        summary: vcHistSummary,
+        body: `
         <div class="ep-toolbar">
           <div class="ep-seg" role="tablist" aria-label="Analyse-Ansicht">
             <button type="button" class="ep-seg-btn ${ep.vitocalView === "standard" ? "is-active" : ""}" data-ep-vc-view="standard">Standard</button>
@@ -4101,13 +4246,14 @@
               ${standardChartHtml}
             `
         }
-      </div>
+      `,
+      })}
 
       ${renderSolarThermalCard(data.solar_thermal)}
 
       ${renderVitocalMixCard(data.energy_mix_scopes, data.energy_mix)}
 
-      ${renderBackupCard()}
+      ${renderBackupCard("vitocal_backup")}
     `;
   }
 
@@ -4534,6 +4680,7 @@
     if (sRange) {
       ep.solarRange = sRange.dataset.epSolarRange || "day";
       loadSolar(false);
+      if (isCardOpen("solar_wb_hist", false)) loadWallboxHistory({ append: false });
       return;
     }
 
@@ -4544,10 +4691,38 @@
       return;
     }
 
+    const cardsAllBtn = ev.target.closest("[data-ep-cards-all]");
+    if (cardsAllBtn) {
+      const mode = cardsAllBtn.dataset.epCardsAll;
+      const tab = cardsAllBtn.dataset.epCardsTab || ep.tab;
+      const ids = tab === "solar" ? SOLAR_CARD_IDS : VITOCAL_CARD_IDS;
+      const open = mode === "expand";
+      ids.forEach((cid) => setCardOpen(cid, open));
+      render();
+      if (open && tab === "solar" && !ep.wbHistData) {
+        loadWallboxHistory({ append: false });
+      }
+      return;
+    }
+
+    const cardToggle = ev.target.closest("[data-ep-card-toggle]");
+    if (cardToggle && !ev.target.closest("button, a, input, select, label")) {
+      const cid = cardToggle.dataset.epCardToggle;
+      const defOpen = cardToggle.dataset.epCardDef !== "0";
+      const nextOpen = !isCardOpen(cid, defOpen);
+      setCardOpen(cid, nextOpen);
+      render();
+      if (cid === "solar_wb_hist" && nextOpen) {
+        loadWallboxHistory({ append: false });
+      }
+      return;
+    }
+
     const sStep = ev.target.closest("[data-ep-solar-step]");
     if (sStep) {
       ep.solarDate = shiftDate(ep.solarDate, ep.solarRange, Number(sStep.dataset.epSolarStep || 0));
       loadSolar(false);
+      if (isCardOpen("solar_wb_hist", false)) loadWallboxHistory({ append: false });
       return;
     }
 
@@ -4556,6 +4731,7 @@
       ep.solarRange = sDrill.dataset.epSolarDrillRange || "day";
       ep.solarDate = sDrill.dataset.epSolarDrillDate || ep.solarDate;
       loadSolar(false);
+      if (isCardOpen("solar_wb_hist", false)) loadWallboxHistory({ append: false });
       return;
     }
 
@@ -4628,8 +4804,10 @@
 
     const vMixScope = ev.target.closest("[data-ep-vc-mix-scope]");
     if (vMixScope) {
-      ep.vitocalMixScope = vMixScope.dataset.epVcMixScope || "month";
-      render();
+      const sc = vMixScope.dataset.epVcMixScope || "month";
+      ep.vitocalMixScope = sc;
+      ep.vitocalRange = sc;
+      loadVitocal(false);
       return;
     }
 
@@ -4740,14 +4918,15 @@
         return;
       }
       if (act === "toggle-schedules") {
-        ep.schedOpen = !ep.schedOpen;
+        setCardOpen("vitocal_schedules", !isCardOpen("vitocal_schedules", false));
         render();
         return;
       }
       if (act === "toggle-wb-hist") {
-        ep.wbHistOpen = !ep.wbHistOpen;
+        const nextOpen = !isCardOpen("solar_wb_hist", false);
+        setCardOpen("solar_wb_hist", nextOpen);
         render();
-        if (ep.wbHistOpen) loadWallboxHistory({ append: false });
+        if (nextOpen) loadWallboxHistory({ append: false });
         return;
       }
       if (act === "wb-hist-more") {

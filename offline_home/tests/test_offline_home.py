@@ -11918,6 +11918,39 @@ def test_v146_ev_vs_ice_comparison(tmp_path: Path) -> None:
     assert "verbrenner" in MODAL_HELP["energy_portal"]["keywords"]
 
 
+def test_v147_collapsible_cards_and_period_bars() -> None:
+    root = Path(__file__).resolve().parents[1]
+    ep_js = (root / "app" / "static" / "energy_portal.js").read_text(encoding="utf-8")
+    css = (root / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+
+    assert "oh_ep_cards_open_v1" in ep_js
+    assert "renderCardShell" in ep_js
+    assert "renderSolarPeriodBar" in ep_js
+    assert "renderTabCollapseBar" in ep_js
+    assert "data-ep-card-toggle" in ep_js
+    assert "data-ep-cards-all" in ep_js
+    for cid in (
+        "solar_live",
+        "solar_history",
+        "solar_mix",
+        "solar_ev_cmp",
+        "solar_wb_hist",
+        "solar_backup",
+        "vitocal_live",
+        "vitocal_controls",
+        "vitocal_dhw_auto",
+        "vitocal_schedules",
+        "vitocal_history",
+        "vitocal_solar_thermal",
+        "vitocal_mix",
+        "vitocal_backup",
+    ):
+        assert f'"{cid}"' in ep_js
+    assert ".ep-coll-card" in css
+    assert ".ep-coll-summary" in css
+
+
+
 
 
 

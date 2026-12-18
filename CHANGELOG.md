@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.47.0
+- **⊟ Alle 14 Kacheln im Solar.web- & ViCare-Klon einzeln einklappbar & persistent (`energy_portal.js`, `styles.css`, `help_registry.py`):**
+  - Jede einzelne Kachel im Solar.web-Klon (`Live-Energiefluss`, `Energie-Archiv & Diagramme`, `Stromherkunft nach Verbraucher`, `Solar-BEV vs. Diesel/Benzin`, `Ladehistorie Wattpilot 1 & 2`, `Google-Drive-Sicherung`) und im ViCare-Klon (`Vitocal Live-Status`, `Schnellsteuerung`, `Smarte Warmwasser-Automatik`, `Wochen-Zeitprogramme`, `Heizungs-Archiv & Berichte`, `Solarthermie`, `Stromherkunft Heizung`, `Google-Drive-Sicherung`) lässt sich per Tippen auf die Kopfzeile ein- und ausklappen.
+  - **Pro-Gerät-Persistenz (`localStorage` `oh_ep_cards_open_v1`):** Beim Neustart / erneuten Öffnen wird exakt der vorherige Zustand wiederhergestellt; zusätzlich gibt es pro Tab einen Button *„⊟ Alle Kacheln einklappen / ⊞ ausklappen“*.
+  - **Kompakte 1-Zeilen-KPI-Vorschau:** Eingeklappte Kacheln zeigen ihre wichtigsten Kennzahlen direkt in der Kopfzeile.
+  - **Synchronisierte `Tag | Monat | Jahr | Gesamt`-Auswahl in jeder zeitabhängigen Kachel:** Auch wenn das große Chart eingeklappt ist, bieten *Stromherkunft*, *Solar-BEV vs. Diesel/Benzin*, *Ladehistorie* und *Stromherkunft Heizung* direkt die synchronisierte Zeitraum- & Datums-Navigation (`◀ ▶`).
+
 ## 1.46.0
 - **🚗 Solar-BEV vs. Verbrenner Vergleich (Wattpilot 1 + 2) (`energy_db.py`, `energy_portal.py`, `main.py`, `energy_portal.js`, `app.js`, `styles.css`, `help_registry.py`):**
   - Vergleicht den realen PV/BYD/Netz-Lademix aus Wattpilot 1 + 2 gegen einen konfigurierbaren Verbrenner (Standard: BEV `20,0 kWh/100 km`, Diesel `6,8 L/100 km`, `1,65 €/L`, Jahresfahrleistung `15.000 km`) über **Tag / Monat / Jahr / Gesamt**.
