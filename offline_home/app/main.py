@@ -890,6 +890,39 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             ref_date=date,
         )
 
+    @application.get("/api/energy/wallbox/history")
+    async def get_energy_wallbox_history(
+        consumer: str = "all",
+        range: str = "total",  # noqa: A002
+        date: str | None = None,
+        limit: int = 30,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return runtime.energy_portal.db.query_wallbox_history(
+            consumer=consumer,
+            range_kind=range,
+            ref_date=date,
+            limit=limit,
+            offset=offset,
+        )
+
+    @application.post("/api/energy/migration/wattpilot-csv")
+    async def import_energy_wattpilot_csv(body: dict[str, Any]) -> dict[str, Any]:
+        csv_text = str((body or {}).get("csv_text") or "")
+        consumer = (body or {}).get("consumer")
+        filename = str((body or {}).get("filename") or "")
+        if not csv_text.strip():
+            raise HTTPException(status_code=400, detail="csv_text darf nicht leer sein.")
+        try:
+            res = runtime.energy_portal.db.import_wattpilot_csv(
+                csv_text,
+                consumer=str(consumer) if consumer else None,
+                filename=filename,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return res
+
     @application.get("/api/energy/tariffs")
     async def get_energy_tariffs() -> dict[str, Any]:
         return {"tariffs": runtime.energy_portal.db.list_tariffs()}

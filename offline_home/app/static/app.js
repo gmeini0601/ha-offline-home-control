@@ -6608,6 +6608,41 @@
       sess && Number(sess.total_kwh || 0) > 0.0005
         ? renderDetailMixBarHtml(sess, sess.active ? "⚡ Aktuelle Ladung" : "Letzte Ladung")
         : "";
+    const recentList =
+      isWb && detailConsumerMix.recent_sessions && Array.isArray(detailConsumerMix.recent_sessions[consumerKey])
+        ? detailConsumerMix.recent_sessions[consumerKey]
+        : [];
+    const recentHtml = recentList.length
+      ? `
+        <div class="ep-mix-subblock">
+          <div class="ep-mix-row-head" style="margin-bottom:6px">
+            <span class="ep-mix-sublabel">📋 Letzte ${recentList.length} Ladevorgänge</span>
+          </div>
+          <div class="ep-wb-hist-list is-compact">
+            ${recentList
+              .map((s) => {
+                const dFmt = s.date_local ? `${s.date_local.slice(8, 10)}.${s.date_local.slice(5, 7)}.${s.date_local.slice(2, 4)}` : "";
+                const tFmt = s.started_at && s.started_at.length >= 16 ? s.started_at.slice(11, 16) : "";
+                const kwhStr = Number(s.energy_kwh || 0).toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+                return `
+                  <div class="ep-wb-hist-item">
+                    <div class="ep-wb-hist-top">
+                      <span>${escapeHtml(dFmt)}${tFmt ? ` · ${escapeHtml(tFmt)}` : ""}</span>
+                      <strong>${kwhStr} kWh</strong>
+                    </div>
+                    <div class="ep-wb-hist-meta">
+                      ${s.charge_duration ? `<span>⏱ ${escapeHtml(s.charge_duration)}</span>` : ""}
+                      ${s.eco_pct > 0 ? `<span>🍃 Eco ${Math.round(s.eco_pct)}%</span>` : ""}
+                      <span>${s.estimated ? "~" : ""}☀️ ${Math.round(s.pv_pct || 0)}% · 🔋 ${Math.round(s.byd_pct || 0)}% · ⚡ ${Math.round(s.grid_pct || 0)}%</span>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
+      `
+      : "";
     return `
       <div class="detail-section ep-mix-detail">
         <div class="detail-section-head">
@@ -6617,6 +6652,7 @@
         ${sessHtml}
         ${renderDetailMixBarHtml(todayEntry, "Heute")}
         ${renderDetailMixBarHtml(monthEntry, "Aktueller Monat")}
+        ${recentHtml}
       </div>
     `;
   }

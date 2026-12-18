@@ -11646,6 +11646,65 @@ def test_v142_original_solarweb_chart_markers() -> None:
         assert kw in MODAL_HELP["energy_portal"]["keywords"]
 
 
+def test_v143_wattpilot_csv_import_and_history(tmp_path: Path) -> None:
+    from app.energy_db import EnergyHistoryDB
+    from app.help_registry import MODAL_HELP
+
+    db = EnergyHistoryDB(tmp_path / "energy_history.db")
+    db.upsert_solar_daily(
+        [
+            {
+                "date": "2026-12-16",
+                "pv_kwh": 12.0,
+                "load_kwh": 60.0,
+                "self_consumption_kwh": 12.0,
+                "grid_export_kwh": 0.0,
+                "grid_import_kwh": 48.0,
+                "batt_charge_kwh": 2.0,
+                "batt_discharge_kwh": 2.0,
+            }
+        ]
+    )
+    # Add a live measured row for 2026-12-18 (estimated = 0) -> must NOT be overwritten by CSV!
+    db.add_consumer_source_deltas(
+        "2026-12-18",
+        {"wattpilot_1": {"pv_kwh": 5.0, "byd_kwh": 0.0, "grid_kwh": 0.0}},
+    )
+
+    sample_csv = (
+        '\ufeff"Ladevorgang","ID Chip","ID Chip Name","Eco-Modus [%]","Next-Trip-Modus [%]","Start","Ende","Gesamtzeit","Ladezeit","Energie [kWh]","Netto [EUR]","Steuer [EUR]","Brutto [EUR]","Max. Leistung [kW]","Max. Strom [A]","Zählerstand Anfang [kWh]","Zählerstand Ende [kWh]"\n'
+        '"1244","","Ralf","80","0","16/12/2026 07:06:06","16/12/2026 20:44:26","13:38:20","02:32:29","26.561","0.00","0.00","0.00","10.7","16.2","19905.207","19931.768"\n'
+        '"1246","","","0","0","18/12/2026 08:00:00","18/12/2026 09:00:00","01:00:00","01:00:00","10.000","0.00","0.00","0.00","10.0","16.0","19958.256","19968.256"\n'
+    )
+    res = db.import_wattpilot_csv(sample_csv, filename="Wattpilot-33053865-2022-05-09.csv")
+    assert res["consumer"] == "wattpilot_1"
+    assert res["sessions_imported"] == 2
+    assert abs(res["total_kwh"] - 36.56) < 0.02
+
+    # Check live measured 2026-12-18 row was NOT overwritten
+    q_live = db.query_consumer_source("day", "2026-12-18", today_str="2026-12-18")
+    assert q_live["consumers"]["wattpilot_1"]["pv_kwh"] == 5.0
+    assert q_live["has_estimated"] is False
+
+    # Check historical 2026-12-16 row IS estimated & present
+    q_hist = db.query_consumer_source("day", "2026-12-16", today_str="2026-12-18")
+    assert q_hist["has_estimated"] is True
+    assert abs(q_hist["consumers"]["wattpilot_1"]["total_kwh"] - 26.561) < 0.01
+
+    # Check wallbox history query
+    hist = db.query_wallbox_history(consumer="wattpilot_1", range_kind="month", ref_date="2026-12")
+    assert hist["total_count"] == 2
+    assert hist["items"][0]["session_no"] == 1246
+    assert hist["items"][1]["chip_name"] == "Ralf"
+
+    # Check UI & help markers
+    root = Path(__file__).resolve().parents[1]
+    ep_js = (root / "app" / "static" / "energy_portal.js").read_text(encoding="utf-8")
+    assert "renderWallboxHistoryCard" in ep_js
+    assert "data-ep-wb-csv-input" in ep_js
+    assert "ladehistorie" in MODAL_HELP["energy_portal"]["keywords"]
+
+
 
 
 

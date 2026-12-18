@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.43.0
+- **Wattpilot 1 & 2 CSV-Import, Ladehistorie & historische Stromherkunft (`energy_db.py`, `energy_portal.py`, `main.py`, `energy_portal.js`, `app.js`):** Importiert Fronius-Wattpilot-CSV-Exporte in `wallbox_session_history`, füllt historische `ev_kwh`-Balken (2022–2026) & geschätzte PV/BYD/Netz-Bilanzen (ohne Live-10s-Messungen zu überschreiben) und ergänzt eine einklappbare Ladehistorie inkl. CSV-Upload im Solar.web-Klon sowie die letzten 5 Ladungen im Wattpilot-Detail-Sheet.
+
 ## 1.42.0
 - **Solar.web-Klon Charts im Original-Look inkl. Vitocal & Verbraucher-Ansicht (`energy_db.py`, `energy_portal.py`, `energy_portal.js`, `styles.css`):** Original-Fronius-Farben (Gelb Direkt-PV, Lila Wattpilot, Hellgrün BYD, Grau Netz) plus **Korall-Orange (`#f97316`)** für die Vitocal, gestapelte Tages-Flächenkurven (`Produktion` / `Verbrauch` / `⚡ Verbraucher`), neue Verbraucher-Perspektive in Tag/Monat/Jahr/Gesamt (inkl. Vollbild), vollständige Monats-X-Achse (`1..31`) und gelb schraffierte PV-Prognose-Balken.
 

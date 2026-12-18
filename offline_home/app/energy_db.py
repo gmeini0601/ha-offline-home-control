@@ -9,6 +9,8 @@ Default location on Home Assistant OS is `/share/cloud-backup/energy_history.db`
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import os
@@ -298,10 +300,36 @@ class EnergyHistoryDB:
                         total_kwh REAL NOT NULL DEFAULT 0.0,
                         updated_at TEXT NOT NULL DEFAULT ''
                     );
+
+                    CREATE TABLE IF NOT EXISTS wallbox_session_history (
+                        consumer TEXT NOT NULL,
+                        session_no INTEGER NOT NULL,
+                        date_local TEXT NOT NULL,
+                        started_at TEXT NOT NULL,
+                        ended_at TEXT NOT NULL,
+                        total_duration TEXT NOT NULL DEFAULT '',
+                        charge_duration TEXT NOT NULL DEFAULT '',
+                        energy_kwh REAL NOT NULL DEFAULT 0.0,
+                        eco_pct REAL NOT NULL DEFAULT 0.0,
+                        next_trip_pct REAL NOT NULL DEFAULT 0.0,
+                        max_kw REAL,
+                        max_a REAL,
+                        meter_start_kwh REAL,
+                        meter_end_kwh REAL,
+                        chip_name TEXT NOT NULL DEFAULT '',
+                        pv_kwh REAL,
+                        byd_kwh REAL,
+                        grid_kwh REAL,
+                        estimated INTEGER NOT NULL DEFAULT 1,
+                        source TEXT NOT NULL DEFAULT 'wattpilot_csv',
+                        PRIMARY KEY (consumer, session_no)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_wb_hist_date ON wallbox_session_history(date_local);
                     """
                 )
                 for tbl, col, cdef in (
                     ("solar_5min", "vitocal_w", "REAL"),
+                    ("consumer_source_daily", "estimated", "INTEGER NOT NULL DEFAULT 0"),
                     ("vitocal_daily", "outdoor_min_c", "REAL"),
                     ("vitocal_daily", "outdoor_max_c", "REAL"),
                     ("vitocal_monthly", "outdoor_min_c", "REAL"),
@@ -2218,13 +2246,14 @@ class EnergyHistoryDB:
                 conn.executemany(
                     """
                     INSERT INTO consumer_source_daily (
-                        date, consumer, pv_kwh, byd_kwh, grid_kwh, total_kwh, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        date, consumer, pv_kwh, byd_kwh, grid_kwh, total_kwh, updated_at, estimated
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0)
                     ON CONFLICT(date, consumer) DO UPDATE SET
-                        pv_kwh = consumer_source_daily.pv_kwh + excluded.pv_kwh,
-                        byd_kwh = consumer_source_daily.byd_kwh + excluded.byd_kwh,
-                        grid_kwh = consumer_source_daily.grid_kwh + excluded.grid_kwh,
-                        total_kwh = consumer_source_daily.total_kwh + excluded.total_kwh,
+                        pv_kwh = CASE WHEN consumer_source_daily.estimated = 1 THEN excluded.pv_kwh ELSE consumer_source_daily.pv_kwh + excluded.pv_kwh END,
+                        byd_kwh = CASE WHEN consumer_source_daily.estimated = 1 THEN excluded.byd_kwh ELSE consumer_source_daily.byd_kwh + excluded.byd_kwh END,
+                        grid_kwh = CASE WHEN consumer_source_daily.estimated = 1 THEN excluded.grid_kwh ELSE consumer_source_daily.grid_kwh + excluded.grid_kwh END,
+                        total_kwh = CASE WHEN consumer_source_daily.estimated = 1 THEN excluded.total_kwh ELSE consumer_source_daily.total_kwh + excluded.total_kwh END,
+                        estimated = 0,
                         updated_at = excluded.updated_at
                     """,
                     rows,
@@ -2256,28 +2285,28 @@ class EnergyHistoryDB:
                 if rk == "day":
                     key = ref[:10]
                     rows = conn.execute(
-                        "SELECT date, consumer, pv_kwh, byd_kwh, grid_kwh FROM consumer_source_daily WHERE date = ?",
+                        "SELECT date, consumer, pv_kwh, byd_kwh, grid_kwh, estimated FROM consumer_source_daily WHERE date = ?",
                         (key,),
                     ).fetchall()
                     include_today = key == t_str
                 elif rk == "month":
                     key = ref[:7]
                     rows = conn.execute(
-                        "SELECT date, consumer, pv_kwh, byd_kwh, grid_kwh FROM consumer_source_daily WHERE date LIKE ?",
+                        "SELECT date, consumer, pv_kwh, byd_kwh, grid_kwh, estimated FROM consumer_source_daily WHERE date LIKE ?",
                         (f"{key}%",),
                     ).fetchall()
                     include_today = key == t_str[:7]
                 elif rk == "year":
                     key = ref[:4]
                     rows = conn.execute(
-                        "SELECT date, consumer, pv_kwh, byd_kwh, grid_kwh FROM consumer_source_daily WHERE date LIKE ?",
+                        "SELECT date, consumer, pv_kwh, byd_kwh, grid_kwh, estimated FROM consumer_source_daily WHERE date LIKE ?",
                         (f"{key}%",),
                     ).fetchall()
                     include_today = key == t_str[:4]
                 else:
                     key = "total"
                     rows = conn.execute(
-                        "SELECT date, consumer, pv_kwh, byd_kwh, grid_kwh FROM consumer_source_daily"
+                        "SELECT date, consumer, pv_kwh, byd_kwh, grid_kwh, estimated FROM consumer_source_daily"
                     ).fetchall()
                     include_today = True
                 first_row = conn.execute(
@@ -2292,6 +2321,7 @@ class EnergyHistoryDB:
             for c in self.CONSUMER_KEYS
         }
         tariff_cache: dict[str, float] = {}
+        has_estimated = False
 
         def _imp_rate(d_iso: str) -> float:
             if d_iso not in tariff_cache:
@@ -2303,6 +2333,8 @@ class EnergyHistoryDB:
             c = str(r["consumer"] or "")
             if c not in acc:
                 continue
+            if int(r["estimated"] or 0) == 1:
+                has_estimated = True
             d_iso = str(r["date"] or t_str)[:10]
             pv = max(0.0, float(r["pv_kwh"] or 0.0))
             byd = max(0.0, float(r["byd_kwh"] or 0.0))
@@ -2364,8 +2396,552 @@ class EnergyHistoryDB:
             "model": "proportional",
             "first_date": first_date,
             "has_data": total_entry["total_kwh"] > 0.0,
+            "has_estimated": has_estimated,
             "consumers": consumers,
             "total": total_entry,
+        }
+
+    # ── Wattpilot CSV Import & Session History (v1.43.0) ──────────────────────
+
+    @staticmethod
+    def _parse_de_float(val: Any) -> float | None:
+        if val is None:
+            return None
+        s = str(val).strip().replace(" ", "")
+        if not s:
+            return None
+        if "," in s and "." in s:
+            s = s.replace(".", "").replace(",", ".")
+        elif "," in s:
+            s = s.replace(",", ".")
+        try:
+            n = float(s)
+            return n if n == n else None
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _parse_wp_dt(raw: str) -> datetime | None:
+        s = str(raw or "").strip()
+        if not s:
+            return None
+        for fmt in ("%d/%m/%Y %H:%M:%S", "%d.%m.%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                return datetime.strptime(s[:19], fmt)
+            except ValueError:
+                continue
+        return None
+
+    @classmethod
+    def parse_wattpilot_csv(
+        cls,
+        csv_text: str,
+        *,
+        consumer: str | None = None,
+        filename: str = "",
+    ) -> tuple[str, list[dict[str, Any]]]:
+        """Parse an official Fronius Wattpilot CSV export into normalized session dicts."""
+        fn_l = str(filename or "").lower()
+        c_key = str(consumer or "").strip().lower()
+        if c_key not in ("wattpilot_1", "wattpilot_2"):
+            if "91011720" in fn_l or "wattpilot_2" in fn_l or "wattpilot-2" in fn_l or "wp2" in fn_l:
+                c_key = "wattpilot_2"
+            else:
+                c_key = "wattpilot_1"
+
+        clean_text = (csv_text or "").lstrip("\ufeff")
+        if not clean_text.strip():
+            return c_key, []
+        sample = clean_text[:2048]
+        delim = ";" if sample.count(";") > sample.count(",") else ","
+        reader = csv.DictReader(io.StringIO(clean_text), delimiter=delim)
+        sessions: list[dict[str, Any]] = []
+        for idx, row in enumerate(reader, start=1):
+            if not isinstance(row, dict):
+                continue
+            no_raw = (row.get("Ladevorgang") or row.get("Session") or "").strip()
+            try:
+                sess_no = int(float(no_raw)) if no_raw else idx
+            except ValueError:
+                sess_no = idx
+            start_raw = (row.get("Start") or "").strip()
+            end_raw = (row.get("Ende") or row.get("End") or "").strip()
+            dt_start = cls._parse_wp_dt(start_raw)
+            dt_end = cls._parse_wp_dt(end_raw)
+            dt_ref = dt_start or dt_end
+            if dt_ref is None:
+                continue
+            energy_kwh = cls._parse_de_float(row.get("Energie [kWh]") or row.get("Energy [kWh]")) or 0.0
+            eco_pct = cls._parse_de_float(row.get("Eco-Modus [%]") or row.get("Eco Mode [%]")) or 0.0
+            nt_pct = cls._parse_de_float(row.get("Next-Trip-Modus [%]") or row.get("Next Trip Mode [%]")) or 0.0
+            max_kw = cls._parse_de_float(row.get("Max. Leistung [kW]") or row.get("Max. Power [kW]"))
+            max_a = cls._parse_de_float(row.get("Max. Strom [A]") or row.get("Max. Current [A]"))
+            m_start = cls._parse_de_float(row.get("Zählerstand Anfang [kWh]"))
+            m_end = cls._parse_de_float(row.get("Zählerstand Ende [kWh]"))
+            sessions.append(
+                {
+                    "consumer": c_key,
+                    "session_no": sess_no,
+                    "date_local": dt_ref.strftime("%Y-%m-%d"),
+                    "started_at": dt_start.strftime("%Y-%m-%dT%H:%M:%S") if dt_start else dt_ref.strftime("%Y-%m-%dT%H:%M:%S"),
+                    "ended_at": dt_end.strftime("%Y-%m-%dT%H:%M:%S") if dt_end else "",
+                    "total_duration": str(row.get("Gesamtzeit") or "").strip(),
+                    "charge_duration": str(row.get("Ladezeit") or "").strip(),
+                    "energy_kwh": round(max(0.0, energy_kwh), 3),
+                    "eco_pct": round(max(0.0, min(100.0, eco_pct)), 1),
+                    "next_trip_pct": round(max(0.0, min(100.0, nt_pct)), 1),
+                    "max_kw": round(max_kw, 2) if max_kw is not None else None,
+                    "max_a": round(max_a, 1) if max_a is not None else None,
+                    "meter_start_kwh": round(m_start, 3) if m_start is not None else None,
+                    "meter_end_kwh": round(m_end, 3) if m_end is not None else None,
+                    "chip_name": str(row.get("ID Chip Name") or "").strip(),
+                }
+            )
+        return c_key, sessions
+
+    def import_wattpilot_csv(
+        self,
+        csv_text: str,
+        *,
+        consumer: str | None = None,
+        filename: str = "",
+    ) -> dict[str, Any]:
+        """Import Wattpilot CSV sessions, update solar_daily/monthly ev_kwh, and backfill estimated historical source mix."""
+        c_key, sessions = self.parse_wattpilot_csv(csv_text, consumer=consumer, filename=filename)
+        if not sessions:
+            raise ValueError("Keine gültigen Wattpilot-Ladevorgänge in der CSV gefunden.")
+
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._lock:
+            conn = self._connect()
+            try:
+                # Load daily & monthly solar balances for PV/BYD/Grid estimation
+                sd_map = {
+                    str(r["date"]): dict(r)
+                    for r in conn.execute(
+                        "SELECT date, pv_kwh, load_kwh, grid_export_kwh, grid_import_kwh, batt_charge_kwh, batt_discharge_kwh FROM solar_daily"
+                    ).fetchall()
+                }
+                sm_map = {
+                    str(r["ym"]): dict(r)
+                    for r in conn.execute(
+                        "SELECT ym, pv_kwh, load_kwh, grid_export_kwh, grid_import_kwh, batt_charge_kwh, batt_discharge_kwh FROM solar_monthly"
+                    ).fetchall()
+                }
+                vd_map = {
+                    str(r["date"]): max(0.0, float(r["elec_total_kwh"] or 0.0))
+                    for r in conn.execute("SELECT date, elec_total_kwh FROM vitocal_daily WHERE elec_total_kwh IS NOT NULL").fetchall()
+                }
+
+                def _day_shares(d_iso: str, eco_pct: float = 0.0) -> tuple[float, float, float]:
+                    src = sd_map.get(d_iso) or sm_map.get(d_iso[:7])
+                    if not src:
+                        return (0.0, 0.0, 1.0)
+                    pv = max(0.0, float(src.get("pv_kwh") or 0.0))
+                    exp = max(0.0, float(src.get("grid_export_kwh") or 0.0))
+                    b_ch = max(0.0, float(src.get("batt_charge_kwh") or 0.0))
+                    b_dis = max(0.0, float(src.get("batt_discharge_kwh") or 0.0))
+                    imp = max(0.0, float(src.get("grid_import_kwh") or 0.0))
+                    dir_pv = max(0.0, pv - exp - b_ch)
+                    tot = dir_pv + b_dis + imp
+                    if tot <= 1e-6:
+                        return (0.0, 0.0, 1.0)
+                    f_pv = dir_pv / tot
+                    f_byd = b_dis / tot
+                    f_grid = imp / tot
+                    # If Eco-Mode (PV surplus charging) was active on a day with PV, boost PV share realistically
+                    if eco_pct > 5.0 and dir_pv > 0.2:
+                        eco_frac = min(0.95, eco_pct / 100.0)
+                        boosted_pv = max(f_pv, min(0.92, f_pv * 0.4 + eco_frac * 0.6))
+                        rem = max(0.0, 1.0 - boosted_pv)
+                        non_pv = f_byd + f_grid
+                        if non_pv > 1e-6:
+                            f_byd = rem * (f_byd / non_pv)
+                            f_grid = rem * (f_grid / non_pv)
+                        else:
+                            f_byd = 0.0
+                            f_grid = rem
+                        f_pv = boosted_pv
+                    return (f_pv, f_byd, f_grid)
+
+                # 1) Upsert all parsed sessions into wallbox_session_history
+                hist_rows = []
+                for s in sessions:
+                    f_pv, f_byd, f_grid = _day_shares(s["date_local"], s["eco_pct"])
+                    en = s["energy_kwh"]
+                    hist_rows.append(
+                        (
+                            s["consumer"],
+                            s["session_no"],
+                            s["date_local"],
+                            s["started_at"],
+                            s["ended_at"],
+                            s["total_duration"],
+                            s["charge_duration"],
+                            en,
+                            s["eco_pct"],
+                            s["next_trip_pct"],
+                            s["max_kw"],
+                            s["max_a"],
+                            s["meter_start_kwh"],
+                            s["meter_end_kwh"],
+                            s["chip_name"],
+                            round(en * f_pv, 3),
+                            round(en * f_byd, 3),
+                            round(en * f_grid, 3),
+                            1,
+                            "wattpilot_csv",
+                        )
+                    )
+
+                conn.executemany(
+                    """
+                    INSERT INTO wallbox_session_history (
+                        consumer, session_no, date_local, started_at, ended_at,
+                        total_duration, charge_duration, energy_kwh, eco_pct, next_trip_pct,
+                        max_kw, max_a, meter_start_kwh, meter_end_kwh, chip_name,
+                        pv_kwh, byd_kwh, grid_kwh, estimated, source
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(consumer, session_no) DO UPDATE SET
+                        date_local = excluded.date_local,
+                        started_at = excluded.started_at,
+                        ended_at = excluded.ended_at,
+                        total_duration = excluded.total_duration,
+                        charge_duration = excluded.charge_duration,
+                        energy_kwh = excluded.energy_kwh,
+                        eco_pct = excluded.eco_pct,
+                        next_trip_pct = excluded.next_trip_pct,
+                        max_kw = excluded.max_kw,
+                        max_a = excluded.max_a,
+                        meter_start_kwh = excluded.meter_start_kwh,
+                        meter_end_kwh = excluded.meter_end_kwh,
+                        chip_name = excluded.chip_name,
+                        pv_kwh = CASE WHEN wallbox_session_history.estimated = 0 THEN wallbox_session_history.pv_kwh ELSE excluded.pv_kwh END,
+                        byd_kwh = CASE WHEN wallbox_session_history.estimated = 0 THEN wallbox_session_history.byd_kwh ELSE excluded.byd_kwh END,
+                        grid_kwh = CASE WHEN wallbox_session_history.estimated = 0 THEN wallbox_session_history.grid_kwh ELSE excluded.grid_kwh END
+                    """,
+                    hist_rows,
+                )
+
+                # 2) Re-aggregate total ev_kwh per date & month from ALL wallbox_session_history rows
+                ev_day_rows = conn.execute(
+                    "SELECT date_local, SUM(energy_kwh) AS ev_kwh FROM wallbox_session_history GROUP BY date_local"
+                ).fetchall()
+                updated_days = 0
+                for r in ev_day_rows:
+                    d_iso = str(r["date_local"])
+                    ev_k = round(float(r["ev_kwh"] or 0.0), 3)
+                    cur = conn.execute(
+                        "UPDATE solar_daily SET ev_kwh = ? WHERE date = ?",
+                        (ev_k, d_iso),
+                    )
+                    if cur.rowcount > 0:
+                        updated_days += 1
+
+                ev_mon_rows = conn.execute(
+                    "SELECT substr(date_local, 1, 7) AS ym, SUM(energy_kwh) AS ev_kwh FROM wallbox_session_history GROUP BY substr(date_local, 1, 7)"
+                ).fetchall()
+                updated_months = 0
+                for r in ev_mon_rows:
+                    ym = str(r["ym"])
+                    ev_k = round(float(r["ev_kwh"] or 0.0), 3)
+                    cur = conn.execute(
+                        "UPDATE solar_monthly SET ev_kwh = ? WHERE ym = ?",
+                        (ev_k, ym),
+                    )
+                    if cur.rowcount > 0:
+                        updated_months += 1
+
+                # 3) Backfill estimated consumer_source_daily for historical dates (NEVER overwriting estimated=0 live data!)
+                measured_pairs = {
+                    (str(r["date"]), str(r["consumer"]))
+                    for r in conn.execute(
+                        "SELECT date, consumer FROM consumer_source_daily WHERE estimated = 0"
+                    ).fetchall()
+                }
+                wb_by_day_c = conn.execute(
+                    """
+                    SELECT date_local, consumer,
+                           SUM(COALESCE(pv_kwh, 0)) AS pv_kwh,
+                           SUM(COALESCE(byd_kwh, 0)) AS byd_kwh,
+                           SUM(COALESCE(grid_kwh, 0)) AS grid_kwh,
+                           SUM(energy_kwh) AS total_kwh
+                    FROM wallbox_session_history
+                    GROUP BY date_local, consumer
+                    """
+                ).fetchall()
+                wb_day_totals: dict[str, float] = {}
+                est_rows: list[tuple[str, str, float, float, float, float, str, int]] = []
+                for r in wb_by_day_c:
+                    d_iso = str(r["date_local"])
+                    cons = str(r["consumer"])
+                    tot = max(0.0, float(r["total_kwh"] or 0.0))
+                    wb_day_totals[d_iso] = wb_day_totals.get(d_iso, 0.0) + tot
+                    if (d_iso, cons) in measured_pairs or tot <= 1e-6:
+                        continue
+                    est_rows.append(
+                        (
+                            d_iso,
+                            cons,
+                            round(float(r["pv_kwh"] or 0.0), 3),
+                            round(float(r["byd_kwh"] or 0.0), 3),
+                            round(float(r["grid_kwh"] or 0.0), 3),
+                            round(tot, 3),
+                            now_iso,
+                            1,
+                        )
+                    )
+
+                # Also backfill estimated vitocal & rest_house for historical solar_daily days without measured rows
+                for d_iso, sd in sd_map.items():
+                    f_pv, f_byd, f_grid = _day_shares(d_iso, 0.0)
+                    load_kwh = max(0.0, float(sd.get("load_kwh") or 0.0))
+                    vit_kwh = vd_map.get(d_iso, 0.0)
+                    wb_kwh = wb_day_totals.get(d_iso, 0.0)
+                    if load_kwh > 0 and (vit_kwh + wb_kwh) > load_kwh:
+                        vit_kwh = max(0.0, load_kwh - wb_kwh)
+                    rest_kwh = max(0.0, load_kwh - vit_kwh - wb_kwh)
+                    if vit_kwh > 0.001 and (d_iso, "vitocal") not in measured_pairs:
+                        est_rows.append(
+                            (
+                                d_iso,
+                                "vitocal",
+                                round(vit_kwh * f_pv, 3),
+                                round(vit_kwh * f_byd, 3),
+                                round(vit_kwh * f_grid, 3),
+                                round(vit_kwh, 3),
+                                now_iso,
+                                1,
+                            )
+                        )
+                    if rest_kwh > 0.001 and (d_iso, "rest_house") not in measured_pairs:
+                        est_rows.append(
+                            (
+                                d_iso,
+                                "rest_house",
+                                round(rest_kwh * f_pv, 3),
+                                round(rest_kwh * f_byd, 3),
+                                round(rest_kwh * f_grid, 3),
+                                round(rest_kwh, 3),
+                                now_iso,
+                                1,
+                            )
+                        )
+
+                if est_rows:
+                    conn.executemany(
+                        """
+                        INSERT INTO consumer_source_daily (
+                            date, consumer, pv_kwh, byd_kwh, grid_kwh, total_kwh, updated_at, estimated
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(date, consumer) DO UPDATE SET
+                            pv_kwh = excluded.pv_kwh,
+                            byd_kwh = excluded.byd_kwh,
+                            grid_kwh = excluded.grid_kwh,
+                            total_kwh = excluded.total_kwh,
+                            updated_at = excluded.updated_at,
+                            estimated = 1
+                        WHERE consumer_source_daily.estimated = 1
+                        """,
+                        est_rows,
+                    )
+
+                conn.execute(
+                    "INSERT INTO migration_log (ts_utc, source, status, details_json) VALUES (?, ?, ?, ?)",
+                    (
+                        now_iso,
+                        f"wattpilot_csv:{c_key}",
+                        "ok",
+                        json.dumps(
+                            {
+                                "consumer": c_key,
+                                "filename": filename,
+                                "sessions": len(sessions),
+                                "total_kwh": round(sum(s["energy_kwh"] for s in sessions), 2),
+                                "updated_days": updated_days,
+                                "updated_months": updated_months,
+                                "estimated_rows": len(est_rows),
+                            }
+                        ),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        dates = [s["date_local"] for s in sessions]
+        return {
+            "status": "ok",
+            "consumer": c_key,
+            "sessions_imported": len(sessions),
+            "total_kwh": round(sum(s["energy_kwh"] for s in sessions), 2),
+            "first_date": min(dates),
+            "last_date": max(dates),
+            "updated_solar_days": updated_days,
+            "updated_solar_months": updated_months,
+        }
+
+    def record_live_wallbox_session(self, consumer: str, session: dict[str, Any]) -> None:
+        """Append a completed live-measured wallbox session into wallbox_session_history."""
+        if consumer not in ("wattpilot_1", "wattpilot_2") or not isinstance(session, dict):
+            return
+        pv = max(0.0, float(session.get("pv_kwh") or 0.0))
+        byd = max(0.0, float(session.get("byd_kwh") or 0.0))
+        grid = max(0.0, float(session.get("grid_kwh") or 0.0))
+        tot = pv + byd + grid
+        if tot < 0.05:
+            return
+        started = str(session.get("started_at") or "")
+        ended = str(session.get("ended_at") or "")
+        d_local = (started or ended or datetime.now(BERLIN_TZ).strftime("%Y-%m-%d"))[:10]
+        with self._lock:
+            conn = self._connect()
+            try:
+                r = conn.execute(
+                    "SELECT COALESCE(MAX(session_no), 0) AS mx FROM wallbox_session_history WHERE consumer = ?",
+                    (consumer,),
+                ).fetchone()
+                next_no = int(r["mx"] or 0) + 1
+                conn.execute(
+                    """
+                    INSERT INTO wallbox_session_history (
+                        consumer, session_no, date_local, started_at, ended_at,
+                        energy_kwh, pv_kwh, byd_kwh, grid_kwh, estimated, source
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'local')
+                    """,
+                    (
+                        consumer,
+                        next_no,
+                        d_local,
+                        started[:19],
+                        ended[:19],
+                        round(tot, 3),
+                        round(pv, 3),
+                        round(byd, 3),
+                        round(grid, 3),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def query_wallbox_history(
+        self,
+        *,
+        consumer: str = "all",
+        range_kind: str = "total",
+        ref_date: str | None = None,
+        limit: int = 30,
+        offset: int = 0,
+        tariffs: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Return paginated Wattpilot charging history + summary stats."""
+        t_list = tariffs if tariffs is not None else self.list_tariffs()
+        c_filt = str(consumer or "all").strip().lower()
+        rk = str(range_kind or "total").strip().lower()
+        today_str = datetime.now(BERLIN_TZ).strftime("%Y-%m-%d")
+        ref = str(ref_date or today_str).strip()
+
+        where: list[str] = []
+        params: list[Any] = []
+        if c_filt in ("wattpilot_1", "wattpilot_2"):
+            where.append("consumer = ?")
+            params.append(c_filt)
+        if rk == "day":
+            where.append("date_local = ?")
+            params.append(ref[:10])
+        elif rk == "month":
+            where.append("date_local LIKE ?")
+            params.append(f"{ref[:7]}%")
+        elif rk == "year":
+            where.append("date_local LIKE ?")
+            params.append(f"{ref[:4]}%")
+
+        w_sql = f"WHERE {' AND '.join(where)}" if where else ""
+        lim = max(1, min(200, int(limit or 30)))
+        off = max(0, int(offset or 0))
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                agg = conn.execute(
+                    f"""
+                    SELECT COUNT(*) AS cnt,
+                           COALESCE(SUM(energy_kwh), 0) AS tot_kwh,
+                           COALESCE(AVG(eco_pct), 0) AS avg_eco,
+                           COALESCE(SUM(CASE WHEN consumer='wattpilot_1' THEN energy_kwh ELSE 0 END), 0) AS wp1_kwh,
+                           COALESCE(SUM(CASE WHEN consumer='wattpilot_2' THEN energy_kwh ELSE 0 END), 0) AS wp2_kwh,
+                           MIN(date_local) AS first_date,
+                           MAX(date_local) AS last_date
+                    FROM wallbox_session_history
+                    {w_sql}
+                    """,
+                    params,
+                ).fetchone()
+                rows = conn.execute(
+                    f"""
+                    SELECT * FROM wallbox_session_history
+                    {w_sql}
+                    ORDER BY started_at DESC, session_no DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    [*params, lim, off],
+                ).fetchall()
+            finally:
+                conn.close()
+
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            d_iso = str(r["date_local"] or today_str)[:10]
+            imp_p, _ = lookup_tariff_for_date(d_iso, t_list)
+            pv = max(0.0, float(r["pv_kwh"] or 0.0))
+            byd = max(0.0, float(r["byd_kwh"] or 0.0))
+            grid = max(0.0, float(r["grid_kwh"] or 0.0))
+            en = max(0.0, float(r["energy_kwh"] or 0.0))
+            mix = self._format_mix_entry(
+                pv_kwh=pv,
+                byd_kwh=byd,
+                grid_kwh=grid if (pv + byd + grid) > 1e-6 else en,
+                grid_cost_eur=(grid if (pv + byd + grid) > 1e-6 else en) * imp_p,
+                savings_eur=(pv + byd) * imp_p,
+            )
+            items.append(
+                {
+                    "consumer": r["consumer"],
+                    "session_no": int(r["session_no"]),
+                    "date_local": d_iso,
+                    "started_at": str(r["started_at"] or ""),
+                    "ended_at": str(r["ended_at"] or ""),
+                    "total_duration": str(r["total_duration"] or ""),
+                    "charge_duration": str(r["charge_duration"] or ""),
+                    "energy_kwh": round(en, 2),
+                    "eco_pct": round(float(r["eco_pct"] or 0.0), 0),
+                    "max_kw": _f(r["max_kw"], 1),
+                    "max_a": _f(r["max_a"], 1),
+                    "chip_name": str(r["chip_name"] or ""),
+                    "estimated": bool(r["estimated"]),
+                    "pv_pct": mix["pv_pct"],
+                    "byd_pct": mix["byd_pct"],
+                    "grid_pct": mix["grid_pct"],
+                    "grid_cost_eur": mix["grid_cost_eur"],
+                    "savings_eur": mix["savings_eur"],
+                }
+            )
+
+        return {
+            "consumer": c_filt,
+            "range": rk,
+            "ref_date": ref,
+            "total_count": int(agg["cnt"] or 0),
+            "total_kwh": round(float(agg["tot_kwh"] or 0.0), 1),
+            "avg_eco_pct": round(float(agg["avg_eco"] or 0.0), 0),
+            "wp1_kwh": round(float(agg["wp1_kwh"] or 0.0), 1),
+            "wp2_kwh": round(float(agg["wp2_kwh"] or 0.0), 1),
+            "first_date": agg["first_date"],
+            "last_date": agg["last_date"],
+            "limit": lim,
+            "offset": off,
+            "items": items,
         }
 
     def upsert_wallbox_session(self, consumer: str, session: dict[str, Any]) -> None:

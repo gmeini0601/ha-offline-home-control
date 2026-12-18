@@ -67,6 +67,11 @@
     schedData: null,
     schedOpen: false, // standardmäßig eingeklappt (v1.41.0)
     schedTab: "heating", // "heating" | "dhw"
+    wbHistOpen: false, // standardmäßig eingeklappt (v1.43.0)
+    wbHistFilter: "all", // "all" | "wattpilot_1" | "wattpilot_2"
+    wbHistData: null,
+    wbHistLoading: false,
+    wbHistBusy: false,
     schedLoading: false,
     schedBusy: false,
     schedEditDay: null, // "mon".."sun" | null
@@ -445,6 +450,10 @@
       ep.loading = false;
       if (!silent || (!ep.scrubActive && !ep.fsPanActive && !isUserEditingForm())) {
         render();
+      }
+      if (!silent && ep.wbHistOpen) {
+        ep.wbHistData = null;
+        loadWallboxHistory({ append: false });
       }
     }
   }
@@ -2599,18 +2608,20 @@
       })
       .join("");
 
+    const hasEst = Boolean(cmix && cmix.has_estimated);
     return `
       <div class="detail-section ep-card ep-mix-card">
         <div class="detail-section-head">
           <span class="detail-section-title">⚡ Stromherkunft nach Verbraucher (${esc(periodLabel)})</span>
-          <span class="caretaker-pill is-neutral" title="Proportionaler Strommix aus Live-PV, BYD-Entladung und Netzbezug (10-Sek.-Integration)">Proportional-Mix</span>
+          <span class="caretaker-pill is-neutral" title="Proportionaler Strommix aus Live-PV, BYD-Entladung und Netzbezug (10-Sek.-Integration)">${hasEst ? "Proportional-Mix · inkl. ~Historie" : "Proportional-Mix"}</span>
         </div>
         <div class="ep-mix-list">
           ${rowsHtml}
         </div>
         <div class="ep-muted-note" style="margin-top:8px">
           ℹ️ Berechnung alle 10 Sek. nach aktuellem Haus-Strommix (☀️ PV direkt · 🔋 BYD-Entladung · ⚡ Netzbezug).
-          ${firstDate ? `Erfassung aktiv seit ${esc(firstDate)}.` : "Erfassung startet ab sofort."}
+          ${hasEst ? "Historische Tage vor dem 18.12.2026 sind aus Solar-Tagesbilanzen &amp; Eco-Modus-Anteil geschätzt. " : ""}
+          ${firstDate ? `Daten ab ${esc(firstDate)}.` : "Erfassung startet ab sofort."}
         </div>
       </div>
     `;
@@ -2631,6 +2642,132 @@
         <div class="ep-muted-note" style="margin-top:6px">
           ℹ️ Proportionaler Strommix (10-Sek.-Integration)${e.first_date ? ` · aktiv seit ${esc(e.first_date)}` : ""}.
         </div>
+      </div>
+    `;
+  }
+
+  async function loadWallboxHistory({ append = false } = {}) {
+    if (ep.wbHistLoading) return;
+    ep.wbHistLoading = true;
+    render();
+    try {
+      const offset = append && ep.wbHistData && Array.isArray(ep.wbHistData.items) ? ep.wbHistData.items.length : 0;
+      const qs = new URLSearchParams({
+        consumer: ep.wbHistFilter || "all",
+        range: ep.solarRange || "total",
+        date: ep.solarDate || isoToday(),
+        limit: "25",
+        offset: String(offset),
+      });
+      const resp = await fetch(`./api/energy/wallbox/history?${qs.toString()}`, { cache: "no-store" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const d = await resp.json();
+      if (append && ep.wbHistData && Array.isArray(ep.wbHistData.items)) {
+        d.items = [...ep.wbHistData.items, ...(d.items || [])];
+      }
+      ep.wbHistData = d;
+    } catch (err) {
+      toast(`Ladehistorie konnte nicht geladen werden: ${err.message}`, "error");
+    } finally {
+      ep.wbHistLoading = false;
+      render();
+    }
+  }
+
+  function renderWallboxHistoryCard(wbSum, periodLabel) {
+    const isOpen = Boolean(ep.wbHistOpen);
+    const ro = isFamilyMode();
+    const s = wbSum || {};
+    const cnt = Number(s.total_count || 0);
+    const totKwh = Number(s.total_kwh || 0);
+    const summaryText =
+      cnt > 0
+        ? `${cnt.toLocaleString("de-DE")} Ladungen · ${fmtKwh(totKwh, 1)} (WP1 ${fmtKwh(s.wp1_kwh || 0, 0)} · WP2 ${fmtKwh(s.wp2_kwh || 0, 0)})`
+        : "Noch keine Ladevorgänge in diesem Zeitraum";
+
+    let bodyHtml = "";
+    if (isOpen) {
+      const hd = ep.wbHistData;
+      const items = (hd && Array.isArray(hd.items) ? hd.items : []);
+      const totalMatched = hd ? Number(hd.total_count || 0) : cnt;
+      const hasMore = items.length < totalMatched;
+      bodyHtml = `
+        <div class="ep-toolbar" style="margin-bottom:8px">
+          <div class="ep-seg" role="tablist" aria-label="Wallbox-Filter">
+            ${[
+              ["all", "Alle"],
+              ["wattpilot_1", "Wattpilot 1"],
+              ["wattpilot_2", "Wattpilot 2"],
+            ]
+              .map(
+                ([fk, lbl]) =>
+                  `<button type="button" class="ep-seg-btn ${ep.wbHistFilter === fk ? "is-active" : ""}" data-ep-wb-filter="${fk}">${lbl}</button>`
+              )
+              .join("")}
+          </div>
+          ${
+            !ro
+              ? `<button type="button" class="caretaker-mini-btn" data-ep-action="wb-csv-trigger" ${ep.wbHistBusy ? "disabled" : ""}>${ep.wbHistBusy ? "⏳ Importiere…" : "📤 Wattpilot CSV importieren"}</button>
+                 <input type="file" accept=".csv,text/csv" data-ep-wb-csv-input style="display:none">`
+              : ""
+          }
+        </div>
+        ${
+          ep.wbHistLoading && !items.length
+            ? `<div class="ep-loading">⏳ Lade Ladevorgänge…</div>`
+            : items.length
+              ? `
+                <div class="ep-wb-hist-list">
+                  ${items
+                    .map((it) => {
+                      const dFmt = it.date_local ? `${it.date_local.slice(8, 10)}.${it.date_local.slice(5, 7)}.${it.date_local.slice(0, 4)}` : "";
+                      const tFmt = it.started_at && it.started_at.length >= 16 ? it.started_at.slice(11, 16) : "";
+                      const wpTag = it.consumer === "wattpilot_2" ? "WP2" : "WP1";
+                      return `
+                        <div class="ep-wb-hist-item">
+                          <div class="ep-wb-hist-top">
+                            <span><span class="ep-wb-pill">${wpTag}</span>${esc(dFmt)}${tFmt ? ` · ${esc(tFmt)} Uhr` : ""}${it.chip_name ? ` · ${esc(it.chip_name)}` : ""}</span>
+                            <strong>${esc(fmtKwh(it.energy_kwh, 2))}</strong>
+                          </div>
+                          <div class="ep-wb-hist-meta">
+                            ${it.charge_duration ? `<span>⏱ ${esc(it.charge_duration)}</span>` : ""}
+                            ${it.max_kw ? `<span>⚡ max ${fmtNum(it.max_kw, 1)} kW</span>` : ""}
+                            ${it.eco_pct > 0 ? `<span>🍃 Eco ${Math.round(it.eco_pct)}%</span>` : ""}
+                            <span>${it.estimated ? "~" : ""}☀️ ${Math.round(it.pv_pct || 0)}% · 🔋 ${Math.round(it.byd_pct || 0)}% · ⚡ ${Math.round(it.grid_pct || 0)}%</span>
+                            <span>(${esc(fmtEur(it.grid_cost_eur))} Netz · ${esc(fmtEur(it.savings_eur))} gespart)</span>
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join("")}
+                </div>
+                ${
+                  hasMore
+                    ? `<div style="margin-top:8px;text-align:center">
+                        <button type="button" class="caretaker-mini-btn" data-ep-action="wb-hist-more" ${ep.wbHistLoading ? "disabled" : ""}>
+                          ${ep.wbHistLoading ? "⏳ Lade…" : `Weitere laden (${items.length} / ${totalMatched})`}
+                        </button>
+                      </div>`
+                    : ""
+                }
+              `
+              : `<div class="ep-muted-note">Keine Ladevorgänge für diesen Filter gefunden.</div>`
+        }
+      `;
+    }
+
+    return `
+      <div class="detail-section ep-card ep-sched-card ${isOpen ? "is-open" : "is-collapsed"}">
+        <div class="detail-section-head ep-sched-head">
+          <button type="button" class="ep-sched-toggle" data-ep-action="toggle-wb-hist" aria-expanded="${isOpen ? "true" : "false"}">
+            <span class="ep-sched-chev">${isOpen ? "▾" : "▸"}</span>
+            <span class="ep-sched-title-wrap">
+              <span class="detail-section-title">🔌 Ladehistorie Wattpilot 1 &amp; 2 (${esc(periodLabel)})</span>
+              <span class="ep-sched-summary">${esc(summaryText)}</span>
+            </span>
+          </button>
+        </div>
+        ${bodyHtml}
       </div>
     `;
   }
@@ -2855,6 +2992,8 @@
       </div>
 
       ${renderConsumerMixCard(data.consumer_mix, data.wallbox_sessions, ep.solarRange === "total" ? "Gesamt" : formatPeriodLabel(ep.solarDate, ep.solarRange))}
+
+      ${renderWallboxHistoryCard(data.wallbox_history_summary, ep.solarRange === "total" ? "Gesamt" : formatPeriodLabel(ep.solarDate, ep.solarRange))}
 
       ${renderBackupCard()}
     `;
@@ -4319,6 +4458,21 @@
         render();
         return;
       }
+      if (act === "toggle-wb-hist") {
+        ep.wbHistOpen = !ep.wbHistOpen;
+        render();
+        if (ep.wbHistOpen) loadWallboxHistory({ append: false });
+        return;
+      }
+      if (act === "wb-hist-more") {
+        loadWallboxHistory({ append: true });
+        return;
+      }
+      if (act === "wb-csv-trigger") {
+        const inp = elBody.querySelector("[data-ep-wb-csv-input]");
+        if (inp) inp.click();
+        return;
+      }
       if (act === "run-backup") {
         if (isFamilyMode() || ep.backupBusy) return;
         ep.backupBusy = true;
@@ -5002,12 +5156,50 @@
         ep.ctrlBusy = false;
         render();
       }
+      return;
+    }
+
+    const wbFilterBtn = ev.target.closest("[data-ep-wb-filter]");
+    if (wbFilterBtn) {
+      ep.wbHistFilter = wbFilterBtn.dataset.epWbFilter || "all";
+      ep.wbHistData = null;
+      loadWallboxHistory({ append: false });
+      return;
     }
   });
 
-  elBody.addEventListener("change", (ev) => {
+  elBody.addEventListener("change", async (ev) => {
     const t = ev.target;
     if (!t) return;
+    if (t.hasAttribute("data-ep-wb-csv-input")) {
+      const file = t.files && t.files[0];
+      if (!file || ep.wbHistBusy) return;
+      ep.wbHistBusy = true;
+      render();
+      try {
+        const csvText = await file.text();
+        const resp = await fetch("./api/energy/migration/wattpilot-csv", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filename: file.name || "", csv_text: csvText }),
+        });
+        const res = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(res.detail || `HTTP ${resp.status}`);
+        toast(
+          `Wattpilot CSV importiert (${res.consumer === "wattpilot_2" ? "WP2" : "WP1"}): ${res.sessions_imported} Ladungen (${res.total_kwh} kWh)`,
+          "success"
+        );
+        await loadSolar(false);
+        if (ep.wbHistOpen) await loadWallboxHistory({ append: false });
+      } catch (err) {
+        toast(`CSV-Import fehlgeschlagen: ${err.message}`, "error");
+      } finally {
+        ep.wbHistBusy = false;
+        t.value = "";
+        render();
+      }
+      return;
+    }
     if (t.hasAttribute("data-ep-report-from")) {
       ep.reportFrom = t.value || "2023-09-21";
       loadVitocalReport(false);

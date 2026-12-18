@@ -12170,3 +12170,65 @@ html[data-theme="light"] .ep-mix-costs .is-ok {
   white-space: normal;
 }
 
+/* v1.43.0: Wattpilot Ladehistorie */
+.ep-wb-hist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.ep-wb-hist-list.is-compact {
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.ep-wb-hist-item {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+}
+
+html[data-theme="light"] .ep-wb-hist-item {
+  background: #f8fafc;
+}
+
+.ep-wb-hist-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-weight: 650;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ep-wb-hist-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 3px;
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ep-wb-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: rgba(155, 107, 181, 0.22);
+  color: #d8b4fe;
+  margin-right: 4px;
+}
+
+html[data-theme="light"] .ep-wb-pill {
+  background: rgba(155, 107, 181, 0.16);
+  color: #6b21a8;
+}
+
+

@@ -473,6 +473,10 @@ class EnergyPortalManager:
                     sess["active"] = False
                     sess["ended_at"] = now_iso
                     self._wb_sessions_dirty.add(c)
+                    try:
+                        self.db.record_live_wallbox_session(c, sess)
+                    except Exception:
+                        pass
                     force_flush = True
 
             if force_flush or (ts - self._mix_last_flush_ts) >= 60.0:
@@ -508,7 +512,7 @@ class EnergyPortalManager:
         range_kind: str = "day",
         ref_date: str | None = None,
     ) -> dict[str, Any]:
-        """Lightweight payload for device detail sheets (today + current month + wallbox sessions)."""
+        """Lightweight payload for device detail sheets (today + current month + wallbox sessions + recent 5)."""
         today_str = datetime.now(BERLIN_TZ).strftime("%Y-%m-%d")
         tariffs = self.db.list_tariffs()
         p_date, p_deltas, p_sessions = self._snapshot_pending_mix()
@@ -528,10 +532,17 @@ class EnergyPortalManager:
             today_str=today_str,
         )
         sessions = self.db.get_wallbox_sessions(tariffs=tariffs, pending_sessions=p_sessions)
+        recent_sessions = {
+            c: self.db.query_wallbox_history(
+                consumer=c, range_kind="total", limit=5, offset=0, tariffs=tariffs
+            ).get("items", [])
+            for c in ("wattpilot_1", "wattpilot_2")
+        }
         return {
             "today": day_mix,
             "month": month_mix,
             "wallbox_sessions": sessions,
+            "recent_sessions": recent_sessions,
             "model": "proportional",
         }
 
@@ -734,6 +745,15 @@ class EnergyPortalManager:
             pending_sessions=p_sessions,
         )
 
+        wb_hist_sum = self.db.query_wallbox_history(
+            consumer="all",
+            range_kind=rk,
+            ref_date=ref_date or today_str,
+            limit=1,
+            offset=0,
+            tariffs=tariffs,
+        )
+
         return {
             "range": rk,
             "ref_date": ref_date or today_str,
@@ -741,6 +761,13 @@ class EnergyPortalManager:
             "history": history,
             "consumer_mix": consumer_mix,
             "wallbox_sessions": wallbox_sessions,
+            "wallbox_history_summary": {
+                "total_count": wb_hist_sum["total_count"],
+                "total_kwh": wb_hist_sum["total_kwh"],
+                "avg_eco_pct": wb_hist_sum["avg_eco_pct"],
+                "wp1_kwh": wb_hist_sum["wp1_kwh"],
+                "wp2_kwh": wb_hist_sum["wp2_kwh"],
+            },
             "tariffs": tariffs,
             "db_stats": self.db.stats_overview(),
         }

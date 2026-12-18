@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.43.0
+- **Wattpilot 1 & 2 CSV-Import, Ladehistorie & historische Stromherkunft (`energy_db.py`, `energy_portal.py`, `main.py`, `energy_portal.js`, `app.js`, `styles.css`, `help_registry.py`):**
+  - **SQLite-Tabelle `wallbox_session_history` & Fronius-CSV-Importer (`POST /api/energy/migration/wattpilot-csv`):** Importiert offizielle Fronius-Wattpilot-CSV-Exporte (automatische Zuordnung WP1 `33053865` / WP2 `91011720`), aktualisiert `solar_daily.ev_kwh` & `solar_monthly.ev_kwh` (sodass Wattpilot-Balken 2022–2026 in Produktion & Verbraucher erscheinen) und schätzt historische PV/BYD/Netz-Anteile (`estimated = 1`) aus Solar-Tagesbilanzen & Eco-Modus-Prozent, ohne echte 10-Sek.-Messungen (`estimated = 0`) anzutasten.
+  - **Ladehistorie-UI & Live-Fortschreibung:** Neue einklappbare Karte *„🔌 Ladehistorie Wattpilot 1 & 2“* im Solar.web-Klon (Filter Alle/WP1/WP2, Paginierung, `📤 Wattpilot CSV importieren`) sowie *„📋 Letzte 5 Ladevorgänge“* direkt in den Wattpilot 1 & 2 Detail-Sheets (`GET /api/energy/wallbox/history`). Abgeschlossene Live-Ladungen werden automatisch archiviert.
+
 ## 1.42.0
 - **Solar.web-Klon Charts im Original-Look inkl. Vitocal & Verbraucher-Ansicht (`energy_db.py`, `energy_portal.py`, `energy_portal.js`, `styles.css`, `help_registry.py`):**
   - **Original-Solar.web-Farbschema + Vitocal Korall-Orange:** Direkt-PV Gelb (`#ecd05b`), Wattpilot 1+2 Lila (`#9b6bb5`), **Heizung / Vitocal + Vitotrans Korall-Orange (`#f97316`)**, BYD Hellgrün (`#82be66`), Netz Grau (`#949494`), Hausverbrauch/Rest-Haus Blau (`#5b9bd5`), BYD SoC Grün (`#5ea844`) und Rentabilität Grün (`#74b451`) + Gelb (`#ecd05b`).

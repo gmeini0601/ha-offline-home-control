@@ -373,6 +373,8 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
             "verbraucher",
             "prognose",
             "flächenkurve",
+            "ladehistorie",
+            "csv",
         ],
         "sections": [
             {
@@ -384,7 +386,8 @@ MODAL_HELP: dict[str, dict[str, Any]] = {
                     "<strong>Vollständige Monats-X-Achse &amp; PV-Prognose:</strong> Im Monats-Chart werden alle Kalendertage (1–31) sowie gelb schraffierte PV-Prognose-Balken (aus Forecast.Solar) angezeigt.",
                     "<strong>Hover &amp; Finger-Scrubbing + Reinzoomen:</strong> Fahre mit Maus oder Finger über jeden Balken bzw. jede Kurve, um eine Detail-Box mit exakten Einzelwerten abzulesen; kurzes Antippen zoomt in den Tag hinein.",
                     "<strong>Ertragsformel (EUR) &amp; Tarife:</strong> Berechnet <code>(Eigenverbrauch × Bezugspreis) + (Einspeisung × Vergütung)</code> anhand konfigurierbarer Tarif-Zeiträume (im Bearbeitungsmodus über <em>💶 Tarife</em> pflegbar).",
-                    "<strong>⚡ Stromherkunft nach Verbraucher (PV / BYD / Netz):</strong> Berechnet alle 10 Sek. per proportionalem Haus-Strommix den Anteil aus ☀️ PV direkt, 🔋 BYD-Entladung und ⚡ Netzbezug für <em>Wattpilot 1</em>, <em>Wattpilot 2</em> (inkl. aktueller/letzter Ladesession), <em>Heizung (Vitocal + Vitotrans)</em> und <em>Rest-Haushalt</em> — inkl. Netzkosten &amp; Ersparnis in € für Tag, Monat, Jahr und Gesamt.",
+                    "<strong>⚡ Stromherkunft nach Verbraucher (PV / BYD / Netz):</strong> Berechnet alle 10 Sek. per proportionalem Haus-Strommix den Anteil aus ☀️ PV direkt, 🔋 BYD-Entladung und ⚡ Netzbezug für <em>Wattpilot 1</em>, <em>Wattpilot 2</em> (inkl. aktueller/letzter Ladesession), <em>Heizung (Vitocal + Vitotrans)</em> und <em>Rest-Haushalt</em> — inkl. Netzkosten &amp; Ersparnis in € für Tag, Monat, Jahr und Gesamt (historische Tage ab 2022 aus Solar-Bilanzen &amp; Eco-Modus-Anteil geschätzt).",
+                    "<strong>🔌 Ladehistorie Wattpilot 1 &amp; 2 &amp; CSV-Import:</strong> Einklappbare Historie aller Ladevorgänge (mit Filter WP1/WP2/Alle, Ladezeit, Max-kW, Eco-%, PV/BYD/Netz-% und Kosten/Ersparnis) sowie direktem CSV-Upload für Fronius-Wattpilot-Exporte; abgeschlossene Live-Ladungen werden automatisch fortgeschrieben.",
                 ],
             },
             {
