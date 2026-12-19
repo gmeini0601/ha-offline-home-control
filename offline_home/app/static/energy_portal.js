@@ -96,6 +96,10 @@
     providerEditorOpen: false,
     helpOpen: false,
     pollTimer: null,
+    kpiIdx: 0, // 0=day, 1=month, 2=year, 3=total
+    kpiPaused: false,
+    kpiHoldUntil: 0,
+    kpiTimer: null,
     scrubActive: false,
     chartRegistry: {},
     chartSeq: 0,
@@ -840,6 +844,13 @@
     }
   }
 
+  function updateLiveKpiCarouselDom() {
+    if (!ep.open || ep.tab !== "solar" || !ep.solarData) return;
+    const el = elBody.querySelector("[data-ep-live-kpis]");
+    if (!el) return;
+    el.innerHTML = renderSolarLiveKpis(ep.solarData.live || {}, ep.solarData.live_kpis || null);
+  }
+
   function startLivePoll() {
     stopLivePoll();
     ep.pollTimer = window.setInterval(() => {
@@ -847,12 +858,29 @@
         refreshCurrentTab(true).catch(() => {});
       }
     }, 5000);
+    ep.kpiTimer = window.setInterval(() => {
+      if (
+        ep.open &&
+        ep.tab === "solar" &&
+        !document.hidden &&
+        !ep.kpiPaused &&
+        Date.now() >= ep.kpiHoldUntil &&
+        ep.solarData
+      ) {
+        ep.kpiIdx = (ep.kpiIdx + 1) % 4;
+        updateLiveKpiCarouselDom();
+      }
+    }, 7000);
   }
 
   function stopLivePoll() {
     if (ep.pollTimer) {
       window.clearInterval(ep.pollTimer);
       ep.pollTimer = null;
+    }
+    if (ep.kpiTimer) {
+      window.clearInterval(ep.kpiTimer);
+      ep.kpiTimer = null;
     }
   }
 
@@ -3254,6 +3282,87 @@
 
   // ── Solar.web Tab Renderer ────────────────────────────────────────────────
 
+  const SOLAR_KPI_SLOTS = [
+    ["day", "Heute"],
+    ["month", "Monat"],
+    ["year", "Jahr"],
+    ["total", "Gesamt"],
+  ];
+
+  function renderSolarLiveKpis(live, liveKpis) {
+    const td = (live && live.today) || {};
+    const idx = Math.max(0, Math.min(3, Number(ep.kpiIdx) || 0));
+    const [slotKey, slotShort] = SOLAR_KPI_SLOTS[idx];
+    const k = (liveKpis && liveKpis[slotKey]) || null;
+    const isDay = slotKey === "day";
+
+    const periodTag = k && k.label ? k.label : isDay ? "heute" : slotShort;
+    const pvVal = isDay ? (k ? k.pv_kwh : td.pv_kwh) : k ? k.pv_kwh : null;
+    const pvSub = isDay
+      ? td.forecast_today_kwh !== null && td.forecast_today_kwh !== undefined
+        ? `Prognose: ${fmtKwh(td.forecast_today_kwh, 1)}`
+        : "Lokal gemessen"
+      : k && k.export_kwh !== null && k.export_kwh !== undefined
+        ? `Einspeisung: ${fmtKwh(k.export_kwh, 1)}`
+        : "Solar.web Archiv";
+
+    const revVal = isDay ? (k ? k.revenue_eur : td.revenue_eur) : k ? k.revenue_eur : null;
+    const autVal = isDay ? (k ? k.autarky_pct : td.autarky_pct) : k ? k.autarky_pct : null;
+
+    const battCh = isDay ? (k ? k.batt_charge_kwh : td.batt_charge_kwh) : k ? k.batt_charge_kwh : null;
+    const battDis = isDay ? (k ? k.batt_discharge_kwh : td.batt_discharge_kwh) : k ? k.batt_discharge_kwh : null;
+    const battSub = isDay
+      ? live && live.battery && live.battery.temp_c !== null && live.battery.temp_c !== undefined
+        ? `${fmtTemp(live.battery.temp_c)} · ${Math.round(live.battery.voltage_v || 0)} V`
+        : "BYD HVS 20 kWh"
+      : k && k.batt_cycles !== null && k.batt_cycles !== undefined
+        ? `Vollzyklen: ${fmtNum(k.batt_cycles, 1)}`
+        : "BYD HVS 20,48 kWh";
+
+    const evVal = isDay ? (k ? k.ev_kwh : td.ev_kwh) : k ? k.ev_kwh : null;
+    const vcVal = isDay ? (k ? k.vitocal_kwh : td.vitocal_kwh) : k ? k.vitocal_kwh : null;
+
+    const lblPv = isDay ? "PV heute" : `PV (${periodTag})`;
+    const lblRev = isDay ? "Ertrag heute" : `Ertrag (${periodTag})`;
+    const lblByd = isDay ? "BYD heute (Lad / Entl)" : `BYD ${periodTag} (Lad / Entl)`;
+    const lblEv = isDay ? "E-Auto & Heizung heute" : `E-Auto & Heizung (${periodTag})`;
+
+    const dotsHtml = SOLAR_KPI_SLOTS.map(([sk, sl], i) => {
+      const tip = (liveKpis && liveKpis[sk] && liveKpis[sk].label) || sl;
+      return `<button type="button" class="ep-kpi-dot ${i === idx ? "is-active" : ""}" data-ep-kpi-slot="${i}" title="${esc(sl)} (${esc(tip)})" aria-label="${esc(sl)}"></button>`;
+    }).join("");
+
+    return `
+      <div class="ep-kpi-grid ep-kpi-fade" style="margin-top:10px">
+        <div class="ep-kpi is-clickable" data-ep-kpi-next="1" title="Antippen für nächsten Zeitraum (${esc(periodTag)})">
+          <span class="ep-kpi-lbl">${esc(lblPv)}</span>
+          <strong class="ep-kpi-val is-pv">${esc(fmtKwh(pvVal, isDay ? 2 : 1))}</strong>
+          <span class="ep-kpi-sub">${esc(pvSub)}</span>
+        </div>
+        <div class="ep-kpi is-clickable" data-ep-kpi-next="1" title="Antippen für nächsten Zeitraum (${esc(periodTag)})">
+          <span class="ep-kpi-lbl">${esc(lblRev)}</span>
+          <strong class="ep-kpi-val is-ok">${esc(fmtEur(revVal))}</strong>
+          <span class="ep-kpi-sub">Autarkie ${esc(fmtPct(autVal))}</span>
+        </div>
+        <div class="ep-kpi is-clickable" data-ep-kpi-next="1" title="Antippen für nächsten Zeitraum (${esc(periodTag)})">
+          <span class="ep-kpi-lbl">${esc(lblByd)}</span>
+          <strong class="ep-kpi-val">${esc(fmtKwh(battCh, 1))} / ${esc(fmtKwh(battDis, 1))}</strong>
+          <span class="ep-kpi-sub">${esc(battSub)}</span>
+        </div>
+        <div class="ep-kpi is-clickable" data-ep-kpi-next="1" title="Antippen für nächsten Zeitraum (${esc(periodTag)})">
+          <span class="ep-kpi-lbl">${esc(lblEv)}</span>
+          <strong class="ep-kpi-val">${esc(fmtKwh(evVal, 1))} · ${esc(fmtKwh(vcVal, 1))}</strong>
+          <span class="ep-kpi-sub">WP1+2 · Vitocal</span>
+        </div>
+      </div>
+      <div class="ep-kpi-pager" role="group" aria-label="KPI-Zeitraum wechseln">
+        <div class="ep-kpi-dots">${dotsHtml}</div>
+        <span class="ep-kpi-pager-lbl">${esc(isDay ? "Heute" : periodTag)}</span>
+        <button type="button" class="ep-kpi-pause-btn ${ep.kpiPaused ? "is-paused" : ""}" data-ep-kpi-pause="1" title="${ep.kpiPaused ? "Automatischen Wechsel fortsetzen (7 s)" : "Automatischen Wechsel pausieren"}">${ep.kpiPaused ? "▶" : "⏸"}</button>
+      </div>
+    `;
+  }
+
   function renderSolarTab() {
     const data = ep.solarData;
     if (!data) {
@@ -3396,28 +3505,7 @@
         headerRight: `<span class="caretaker-pill is-ok">Fronius GEN24 + Symo · Lokal</span>`,
         body: `
           <div data-ep-flow-container>${renderSolarFlowSvg(live)}</div>
-          <div class="ep-kpi-grid" style="margin-top:10px">
-            <div class="ep-kpi">
-              <span class="ep-kpi-lbl">PV heute</span>
-              <strong class="ep-kpi-val is-pv">${esc(fmtKwh(td.pv_kwh, 2))}</strong>
-              <span class="ep-kpi-sub">${td.forecast_today_kwh !== null && td.forecast_today_kwh !== undefined ? `Prognose: ${fmtKwh(td.forecast_today_kwh, 1)}` : "Lokal gemessen"}</span>
-            </div>
-            <div class="ep-kpi">
-              <span class="ep-kpi-lbl">Ertrag heute</span>
-              <strong class="ep-kpi-val is-ok">${esc(fmtEur(td.revenue_eur))}</strong>
-              <span class="ep-kpi-sub">Autarkie ${esc(fmtPct(td.autarky_pct))}</span>
-            </div>
-            <div class="ep-kpi">
-              <span class="ep-kpi-lbl">BYD heute (Lad / Entl)</span>
-              <strong class="ep-kpi-val">${esc(fmtKwh(td.batt_charge_kwh, 1))} / ${esc(fmtKwh(td.batt_discharge_kwh, 1))}</strong>
-              <span class="ep-kpi-sub">${live.battery && live.battery.temp_c !== null ? `${fmtTemp(live.battery.temp_c)} · ${Math.round(live.battery.voltage_v || 0)} V` : "BYD HVS 20 kWh"}</span>
-            </div>
-            <div class="ep-kpi">
-              <span class="ep-kpi-lbl">E-Auto &amp; Heizung heute</span>
-              <strong class="ep-kpi-val">${esc(fmtKwh(td.ev_kwh, 1))} · ${esc(fmtKwh(td.vitocal_kwh, 1))}</strong>
-              <span class="ep-kpi-sub">WP1+2 · Vitocal</span>
-            </div>
-          </div>
+          <div data-ep-live-kpis>${renderSolarLiveKpis(live, data.live_kpis)}</div>
         `,
       })}
 
@@ -4800,6 +4888,30 @@
       ep.tab = tabBtn.dataset.epTab === "vitocal" ? "vitocal" : "solar";
       render();
       refreshCurrentTab(false);
+      return;
+    }
+
+    const kpiSlotBtn = ev.target.closest("[data-ep-kpi-slot]");
+    if (kpiSlotBtn) {
+      ep.kpiIdx = Math.max(0, Math.min(3, Number(kpiSlotBtn.dataset.epKpiSlot || 0)));
+      ep.kpiHoldUntil = Date.now() + 20000;
+      updateLiveKpiCarouselDom();
+      return;
+    }
+
+    const kpiNextEl = ev.target.closest("[data-ep-kpi-next]");
+    if (kpiNextEl) {
+      ep.kpiIdx = (ep.kpiIdx + 1) % 4;
+      ep.kpiHoldUntil = Date.now() + 20000;
+      updateLiveKpiCarouselDom();
+      return;
+    }
+
+    const kpiPauseBtn = ev.target.closest("[data-ep-kpi-pause]");
+    if (kpiPauseBtn) {
+      ep.kpiPaused = !ep.kpiPaused;
+      if (!ep.kpiPaused) ep.kpiHoldUntil = 0;
+      updateLiveKpiCarouselDom();
       return;
     }
 

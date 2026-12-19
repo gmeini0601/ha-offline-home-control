@@ -12320,6 +12320,45 @@ def test_v1484_live_flow_physical_load_and_no_zero_flicker() -> None:
     assert flow["load"]["rest_house_w"] == 488.0
 
 
+def test_v149_solar_live_kpi_carousel(tmp_path: Path) -> None:
+    from app.energy_portal import EnergyPortalManager
+
+    svc = EnergyPortalManager(data_dir=tmp_path)
+    db = svc.db
+    db.upsert_solar_daily(
+        [
+            {
+                "date": "2026-12-18",
+                "pv_kwh": 10.0,
+                "load_kwh": 20.0,
+                "grid_import_kwh": 12.0,
+                "grid_export_kwh": 2.0,
+                "batt_charge_kwh": 4.0,
+                "batt_discharge_kwh": 4.0,
+                "ev_kwh": 5.0,
+            }
+        ]
+    )
+    db.upsert_vitocal_monthly(
+        [{"ym": "2026-12", "elec_total_kwh": 420.0, "heat_total_kwh": 1500.0, "cop": 3.57}]
+    )
+    payload = svc.build_solar_payload(state_map={}, range_kind="day")
+    lk = payload.get("live_kpis") or {}
+    assert set(lk.keys()) == {"day", "month", "year", "total"}
+    assert lk["month"]["pv_kwh"] is not None
+    assert lk["month"]["vitocal_kwh"] == 420.0
+    assert lk["total"]["batt_cycles"] is not None
+
+    root = Path(__file__).resolve().parents[1]
+    ep_js = (root / "app" / "static" / "energy_portal.js").read_text(encoding="utf-8")
+    css = (root / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    assert "function renderSolarLiveKpis(" in ep_js
+    assert "data-ep-kpi-slot" in ep_js
+    assert "data-ep-kpi-pause" in ep_js
+    assert ".ep-kpi-pager" in css
+
+
+
 
 
 

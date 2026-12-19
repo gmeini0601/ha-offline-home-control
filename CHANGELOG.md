@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.49.0
+- **🔄 Synchrones 4-Kachel-KPI-Karussell im Solar.web-Live-Energiefluss (`energy_portal.py`, `energy_portal.js`, `styles.css`):**
+  - Die 4 unteren KPI-Kacheln (**PV**, **Ertrag**, **BYD Lad/Entl**, **E-Auto & Heizung**) wechseln analog zum Original Fronius Solar.web alle **7 Sekunden** synchron zwischen **Heute → Aktueller Monat → Aktuelles Jahr → Gesamt** (`live_kpis` im `/api/energy/solar`-Payload).
+  - **Interaktive Steuerung:** `● ○ ○ ○`-Punkte-Leiste direkt unter den Kacheln zum gezielten Auswählen, Antippen einer Kachel schaltet direkt weiter (mit **20 Sek. Pause**), plus dedizierter **⏸ / ▶**-Toggle.
+  - **Kontext-Unterzeilen:** Bei *Heute* unverändert (Prognose, Autarkie, Temp/Volt, WP1+2 · Vitocal); bei *Monat / Jahr / Gesamt* mit Einspeisung (`kWh/MWh`), Autarkie (`%`), BYD-Vollzyklen (`20,48 kWh`) und `WP1+2 · Vitocal`.
+
 ## 1.48.4
 - **Fix flackernder Hausverbrauch, Stromnetz & Vitocal-Balken im Live-Energiefluss (`energy_portal.py`, `energy_portal.js`):**
   - `extract_solar_live_flow()` berechnet `load_w` nun stets physikalisch konsistent (`PV gesamt + Netz + Batterie`, mindestens Summe bekannter Verbraucher), da `sensor.solarnet_leistung_verbrauch` bei aktivem Symo-AC-Überschuss `0 W` meldete (was den Vitocal-Balken auf `100 %` springen ließ).

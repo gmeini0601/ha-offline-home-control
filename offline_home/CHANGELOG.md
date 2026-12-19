@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.49.0
+- **🔄 4-Kachel-KPI-Karussell im Solar.web-Klon (`energy_portal.py`, `energy_portal.js`, `styles.css`):** PV, Ertrag, BYD (Lad/Entl + Vollzyklen) und E-Auto & Heizung wechseln alle **7 Sekunden** synchron zwischen **Heute → Monat → Jahr → Gesamt** — inkl. klickbarer `● ○ ○ ○`-Punkte, Tippen auf Kacheln (20 s Pause) und **⏸ / ▶**-Button.
+
 ## 1.48.4
 - **Fix flackernder Hausverbrauch, Stromnetz & Vitocal-Balken (`energy_portal.py`, `energy_portal.js`):** Physikalische Hausverbrauchs-Bilanz (`PV + Netz + Batterie`, ignoriert das `0 W`-Artefakt von `sensor.solarnet_leistung_verbrauch` bei Symo-Überschuss), einheitliche Datenquelle zwischen `/api/energy/solar` und WebSocket `energy_update` sowie synchrones Update von BYD `charge_w`/`discharge_w`, `rest_house_w` und Autarkie.
 

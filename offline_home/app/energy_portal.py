@@ -845,10 +845,60 @@ class EnergyPortalManager:
             range_kind=rk,
         )
 
+        # Compact 4-period KPI snapshot (Heute / Aktueller Monat / Aktuelles Jahr / Gesamt) for live carousel cards
+        cur_ym = today_str[:7]
+        cur_yr = today_str[:4]
+        _MONTH_DE = ("Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez")
+        try:
+            m_lbl = f"{_MONTH_DE[max(0, min(11, int(cur_ym[5:7]) - 1))]} {cur_yr}"
+        except ValueError:
+            m_lbl = cur_ym
+
+        m_sol = self.db.query_solar_month(cur_ym, pending_today=pending_for_today, today_str=today_str).get("summary") or {}
+        y_sol = self.db.query_solar_year(cur_yr, pending_today=pending_for_today, today_str=today_str).get("summary") or {}
+        t_sol = self.db.query_solar_total(pending_today=pending_for_today, today_str=today_str).get("summary") or {}
+
+        m_vc = self.db.query_vitocal_month(cur_ym).get("summary") or {}
+        y_vc = self.db.query_vitocal_year(cur_yr).get("summary") or {}
+        t_vc = self.db.query_vitocal_total().get("summary") or {}
+
+        def _cycles(dis_kwh: Any) -> float | None:
+            v = _f(dis_kwh, 2)
+            return round(v / 20.48, 1) if (v is not None and v >= 0) else None
+
+        def _pack_kpi(
+            lbl: str,
+            s: dict[str, Any],
+            vc_kwh: Any,
+            *,
+            forecast_kwh: Any = None,
+        ) -> dict[str, Any]:
+            return {
+                "label": lbl,
+                "pv_kwh": _f(s.get("pv_kwh"), 2),
+                "export_kwh": _f(s.get("grid_export_kwh"), 1),
+                "forecast_kwh": _f(forecast_kwh, 1),
+                "revenue_eur": _f(s.get("revenue_eur"), 2),
+                "autarky_pct": _f(s.get("autarky_pct"), 1),
+                "batt_charge_kwh": _f(s.get("batt_charge_kwh"), 1),
+                "batt_discharge_kwh": _f(s.get("batt_discharge_kwh"), 1),
+                "batt_cycles": _cycles(s.get("batt_discharge_kwh")),
+                "ev_kwh": _f(s.get("ev_kwh"), 1),
+                "vitocal_kwh": _f(vc_kwh, 1),
+            }
+
+        live_kpis = {
+            "day": _pack_kpi("heute", td, td.get("vitocal_kwh"), forecast_kwh=td.get("forecast_today_kwh")),
+            "month": _pack_kpi(m_lbl, m_sol, m_vc.get("elec_total_kwh")),
+            "year": _pack_kpi(cur_yr, y_sol, y_vc.get("elec_total_kwh")),
+            "total": _pack_kpi("Gesamt", t_sol, t_vc.get("elec_total_kwh")),
+        }
+
         return {
             "range": rk,
             "ref_date": ref_date or today_str,
             "live": live,
+            "live_kpis": live_kpis,
             "history": history,
             "consumer_mix": consumer_mix,
             "wallbox_sessions": wallbox_sessions,
