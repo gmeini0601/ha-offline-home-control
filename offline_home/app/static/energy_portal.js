@@ -913,18 +913,35 @@
     } else if (typeof energy.pv_w === "number") {
       lv.pv.total_w = Math.max(0, Math.round(energy.pv_w));
     }
-    if (typeof energy.load_w === "number") lv.load.total_w = Math.max(0, Math.round(energy.load_w));
     if (typeof energy.grid_w === "number") {
       lv.grid.net_w = Math.round(energy.grid_w);
       lv.grid.import_w = Math.max(0, Math.round(energy.grid_w));
       lv.grid.export_w = Math.max(0, Math.round(-energy.grid_w));
     }
     if (typeof energy.battery_w === "number") {
-      lv.battery.power_w = Math.round(energy.battery_w);
-      lv.battery.charging_w = Math.max(0, Math.round(-energy.battery_w));
-      lv.battery.discharging_w = Math.max(0, Math.round(energy.battery_w));
+      lv.battery.net_w = Math.round(energy.battery_w);
+      lv.battery.charge_w = Math.max(0, Math.round(-energy.battery_w));
+      lv.battery.discharge_w = Math.max(0, Math.round(energy.battery_w));
     }
     if (typeof energy.battery_soc === "number") lv.battery.soc_pct = energy.battery_soc;
+    const knownConsumers =
+      Math.max(0, Number(lv.load.vitocal_w || 0)) +
+      Math.max(0, Number(lv.load.wattpilot_1_w || 0)) +
+      Math.max(0, Number(lv.load.wattpilot_2_w || 0));
+    if (typeof energy.load_w === "number") {
+      lv.load.total_w = Math.max(knownConsumers, Math.round(energy.load_w));
+    }
+    lv.load.rest_house_w = Math.max(0, Math.round(Number(lv.load.total_w || 0) - knownConsumers));
+    if (lv.live_ratios) {
+      const loadW = Number(lv.load.total_w || 0);
+      const impW = Number(lv.grid.import_w || 0);
+      lv.live_ratios.autarky_pct =
+        loadW > 5
+          ? Math.round(Math.max(0, Math.min(100, (1 - impW / loadW) * 100)) * 10) / 10
+          : Number(lv.pv.total_w || 0) > 0
+            ? 100
+            : 0;
+    }
     const flowEl = elBody.querySelector("[data-ep-flow-container]");
     if (flowEl) {
       flowEl.innerHTML = renderSolarFlowSvg(lv);

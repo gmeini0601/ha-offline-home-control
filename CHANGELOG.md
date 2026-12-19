@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.48.4
+- **Fix flackernder Hausverbrauch, Stromnetz & Vitocal-Balken im Live-Energiefluss (`energy_portal.py`, `energy_portal.js`):**
+  - `extract_solar_live_flow()` berechnet `load_w` nun stets physikalisch konsistent (`PV gesamt + Netz + Batterie`, mindestens Summe bekannter Verbraucher), da `sensor.solarnet_leistung_verbrauch` bei aktivem Symo-AC-Überschuss `0 W` meldete (was den Vitocal-Balken auf `100 %` springen ließ).
+  - Bevorzugt frische lokale Fronius-Site-Daten (`latest_energy`, `< 25 s`), damit `/api/energy/solar` und WebSocket `energy_update` exakt dieselbe Quelle nutzen (kein Ping-Pong mehr zwischen HA-Poll und lokalem Fronius-WS).
+  - `onEnergyPortalWsTick()` aktualisiert nun auch `battery.charge_w`/`discharge_w`/`net_w`, `load.rest_house_w` und `live_ratios.autarky_pct` synchron.
+
 ## 1.48.3
 - **Fix springende PV-Leistungsanzeige im Live-Energiefluss (`controllers.py`, `energy_portal.js`):** Bei parallelem Polling von Fronius GEN24 und Fronius Symo 12.5 (inkl. WLAN-Doppelgänger) überschrieben die WebSocket-`energy_update`-Ticks zuvor abwechselnd die Gesamt-PV-Leistung mit dem Einzelwert von GEN24 (~200 W) bzw. Symo (~400 W). `_merge_fronius_site_energy()` aggregiert nun GEN24 + Symo (dedupliziert per `max()`) konsistent inkl. korrigierter `load_w`-Bilanz und synchronisiert `gen24_w`, `symo_w`, `total_w` und `battery_w` atomar in `onEnergyPortalWsTick`.
 

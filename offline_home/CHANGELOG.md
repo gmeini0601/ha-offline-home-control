@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.48.4
+- **Fix flackernder Hausverbrauch, Stromnetz & Vitocal-Balken (`energy_portal.py`, `energy_portal.js`):** Physikalische Hausverbrauchs-Bilanz (`PV + Netz + Batterie`, ignoriert das `0 W`-Artefakt von `sensor.solarnet_leistung_verbrauch` bei Symo-Überschuss), einheitliche Datenquelle zwischen `/api/energy/solar` und WebSocket `energy_update` sowie synchrones Update von BYD `charge_w`/`discharge_w`, `rest_house_w` und Autarkie.
+
 ## 1.48.3
 - **Fix springende PV-Anzeige im Live-Energiefluss (`controllers.py`, `energy_portal.js`):** GEN24- und Symo-12.5-Werte werden vor dem WebSocket-`energy_update`-Broadcast sauber zu `pv_w = gen24_w + symo_w` (ohne Doppelzählung eines WLAN-Doppelgängers) inkl. korrektem Hausverbrauch zusammengeführt, sodass die PV-Anzeige nicht mehr alle paar Sekunden zwischen Einzel- und Gesamtleistung springt.
 

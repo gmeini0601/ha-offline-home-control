@@ -86,45 +86,74 @@ def extract_solar_live_flow(
     """Build 5-node live Solar.web energy flow + today counters from 100 % local Fronius/HA states."""
     le = latest_energy if isinstance(latest_energy, dict) else {}
 
-    # 1) PV Total (22 kWp: GEN24 10 kW + Symo 12 kW)
-    pv_total_w = _st_float(state_map, "sensor.solarnet_pv_leistung_gesamt_echtzeit", 0)
-    gen24_pv_w = _st_float(state_map, "sensor.solarnet_pv_leistung", 0)
-    if gen24_pv_w is None:
+    # Check if local Fronius site telemetry (combined GEN24 + Symo from ControllerManager) is fresh (< 25s)
+    le_fresh = False
+    if le and le.get("updated_at") and le.get("grid_w") is not None:
+        try:
+            le_ts = datetime.fromisoformat(str(le["updated_at"]).replace("Z", "+00:00"))
+            le_fresh = (datetime.now(timezone.utc) - le_ts.astimezone(timezone.utc)).total_seconds() <= 25.0
+        except Exception:
+            le_fresh = False
+
+    # 1) PV Total (21.89 kWp: GEN24 10 kW + Symo 12.5 kW)
+    ha_gen24_w = _st_float(state_map, "sensor.solarnet_pv_leistung", 0)
+    if ha_gen24_w is None:
         m1 = _st_float(state_map, "sensor.heizungskeller_gemeinholzer_mppt_1_dc_leistung", 0) or 0.0
         m2 = _st_float(state_map, "sensor.heizungskeller_gemeinholzer_mppt_2_dc_leistung", 0) or 0.0
-        gen24_pv_w = round(m1 + m2, 0)
-    symo_raw = _st_float(state_map, "sensor.solarnet_pv_leistung_2", 0)
-    symo_online = symo_raw is not None
-    symo_pv_w = symo_raw if symo_raw is not None else 0.0
-    if pv_total_w is None:
-        pv_total_w = _f(le.get("pv_w"), 0)
-    if pv_total_w is None:
-        pv_total_w = round((gen24_pv_w or 0.0) + symo_pv_w, 0)
+        ha_gen24_w = round(m1 + m2, 0)
+    ha_symo_raw = _st_float(state_map, "sensor.solarnet_pv_leistung_2", 0)
+    ha_pv_total = _st_float(state_map, "sensor.solarnet_pv_leistung_gesamt_echtzeit", 0)
+
+    if le_fresh and isinstance(le.get("gen24_w"), (int, float)) and isinstance(le.get("symo_w"), (int, float)):
+        gen24_pv_w = round(max(0.0, float(le["gen24_w"])), 0)
+        symo_pv_w = round(max(0.0, float(le["symo_w"])), 0)
+        symo_online = (symo_pv_w > 0) or (ha_symo_raw is not None)
+        pv_total_w = round(gen24_pv_w + symo_pv_w, 0)
+    else:
+        gen24_pv_w = round(max(0.0, float(ha_gen24_w or 0.0)), 0)
+        symo_online = ha_symo_raw is not None
+        symo_pv_w = round(max(0.0, float(ha_symo_raw or 0.0)), 0)
+        if ha_pv_total is not None and ha_pv_total >= max(gen24_pv_w, symo_pv_w):
+            pv_total_w = round(max(0.0, float(ha_pv_total)), 0)
+        elif _f(le.get("pv_w"), 0) is not None:
+            pv_total_w = round(max(0.0, float(_f(le.get("pv_w"), 0) or 0.0)), 0)
+        else:
+            pv_total_w = round(gen24_pv_w + symo_pv_w, 0)
     pv_total_w = max(0.0, float(pv_total_w))
 
     # 2) Public Grid (+ = import from grid, - = export to grid)
-    grid_w = _st_float(state_map, "sensor.smart_meter_ts_65a_3_wirkleistung", 0)
-    if grid_w is None:
-        grid_w = _st_float(state_map, "sensor.solarnet_leistung_vom_netz", 0)
-    if grid_w is None:
-        grid_w = _f(le.get("grid_w"), 0) or 0.0
+    if le_fresh and isinstance(le.get("grid_w"), (int, float)):
+        grid_w = round(float(le["grid_w"]), 0)
+    else:
+        grid_w = _st_float(state_map, "sensor.smart_meter_ts_65a_3_wirkleistung", 0)
+        if grid_w is None:
+            grid_w = _st_float(state_map, "sensor.solarnet_leistung_vom_netz", 0)
+        if grid_w is None:
+            grid_w = _f(le.get("grid_w"), 0) or 0.0
     grid_import_w = round(max(0.0, grid_w), 0)
     grid_export_w = round(max(0.0, -grid_w), 0)
     grid_freq_hz = _st_float(state_map, "sensor.smart_meter_ts_65a_3_netzfrequenz", 2)
 
-    # 3) BYD HVS 20.48 kWh (+ = discharging or charging? Normalize explicitly via SolarNet charge/discharge!)
-    byd_soc = _st_float(state_map, "sensor.byd_battery_box_premium_hv_ladezustand", 1)
+    # 3) BYD HVS 20.48 kWh (Fronius convention: negative battery_w = charging, positive = discharging)
+    byd_soc = _f(le.get("battery_soc"), 1) if (le_fresh and le.get("battery_soc") is not None) else None
+    if byd_soc is None:
+        byd_soc = _st_float(state_map, "sensor.byd_battery_box_premium_hv_ladezustand", 1)
     if byd_soc is None:
         byd_soc = _f(le.get("battery_soc"), 1)
-    batt_charge_w = _st_float(state_map, "sensor.solarnet_ladeleistung", 0)
-    batt_discharge_w = _st_float(state_map, "sensor.solarnet_entladeleistung", 0)
-    if batt_charge_w is None or batt_discharge_w is None:
-        raw_p = _st_float(state_map, "sensor.solarnet_leistung_speicher", 0)
-        if raw_p is None:
-            raw_p = _f(le.get("battery_w"), 0) or 0.0
-        # Fronius SolarAPI convention: negative P_Akku = charging, positive = discharging
+
+    if le_fresh and isinstance(le.get("battery_w"), (int, float)):
+        raw_p = float(le["battery_w"])
         batt_charge_w = round(max(0.0, -raw_p), 0)
         batt_discharge_w = round(max(0.0, raw_p), 0)
+    else:
+        batt_charge_w = _st_float(state_map, "sensor.solarnet_ladeleistung", 0)
+        batt_discharge_w = _st_float(state_map, "sensor.solarnet_entladeleistung", 0)
+        if batt_charge_w is None or batt_discharge_w is None:
+            raw_p = _st_float(state_map, "sensor.solarnet_leistung_speicher", 0)
+            if raw_p is None:
+                raw_p = _f(le.get("battery_w"), 0) or 0.0
+            batt_charge_w = round(max(0.0, -raw_p), 0)
+            batt_discharge_w = round(max(0.0, raw_p), 0)
     batt_charge_w = max(0.0, float(batt_charge_w or 0.0))
     batt_discharge_w = max(0.0, float(batt_discharge_w or 0.0))
     byd_temp_c = _st_float(state_map, "sensor.byd_battery_box_premium_hv_temperatur", 1)
@@ -132,19 +161,7 @@ def extract_solar_live_flow(
     byd_standby = str((state_map.get("binary_sensor.heizungskeller_solarnet_akku_standby") or {}).get("state") or "").lower() == "on"
     backup_mode = str((state_map.get("binary_sensor.heizungskeller_solarnet_backup_modus") or {}).get("state") or "").lower() == "on"
 
-    # 4) Total Home Load
-    load_w = _st_float(state_map, "sensor.solarnet_leistung_verbrauch", 0)
-    if load_w is None:
-        raw_l = _st_float(state_map, "sensor.solarnet_leistung_last", 0)
-        if raw_l is not None:
-            load_w = abs(raw_l)
-    if load_w is None:
-        load_w = _f(le.get("load_w"), 0)
-    if load_w is None:
-        load_w = max(0.0, pv_total_w + grid_import_w + batt_discharge_w - grid_export_w - batt_charge_w)
-    load_w = round(max(0.0, float(load_w)), 0)
-
-    # 5) Live Consumer Breakdown inside Home Load
+    # 4) Live Consumer Breakdown inside Home Load (compute before load_w so load_w >= known consumers)
     vitocal_w = _st_float(state_map, "sensor.e3_vitocal_16_vitocal_leistung_positiv", 0)
     if vitocal_w is None:
         sm2 = _st_float(state_map, "sensor.smart_meter_ts_65a_3_wirkleistung_2", 0)
@@ -163,7 +180,22 @@ def extract_solar_live_flow(
         wp2_w = _st_float(state_map, "sensor.wattpilot_2_charging_power", 0) or 0.0
     wp2_w = round(max(0.0, float(wp2_w or 0.0)), 0)
 
-    rest_house_w = round(max(0.0, load_w - vitocal_w - wp1_w - wp2_w), 0)
+    known_consumers_w = vitocal_w + wp1_w + wp2_w
+
+    # 5) Total Home Load: always use exact physical site balance (PV + Grid + Battery),
+    # because Fronius GEN24's sensor.solarnet_leistung_verbrauch drops to 0 W whenever Symo AC surplus > house load.
+    calc_load_w = max(0.0, pv_total_w + grid_import_w + batt_discharge_w - grid_export_w - batt_charge_w)
+    if calc_load_w > 0 or symo_pv_w > 0 or le_fresh:
+        load_w = max(calc_load_w, known_consumers_w)
+    else:
+        ha_load = _st_float(state_map, "sensor.solarnet_leistung_verbrauch", 0)
+        if ha_load is None or ha_load <= 0:
+            raw_l = _st_float(state_map, "sensor.solarnet_leistung_last", 0)
+            ha_load = abs(raw_l) if raw_l is not None else None
+        load_w = max(float(ha_load or 0.0), known_consumers_w)
+    load_w = round(max(0.0, float(load_w)), 0)
+
+    rest_house_w = round(max(0.0, load_w - known_consumers_w), 0)
 
     # Live Autarky & Self-consumption ratios
     autarky_live = (

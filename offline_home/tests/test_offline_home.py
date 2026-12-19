@@ -12286,6 +12286,41 @@ def test_v1483_fronius_multi_inverter_no_oscillation(tmp_path: Path) -> None:
     assert r4["load_w"] == 423.0
 
 
+def test_v1484_live_flow_physical_load_and_no_zero_flicker() -> None:
+    from datetime import datetime, timezone
+    from app.energy_portal import extract_solar_live_flow
+
+    # Simulates live Symo surplus where HA's sensor.solarnet_leistung_verbrauch erroneously reports 0 W
+    state_map = {
+        "sensor.solarnet_pv_leistung_gesamt_echtzeit": {"state": "1708"},
+        "sensor.solarnet_pv_leistung": {"state": "695"},
+        "sensor.solarnet_pv_leistung_2": {"state": "1069"},
+        "sensor.smart_meter_ts_65a_3_wirkleistung": {"state": "21"},
+        "sensor.solarnet_ladeleistung": {"state": "1279"},
+        "sensor.solarnet_entladeleistung": {"state": "0"},
+        "sensor.solarnet_leistung_verbrauch": {"state": "0"},
+        "sensor.e3_vitocal_16_vitocal_leistung_positiv": {"state": "18"},
+    }
+    fresh_le = {
+        "pv_w": 1764.0,
+        "gen24_w": 695.0,
+        "symo_w": 1069.0,
+        "grid_w": 21.0,
+        "battery_w": -1279.0,
+        "battery_soc": 73.0,
+        "load_w": 506.0,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    flow = extract_solar_live_flow(state_map, latest_energy=fresh_le)
+    assert flow["pv"]["total_w"] == 1764.0
+    assert flow["grid"]["import_w"] == 21.0
+    assert flow["battery"]["charge_w"] == 1279.0
+    assert flow["load"]["total_w"] == 506.0
+    assert flow["load"]["vitocal_w"] == 18.0
+    assert flow["load"]["rest_house_w"] == 488.0
+
+
+
 
 
 
