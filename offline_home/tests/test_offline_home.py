@@ -12247,6 +12247,46 @@ def test_v1482_chart_navigation_bounds() -> None:
     assert ".ep-date-nav .caretaker-mini-btn:disabled" in css
 
 
+def test_v1483_fronius_multi_inverter_no_oscillation(tmp_path: Path) -> None:
+    from app.controllers import ClientWSManager, DeviceControllerManager
+    from app.storage import Device, DeviceStore
+
+    store = DeviceStore(tmp_path / "devices.json")
+    mgr = DeviceControllerManager(store=store, ws_bridge=ClientWSManager(), ha_client=None)
+
+    gen24 = Device(id="gen24", ip="192.168.178.10", vendor="Fronius", type="fronius", name="Fronius Gen 24")
+    symo_lan = Device(id="symo1", ip="192.168.178.11", vendor="Fronius", type="fronius", name="Fronius Symo 12.5")
+    symo_wlan = Device(id="symo2", ip="192.168.178.12", vendor="Fronius", type="fronius", name="Symo WLan Doppelgänger")
+
+    e_gen24 = {"pv_w": 255.0, "grid_w": 22.0, "battery_w": -180.0, "battery_soc": 72.0, "load_w": 97.0}
+    e_symo = {"pv_w": 360.0, "grid_w": None, "battery_w": None, "battery_soc": None, "load_w": None}
+
+    r1 = mgr._merge_fronius_site_energy(gen24, e_gen24)
+    assert r1["pv_w"] == 255.0
+    assert r1["gen24_w"] == 255.0
+    assert r1["symo_w"] == 0.0
+
+    r2 = mgr._merge_fronius_site_energy(symo_lan, e_symo)
+    assert r2["pv_w"] == 615.0
+    assert r2["gen24_w"] == 255.0
+    assert r2["symo_w"] == 360.0
+    assert r2["load_w"] == 457.0  # 615 + 22 - 180
+    assert r2["battery_soc"] == 72.0
+
+    # WLAN duplicate must NOT double-count Symo!
+    r3 = mgr._merge_fronius_site_energy(symo_wlan, e_symo)
+    assert r3["pv_w"] == 615.0
+    assert r3["symo_w"] == 360.0
+
+    # Subsequent GEN24 poll must preserve Symo contribution (no drop back to 221 W!)
+    r4 = mgr._merge_fronius_site_energy(gen24, dict(e_gen24, pv_w=221.0))
+    assert r4["gen24_w"] == 221.0
+    assert r4["symo_w"] == 360.0
+    assert r4["pv_w"] == 581.0
+    assert r4["load_w"] == 423.0
+
+
+
 
 
 

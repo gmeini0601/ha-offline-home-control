@@ -1280,6 +1280,8 @@ class DeviceControllerManager:
         self._caretaker_task: asyncio.Task[None] | None = None
         self._running = False
         self.latest_energy: dict[str, Any] | None = None
+        self._fronius_hybrid_energy: dict[str, Any] | None = None
+        self._fronius_symo_pv_by_id: dict[str, float] = {}
         self.caretaker = CaretakerEngine(
             store_path=self.store.path.parent / "caretaker.json",
             device_store=self.store,
@@ -1550,6 +1552,51 @@ class DeviceControllerManager:
                     }
                 )
 
+    def _merge_fronius_site_energy(
+        self, device: Device, energy: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Aggregate hybrid (GEN24 + Smart Meter + BYD) and secondary Symo inverter into a consistent site snapshot.
+
+        Prevents alternating 200 W / 600 W oscillations when GEN24 and Symo (or its WLAN duplicate) are polled independently.
+        """
+        is_hybrid = (
+            energy.get("grid_w") is not None
+            or energy.get("battery_soc") is not None
+            or energy.get("battery_w") is not None
+            or "gen24" in str(device.name or "").lower()
+        )
+        if is_hybrid:
+            self._fronius_hybrid_energy = dict(energy)
+        else:
+            self._fronius_symo_pv_by_id[device.id] = max(0.0, float(energy.get("pv_w") or 0.0))
+
+        base = dict(self._fronius_hybrid_energy) if self._fronius_hybrid_energy else dict(energy)
+        gen24_w = (
+            max(0.0, float(self._fronius_hybrid_energy.get("pv_w") or 0.0))
+            if self._fronius_hybrid_energy
+            else 0.0
+        )
+        # Use max() across Symo entries so a LAN+WLAN duplicate of the same Symo is never double-counted
+        symo_w = max(self._fronius_symo_pv_by_id.values(), default=0.0)
+        if self._fronius_hybrid_energy:
+            total_pv_w = round(gen24_w + symo_w, 1)
+            base["gen24_w"] = round(gen24_w, 1)
+            base["symo_w"] = round(symo_w, 1)
+            base["pv_w"] = total_pv_w
+            grid_w = base.get("grid_w")
+            batt_w = base.get("battery_w")
+            if isinstance(grid_w, (int, float)):
+                base["load_w"] = max(
+                    0.0,
+                    round(total_pv_w + float(grid_w) + float(batt_w or 0.0), 1),
+                )
+        else:
+            base["gen24_w"] = 0.0
+            base["symo_w"] = round(symo_w, 1)
+            base["pv_w"] = round(symo_w, 1)
+        base["updated_at"] = utc_now_iso()
+        return base
+
     async def _poll_single_fronius(self, device: Device) -> None:
         if not self._http_session:
             return
@@ -1560,6 +1607,8 @@ class DeviceControllerManager:
                 url, timeout=aiohttp.ClientTimeout(total=2.5)
             ) as resp:
                 if resp.status != 200:
+                    if device.id in self._fronius_symo_pv_by_id:
+                        self._fronius_symo_pv_by_id[device.id] = 0.0
                     await self._clear_stale_sleeping_fronius_day_kwh(device)
                     return
                 data = await resp.json(content_type=None)
@@ -1579,19 +1628,23 @@ class DeviceControllerManager:
                             tracker=self._fronius_day_tracker,
                             ha_states=self._last_ha_states,
                         )
+                    site_energy = self._merge_fronius_site_energy(device, energy)
                     prev = self.latest_energy
                     energy_changed = (
                         prev is None
-                        or prev.get("pv_w") != energy.get("pv_w")
-                        or prev.get("load_w") != energy.get("load_w")
-                        or prev.get("grid_w") != energy.get("grid_w")
-                        or prev.get("battery_soc") != energy.get("battery_soc")
-                        or prev.get("backup_mode") != energy.get("backup_mode")
+                        or prev.get("pv_w") != site_energy.get("pv_w")
+                        or prev.get("gen24_w") != site_energy.get("gen24_w")
+                        or prev.get("symo_w") != site_energy.get("symo_w")
+                        or prev.get("load_w") != site_energy.get("load_w")
+                        or prev.get("grid_w") != site_energy.get("grid_w")
+                        or prev.get("battery_w") != site_energy.get("battery_w")
+                        or prev.get("battery_soc") != site_energy.get("battery_soc")
+                        or prev.get("backup_mode") != site_energy.get("backup_mode")
                     )
-                    self.latest_energy = energy
+                    self.latest_energy = site_energy
                     if energy_changed:
                         await self.ws_bridge.broadcast(
-                            {"type": "energy_update", "energy": energy}
+                            {"type": "energy_update", "energy": site_energy}
                         )
 
                     fronius_extra: dict[str, Any] = {

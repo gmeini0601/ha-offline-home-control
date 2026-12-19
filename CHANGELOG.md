@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.48.3
+- **Fix springende PV-Leistungsanzeige im Live-Energiefluss (`controllers.py`, `energy_portal.js`):** Bei parallelem Polling von Fronius GEN24 und Fronius Symo 12.5 (inkl. WLAN-Doppelgänger) überschrieben die WebSocket-`energy_update`-Ticks zuvor abwechselnd die Gesamt-PV-Leistung mit dem Einzelwert von GEN24 (~200 W) bzw. Symo (~400 W). `_merge_fronius_site_energy()` aggregiert nun GEN24 + Symo (dedupliziert per `max()`) konsistent inkl. korrigierter `load_w`-Bilanz und synchronisiert `gen24_w`, `symo_w`, `total_w` und `battery_w` atomar in `onEnergyPortalWsTick`.
+
 ## 1.48.2
 - **Chart-Datumsnavigation auf verfügbaren Datenbereich begrenzt (`energy_portal.js`, `styles.css`):** `◀`/`▶`-Buttons (inkl. Vollbild-Navigation & Zeit-Scrollen über Ränder) sowie Zeitraum-Wechsel (`Tag | Monat | Jahr`) in Solar.web- und ViCare-Klon stoppen nun sauber an **heute** (kein Blättern mehr in die Zukunft) und am **ältesten verfügbaren Datensatz** aus `db_stats` (z. B. `2022` bei Solar.web, `2024` bei ViCare); erreichte Grenzen werden optisch deaktiviert (`disabled`).
 

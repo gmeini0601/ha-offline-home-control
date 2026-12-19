@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.48.3
+- **Fix springende PV-Anzeige im Live-Energiefluss (`controllers.py`, `energy_portal.js`):** GEN24- und Symo-12.5-Werte werden vor dem WebSocket-`energy_update`-Broadcast sauber zu `pv_w = gen24_w + symo_w` (ohne Doppelzählung eines WLAN-Doppelgängers) inkl. korrektem Hausverbrauch zusammengeführt, sodass die PV-Anzeige nicht mehr alle paar Sekunden zwischen Einzel- und Gesamtleistung springt.
+
 ## 1.48.2
 - **Chart-Datumsnavigation begrenzt (`energy_portal.js`, `styles.css`):** `◀`/`▶` (inkl. Vollbild & Rand-Scrollen) und Zeitraum-Wechsel in Solar.web- & ViCare-Klon lassen sich nicht mehr in die Zukunft oder vor den ersten verfügbaren Datensatz (`db_stats`) schalten; Buttons an den Grenzen werden automatisch ausgegraut (`disabled`).
 
