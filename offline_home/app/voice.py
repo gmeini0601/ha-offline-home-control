@@ -64,6 +64,10 @@ _HA_SYSTEM_QUERY_RE = re.compile(
     r"\b(home\s*assistant|ha\s*server|cpu\s*temp\w*|datenbankgr(?:ö|oe)(?:ß|ss)e|systemstatus)\b",
     re.IGNORECASE,
 )
+_HA_SECURITY_QUERY_RE = re.compile(
+    r"\b(login[\s-]?versuch\w*|ip[\s-]?ban\w*|gesperrte\s+ip\w*|ip[\s-]?sperre\w*|scanner[\s-]?meld\w*|login[\s-]?abwehr)\b",
+    re.IGNORECASE,
+)
 _CARETAKER_QUERY_RE = re.compile(r"\b(hausmeister|anwesenheit|warnungen|befunde)\b", re.IGNORECASE)
 _NOTSTROM_QUERY_RE = re.compile(
     r"\b(notstrom\w*|ersatzstrom\w*|stromausfall|blackout|backup[\s-]?mode)\b",
@@ -512,6 +516,36 @@ def _answer_ha_system_query(devices: list[Device]) -> VoicePlan | None:
     return VoicePlan(intent="query", source="offline", reply=" · ".join(parts))
 
 
+def _answer_ha_security_query(devices: list[Device]) -> VoicePlan | None:
+    ha_dev = next((d for d in devices if d.type == "ha_system"), None)
+    if ha_dev is None:
+        return None
+    ex = ha_dev.extra or {}
+    real_cnt = int(ex.get("real_login_attempts_count") or 0)
+    scan_cnt = int(ex.get("scanner_attempts_count") or 0)
+    banned_cnt = int(ex.get("banned_ips_count") or 0)
+    ip_ban = ex.get("ip_ban_enabled")
+    thresh = ex.get("login_attempts_threshold")
+
+    parts: list[str] = []
+    if real_cnt > 0:
+        parts.append(f"Achtung: {real_cnt} echte Login-Versuche")
+    if scan_cnt > 0:
+        parts.append(f"{scan_cnt} Bot/Scanner-Anfragen")
+    if real_cnt == 0 and scan_cnt == 0:
+        parts.append("Keine fehlgeschlagenen Login-Versuche im aktuellen Log")
+
+    if ip_ban is False or (isinstance(thresh, int) and thresh < 1):
+        parts.append("IP-Ban ist deaktiviert (Schwelle -1)")
+    elif ip_ban is True and isinstance(thresh, int) and thresh >= 1:
+        parts.append(f"IP-Ban aktiv (ab {thresh} Fehlversuchen)")
+    elif ip_ban is True:
+        parts.append("IP-Ban aktiv")
+
+    parts.append(f"{banned_cnt} gesperrte IP{'s' if banned_cnt != 1 else ''}")
+    return VoicePlan(intent="query", source="offline", reply="HA-Sicherheit: " + " · ".join(parts) + ".")
+
+
 def _answer_notstrom_query(
     devices: list[Device],
     energy: dict[str, Any] | None = None,
@@ -904,6 +938,12 @@ def parse_voice_command_offline(
         if smoke_plan is not None:
             return smoke_plan
 
+    # 1C-0) Home Assistant security / IP-Ban / Login attempts queries
+    if _HA_SECURITY_QUERY_RE.search(raw) and not _SWITCH_IMPERATIVE_RE.search(raw) and _detect_action(raw) is None:
+        sec_plan = _answer_ha_security_query(devices)
+        if sec_plan is not None:
+            return sec_plan
+
     # 1C) Home Assistant server status queries ("Wie ist der Status von Home Assistant?")
     if _HA_SYSTEM_QUERY_RE.search(raw) and not _SWITCH_IMPERATIVE_RE.search(raw) and _detect_action(raw) is None:
         ha_plan = _answer_ha_system_query(devices)
@@ -1205,6 +1245,15 @@ _GEMINI_EXTRA_KEYS: tuple[str, ...] = (
     "unavailable_count",
     "entities_total",
     "addons_running",
+    "ip_ban_enabled",
+    "login_attempts_threshold",
+    "banned_ips_count",
+    "login_attempts_count",
+    "real_login_attempts_count",
+    "scanner_attempts_count",
+    "active_notifications_count",
+    "http_login_notification_active",
+    "auto_dismiss_scanners",
     "ok_count",
     "total_count",
     "alarm_count",

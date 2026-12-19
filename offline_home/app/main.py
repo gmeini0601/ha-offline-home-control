@@ -144,6 +144,15 @@ class EvComparisonConfigRequest(BaseModel):
     cost_mode: str = "opportunity"
 
 
+class HASecurityUnbanRequest(BaseModel):
+    ip: str
+    pin: str = ""
+
+
+class HASecurityConfigRequest(BaseModel):
+    auto_dismiss_scanners: bool = False
+
+
 class VitocalControlRequest(BaseModel):
     action: str
     value: Any = None
@@ -375,6 +384,7 @@ class AppRuntime:
             supervisor_token=settings.supervisor_token,
             supervisor_api_base=settings.supervisor_api_base,
             ha_config_dir=settings.ha_config_dir,
+            data_dir=settings.data_dir,
         )
         self.energy_portal = EnergyPortalManager(
             data_dir=settings.data_dir,
@@ -861,6 +871,42 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", **res}
+
+    @application.post("/api/ha-system/notifications/{notification_id}/dismiss")
+    async def ha_dismiss_notification_api(notification_id: str) -> dict[str, Any]:
+        try:
+            res = await runtime.ha_system.dismiss_notification(notification_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", **res}
+
+    @application.post("/api/ha-system/notifications/dismiss-login")
+    async def ha_dismiss_login_notifications_api() -> dict[str, Any]:
+        try:
+            res = await runtime.ha_system.dismiss_login_notifications()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", **res}
+
+    @application.post("/api/ha-system/security/unban")
+    async def ha_security_unban_api(body: HASecurityUnbanRequest) -> dict[str, Any]:
+        _verify_admin_pin_or_401(body.pin)
+        try:
+            res = await runtime.ha_system.unban_ip(body.ip)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"status": "ok", **res}
+
+    @application.post("/api/ha-system/security/config")
+    async def ha_security_config_api(body: HASecurityConfigRequest) -> dict[str, Any]:
+        res = await runtime.ha_system.set_security_config(
+            auto_dismiss_scanners=body.auto_dismiss_scanners
+        )
         return {"status": "ok", **res}
 
     @application.get("/api/energy")

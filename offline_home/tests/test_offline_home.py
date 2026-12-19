@@ -9787,6 +9787,7 @@ def test_caretaker_v1293_retention_stats_and_ga_footer_layout(tmp_path: Path) ->
 
 def test_help_registry_version_and_completeness() -> None:
     """Guard test: enforces that Help Registry, UI modals, config.yaml and docs stay in sync."""
+    import re
     from app import __version__
     from app.help_registry import (
         DEVICE_HELP,
@@ -11948,6 +11949,256 @@ def test_v147_collapsible_cards_and_period_bars() -> None:
         assert f'"{cid}"' in ep_js
     assert ".ep-coll-card" in css
     assert ".ep-coll-summary" in css
+
+
+@pytest.mark.asyncio
+async def test_v148_ha_security_and_login_defense(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from app.ha_system import (
+        HASystemManager,
+        _read_http_ban_config,
+        _read_ip_bans,
+        _remove_ip_from_bans_file,
+        build_ha_system_device,
+        classify_http_ban_url,
+        extract_ip_from_notification,
+        parse_http_ban_entries,
+        parse_system_log_entries,
+    )
+    from app.help_registry import DEVICE_HELP
+    from app.voice import parse_voice_command_offline
+
+    # 1. WS system_log/list parsing & http.ban classification
+    ws_logs = [
+        {
+            "name": "homeassistant.components.http.ban",
+            "message": [
+                "Login attempt or request with invalid authentication from 41.184.206.35.bc.googleusercontent.com (35.206.184.41). Requested URL: '/api/config'. (Mozilla/5.0 (compatible; Scanner/1.0))",
+                "Login attempt or request with invalid authentication from 41.184.206.35.bc.googleusercontent.com (35.206.184.41). Requested URL: '/media/test.mp4'. (curl/8.0)",
+            ],
+            "level": "WARNING",
+            "count": 4,
+            "timestamp": 1797670000.0,
+            "first_occurred": 1797660000.0,
+        },
+        {
+            "name": "homeassistant.components.http.ban",
+            "message": [
+                "Login attempt or request with invalid authentication from attacker.example.net (203.0.113.55). Requested URL: '/auth/login_flow/abc123'. (Mozilla/5.0)",
+            ],
+            "level": "WARNING",
+            "count": 2,
+            "timestamp": 1797671000.0,
+            "first_occurred": 1797670500.0,
+        },
+        {
+            "name": "homeassistant.components.recorder",
+            "message": ["DB timeout"],
+            "level": "ERROR",
+            "count": 1,
+            "timestamp": 1797671200.0,
+        },
+    ]
+
+    log_summary = parse_system_log_entries(ws_logs)
+    assert log_summary["error_count"] == 1
+    assert log_summary["warning_count"] == 6
+    assert len(log_summary["entries"]) == 3
+    assert log_summary["entries"][0]["source"] == "homeassistant.components.recorder"
+
+    attempts = parse_http_ban_entries(ws_logs)
+    assert len(attempts) == 3
+    assert classify_http_ban_url("/api/config") == "scanner"
+    assert classify_http_ban_url("/media/local/foo.mp4") == "scanner"
+    assert classify_http_ban_url("/auth/login_flow/xyz") == "real_login"
+    assert classify_http_ban_url("/auth/token") == "real_login"
+
+    by_ip = {}
+    for a in attempts:
+        by_ip.setdefault(a["ip"], []).append(a)
+    assert all(a["classification"] == "scanner" for a in by_ip["35.206.184.41"])
+    assert by_ip["35.206.184.41"][0]["hostname"] == "41.184.206.35.bc.googleusercontent.com"
+    assert by_ip["203.0.113.55"][0]["classification"] == "real_login"
+    assert by_ip["203.0.113.55"][0]["requested_url"] == "/auth/login_flow/abc123"
+
+    assert (
+        extract_ip_from_notification(
+            "Login attempt or request with invalid authentication from 41.184.206.35.bc.googleusercontent.com (35.206.184.41). See the log for details."
+        )
+        == "35.206.184.41"
+    )
+
+    # 2. .storage/http + configuration.yaml fallback + ip_bans.yaml read/remove
+    ha_cfg = tmp_path / "ha_config"
+    (ha_cfg / ".storage").mkdir(parents=True)
+    (ha_cfg / ".storage" / "http").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "key": "http",
+                "data": {"ip_ban_enabled": True, "login_attempts_threshold": -1},
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = _read_http_ban_config(ha_cfg)
+    assert cfg["source"] == "storage"
+    assert cfg["ip_ban_enabled"] is True
+    assert cfg["login_attempts_threshold"] == -1
+    assert cfg["ban_inactive_warning"] is True
+
+    # Fallback to configuration.yaml when .storage/http is absent
+    ha_cfg_yaml = tmp_path / "ha_config_yaml"
+    ha_cfg_yaml.mkdir()
+    (ha_cfg_yaml / "configuration.yaml").write_text(
+        "http:\n  ip_ban_enabled: true\n  login_attempts_threshold: 5\n",
+        encoding="utf-8",
+    )
+    cfg_yaml = _read_http_ban_config(ha_cfg_yaml)
+    assert cfg_yaml["source"] == "yaml"
+    assert cfg_yaml["ban_inactive_warning"] is False
+    assert cfg_yaml["login_attempts_threshold"] == 5
+
+    bans_file = ha_cfg / "ip_bans.yaml"
+    bans_file.write_text(
+        "198.51.100.10:\n  banned_at: '2026-12-18T12:00:00+00:00'\n"
+        "203.0.113.77:\n  banned_at: '2026-12-19T08:30:00+00:00'\n",
+        encoding="utf-8",
+    )
+    bans = _read_ip_bans(ha_cfg)
+    assert {b["ip"] for b in bans} == {"198.51.100.10", "203.0.113.77"}
+    assert _remove_ip_from_bans_file(ha_cfg, "198.51.100.10") is True
+    assert _remove_ip_from_bans_file(ha_cfg, "198.51.100.10") is False
+    assert [b["ip"] for b in _read_ip_bans(ha_cfg)] == ["203.0.113.77"]
+
+    # 3. API routes, PIN protection, and fail-safe auto_dismiss_scanners
+    settings = AppSettings(
+        data_dir=tmp_path / "data",
+        devices_file=tmp_path / "data" / "devices.json",
+        subnet="192.168.178.0/24",
+        scan_timeout=0.5,
+        gen1_poll_interval=60,
+        fronius_poll_interval=60,
+        admin_pin="0601",
+        supervisor_token="test-token",
+        supervisor_api_base="http://127.0.0.1:1/api",
+        ha_config_dir=ha_cfg,
+        arp_table_path=tmp_path / "arp",
+    )
+    app = create_app(settings)
+    rt = app.state.runtime
+    rt.store.load_sync()
+
+    dismissed: list[str] = []
+
+    async def _fake_call_service(session, domain: str, service: str, data: dict, *, timeout: float = 5.0) -> bool:
+        if domain == "persistent_notification" and service == "dismiss":
+            dismissed.append(str(data.get("notification_id") or ""))
+            return True
+        return True
+
+    # Scenario A: scanner IP -> auto-dismiss triggers when enabled
+    scanner_notifs = [
+        {
+            "notification_id": "http-login",
+            "title": "Login attempt failed",
+            "message": "Login attempt or request with invalid authentication from 41.184.206.35.bc.googleusercontent.com (35.206.184.41). See the log for details.",
+            "created_at": "2026-12-19T06:00:00+00:00",
+        }
+    ]
+    scanner_logs = [ws_logs[0]]
+
+    async def _fake_ws_batch_scanner(commands, *, timeout: float = 8.0):
+        return [scanner_logs, scanner_notifs]
+
+    monkeypatch.setattr(rt.ha_client, "call_service", _fake_call_service)
+    monkeypatch.setattr(rt.ha_client, "ws_batch", _fake_ws_batch_scanner)
+
+    # Default OFF: must NOT auto-dismiss
+    await rt.ha_system.refresh()
+    assert dismissed == []
+    assert len(rt.ha_system.latest_status["security"]["notifications"]) == 1
+
+    # Enable auto_dismiss_scanners -> MUST auto-dismiss scanner http-login
+    await rt.ha_system.set_security_config(auto_dismiss_scanners=True)
+    await rt.ha_system.refresh()
+    assert dismissed == ["http-login"]
+    assert rt.ha_system.latest_status["security"]["notifications"] == []
+    assert any(
+        ev.get("action") == "auto_dismiss"
+        for ev in rt.ha_system.latest_status["security"]["activity_log"]
+    )
+
+    # Scenario B: real_login IP -> MUST NEVER auto-dismiss even when enabled!
+    dismissed.clear()
+    real_login_notifs = [
+        {
+            "notification_id": "http-login",
+            "title": "Login attempt failed",
+            "message": "Login attempt or request with invalid authentication from attacker.example.net (203.0.113.55). See the log for details.",
+            "created_at": "2026-12-19T07:00:00+00:00",
+        }
+    ]
+
+    async def _fake_ws_batch_real_login(commands, *, timeout: float = 8.0):
+        return [[ws_logs[1]], real_login_notifs]
+
+    monkeypatch.setattr(rt.ha_client, "ws_batch", _fake_ws_batch_real_login)
+    await rt.ha_system.refresh()
+    assert dismissed == []
+    assert len(rt.ha_system.latest_status["security"]["notifications"]) == 1
+
+    # HTTP endpoints + PIN protection
+    with TestClient(app) as client:
+        # Wrong PIN -> 401
+        r_bad = client.post(
+            "/api/ha-system/security/unban",
+            json={"ip": "203.0.113.77", "pin": "9999"},
+        )
+        assert r_bad.status_code == 401
+
+        # Correct PIN -> 200 & removed from ip_bans.yaml
+        r_ok = client.post(
+            "/api/ha-system/security/unban",
+            json={"ip": "203.0.113.77", "pin": "0601"},
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.json()["ok"] is True
+        assert _read_ip_bans(ha_cfg) == []
+
+        # Toggle config off
+        r_cfg = client.post(
+            "/api/ha-system/security/config",
+            json={"auto_dismiss_scanners": False},
+        )
+        assert r_cfg.status_code == 200
+        assert r_cfg.json()["auto_dismiss_scanners"] is False
+
+        # Manual dismiss notification
+        r_dis = client.post("/api/ha-system/notifications/http-login/dismiss")
+        assert r_dis.status_code == 200
+        assert "http-login" in dismissed
+
+    # 4. Voice offline parser & help_registry / frontend markers
+    ha_dev = build_ha_system_device(rt.ha_system.latest_status)
+    res_login = parse_voice_command_offline("Gab es Login-Versuche?", [ha_dev])
+    assert "Login" in res_login.reply or "Scanner" in res_login.reply
+    res_ban = parse_voice_command_offline("Ist IP-Ban aktiv?", [ha_dev])
+    assert "IP-Ban" in res_ban.reply
+
+    assert "login" in DEVICE_HELP["ha_system"]["keywords"]
+    assert "ip-ban" in DEVICE_HELP["ha_system"]["keywords"]
+
+    root = Path(__file__).resolve().parents[1]
+    app_js = (root / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    css = (root / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    assert "Sicherheit &amp; Login-Abwehr" in app_js
+    assert "dismiss-notif" in app_js
+    assert "unban-ip" in app_js
+    assert ".ha-sec-badge" in css
+
 
 
 

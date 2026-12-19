@@ -558,6 +558,14 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
             "konfiguration",
             "datenbank",
             "duckdns",
+            "login",
+            "scanner",
+            "bot",
+            "ip-ban",
+            "ip_ban",
+            "sicherheit",
+            "benachrichtigung",
+            "entsperren",
         ],
         "blocks": [
             {
@@ -566,6 +574,15 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
                     "<strong>Live-Werte:</strong> Zeigt CPU-, RAM- und Speicherauslastung, CPU-Temperatur, Server-Laufzeit sowie die Größe der Datenbank (<code>home-assistant_v2.db</code>).",
                     "<strong>Entitäten-Check:</strong> Listet nicht erreichbare Entitäten (<code>unavailable</code>) übersichtlich auf, um ausgefallene Sensoren schnell zu finden.",
                     "<strong>Weboberfläche ↗:</strong> Öffnet deine Home-Assistant-Oberfläche direkt über <code>https://gmeini-ha.duckdns.org/</code> (auch per kleinem Button direkt auf der Kachel).",
+                ],
+            },
+            {
+                "heading": "🛡️ Sicherheit & Login-Abwehr",
+                "items": [
+                    "<strong>Aktive HA-Benachrichtigungen:</strong> Lädt offene <code>persistent_notification</code>-Meldungen (inkl. <em>Login attempt failed</em>) direkt per WebSocket und erlaubt das einzelne Quittieren oder <em>Alle Login-Meldungen löschen</em>.",
+                    "<strong>Scanner vs. echter Login-Versuch:</strong> Wertet <code>homeassistant.components.http.ban</code>-Einträge mit IP, Hostname, aufgerufener URL, User-Agent, Anzahl und Zeitstempel aus und trennt eindeutig zwischen <em>🤖 Bot/Scanner</em> (z. B. <code>/api/</code>, <code>/api/config</code>, <code>/media/...</code>) und <em>🚨 Echter Login-Versuch</em> (<code>/auth/login_flow</code>, <code>/auth/token</code>).",
+                    "<strong>IP-Ban-Status &amp; <code>ip_bans.yaml</code>:</strong> Liest <code>ip_ban_enabled</code> und <code>login_attempts_threshold</code> aus <code>/config/.storage/http</code> (Fallback <code>configuration.yaml</code>), warnt bei deaktivierter Sperre (<code>-1</code>) und ermöglicht das <strong>Entsperren (🔒 Admin-PIN)</strong> einzelner IPs direkt aus <code>ip_bans.yaml</code> (inkl. Hinweis auf Core-Neustart).",
+                    "<strong>Optionaler Scanner-Komfort-Schalter (Standard AUS):</strong> Quittiert reine Bot-/Scanner-Meldungen (<code>http-login</code>) automatisch, wenn die zugehörige IP ausschließlich harmlose Scanner-Pfade und niemals <code>/auth/login_flow</code> aufgerufen hat — jeder Vorgang bleibt im lokalen Sicherheitsprotokoll nachvollziehbar.",
                 ],
             },
             {
@@ -594,14 +611,14 @@ DEVICE_HELP: dict[str, dict[str, Any]] = {
             {
                 "heading": "🩺 E · Diagnose & Logs",
                 "items": [
-                    "<strong>Fehler &amp; Warnungen:</strong> Zeigt die letzten 25 <code>ERROR</code>- und <code>WARNING</code>-Einträge aus dem Home-Assistant-Log.",
+                    "<strong>Fehler &amp; Warnungen:</strong> Zeigt die letzten 25 <code>ERROR</code>- und <code>WARNING</code>-Einträge direkt über Home Assistant WebSocket <code>system_log/list</code> (HA-2026.12-kompatibel).",
                     "<strong>Letzte Automationen:</strong> Zeigt die 10 zuletzt ausgelösten Automationen mit Zeitstempel.",
                 ],
             },
         ],
         "warning": (
-            "<strong>🔒 Admin-PIN Schutz:</strong> Kritische Aktionen (Core-Neustart, Host-Neustart sowie "
-            "Add-on Stopp/Neustart) verlangen vor Ausführung eine Inline-Bestätigung und deine konfigurierte <code>admin_pin</code>."
+            "<strong>🔒 Admin-PIN Schutz:</strong> Kritische Aktionen (Core-Neustart, Host-Neustart, "
+            "Add-on Stopp/Neustart sowie IP-Entsperrung aus <code>ip_bans.yaml</code>) verlangen vor Ausführung eine Inline-Bestätigung und deine konfigurierte <code>admin_pin</code>."
         ),
     },
     "fronius_symo": {

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.48.0
+- **🛡️ Sicherheit & Login-Abwehr in der Home-Assistant-Server-Kachel (`ha_client.py`, `ha_system.py`, `main.py`, `voice.py`, `caretaker.py`, `app.js`, `styles.css`, `help_registry.py`):**
+  - **HA-2026.12 Error-Log-Fix:** `HASystemManager` liest System-Logs nun primär über Home Assistant WebSocket `system_log/list` (mit Fallback auf `/error_log`), wodurch Fehler, Warnungen und `homeassistant.components.http.ban`-Einträge unter HA 2026.12 wieder zuverlässig geladen werden.
+  - **Aktive HA-Benachrichtigungen & Login-/Scanner-Klassifikation:** Lädt offene `persistent_notification`-Meldungen per WebSocket (`persistent_notification/get`, inkl. `http-login`), bietet *„Quittieren“* und *„Alle Login-Meldungen löschen“* (`POST /api/ha-system/notifications/{id}/dismiss`, `POST /api/ha-system/notifications/dismiss-login`) und trennt `http.ban`-Einträge nach IP, Hostname, URL, User-Agent, Anzahl & Zeitstempel eindeutig in **🤖 Bot/Scanner** (`/api/`, `/api/config`, `/media/...`) vs. **🚨 Echter Login-Versuch** (`/auth/login_flow`, `/auth/token`).
+  - **IP-Ban-Status & `ip_bans.yaml`-Verwaltung (HA 2026.12 kompatibel):** Liest `ip_ban_enabled` und `login_attempts_threshold` aus `/config/.storage/http` (Fallback `configuration.yaml`), warnt deutlich bei deaktivierter Sperre (`-1`, inkl. Pfadhinweis *Einstellungen → System → Netzwerk → HTTP-Server*), listet gesperrte IPs aus `/config/ip_bans.yaml` und bietet ein Admin-PIN-geschütztes **„🔒 Entsperren“** (`POST /api/ha-system/security/unban`) inkl. Core-Neustart-Hinweis.
+  - **Optionaler Scanner-Komfort-Schalter (Standard AUS):** *„Reine Bot-/Scanner-Meldungen (`http-login`) automatisch quittieren“* (`POST /api/ha-system/security/config`) schließt `http-login` fail-safe nur bei positivem Scanner-Match ohne `/auth/login_flow`-Versuch und protokolliert jeden Vorgang lokal in `/data/ha_security.json`.
+  - **Offline Home KI & Hausmeister:** Offline-Sprachfragen wie *„Gab es Login-Versuche?“* oder *„Ist IP-Ban aktiv?“* sowie Gemini-Kontext und Hausmeister-Tagesbericht (bei echten Login-Versuchen oder gesperrten IPs) integriert.
+
 ## 1.47.0
 - **⊟ Alle 14 Kacheln im Solar.web- & ViCare-Klon einzeln einklappbar & persistent (`energy_portal.js`, `styles.css`, `help_registry.py`):**
   - Jede einzelne Kachel im Solar.web-Klon (`Live-Energiefluss`, `Energie-Archiv & Diagramme`, `Stromherkunft nach Verbraucher`, `Solar-BEV vs. Diesel/Benzin`, `Ladehistorie Wattpilot 1 & 2`, `Google-Drive-Sicherung`) und im ViCare-Klon (`Vitocal Live-Status`, `Schnellsteuerung`, `Smarte Warmwasser-Automatik`, `Wochen-Zeitprogramme`, `Heizungs-Archiv & Berichte`, `Solarthermie`, `Stromherkunft Heizung`, `Google-Drive-Sicherung`) lässt sich per Tippen auf die Kopfzeile ein- und ausklappen.

@@ -3894,6 +3894,21 @@ def _build_deterministic_report(
     lines.append(
         f"Anwesenheit: {kpis['presence_text']} · Kamera-Clips heute: {recordings_today}"
     )
+    ha_sys = next((d for d in devices if d.type == "ha_system"), None)
+    if ha_sys and isinstance(ha_sys.extra, dict):
+        ex = ha_sys.extra
+        real_logins = int(ex.get("real_login_attempts_count") or 0)
+        scanners = int(ex.get("scanner_attempts_count") or 0)
+        banned_cnt = int(ex.get("banned_ips_count") or 0)
+        if real_logins > 0 or banned_cnt > 0:
+            sec_parts = []
+            if real_logins > 0:
+                sec_parts.append(f"{real_logins} echte Login-Versuche")
+            if scanners > 0:
+                sec_parts.append(f"{scanners} Bot/Scanner")
+            if banned_cnt > 0:
+                sec_parts.append(f"{banned_cnt} gesperrte IPs")
+            lines.append("HA-Sicherheit: " + " · ".join(sec_parts))
     if alerts:
         lines.append(
             "Hinweise: " + " | ".join(f"{a['title']}: {a['message']}" for a in alerts[:5])

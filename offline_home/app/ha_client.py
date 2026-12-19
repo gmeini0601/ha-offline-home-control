@@ -1065,6 +1065,73 @@ class HomeAssistantClient:
             return False
         return True
 
+    async def ws_batch(
+        self,
+        commands: list[dict[str, Any]],
+        *,
+        timeout: float = 8.0,
+    ) -> list[Any] | None:
+        """Execute one or more Home Assistant WebSocket commands over a single connection.
+
+        Returns a list of `result` payloads (or `None` per failed command) aligned with
+        `commands`, or `None` if no WebSocket connection could be established.
+        """
+        if not self.enabled or not commands:
+            return None
+        import websockets
+
+        for ws_url in supervisor_ws_urls(self.api_base):
+            try:
+                async with websockets.connect(
+                    ws_url, open_timeout=timeout, close_timeout=2.0, max_size=16 * 1024 * 1024
+                ) as ws:
+                    first = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                    if first.get("type") != "auth_required":
+                        continue
+                    await ws.send(json.dumps({"type": "auth", "access_token": self.token}))
+                    auth_res = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                    if auth_res.get("type") != "auth_ok":
+                        continue
+
+                    pending_ids: dict[int, int] = {}
+                    for idx, cmd in enumerate(commands):
+                        req_id = idx + 1
+                        pending_ids[req_id] = idx
+                        msg = dict(cmd)
+                        msg["id"] = req_id
+                        await ws.send(json.dumps(msg))
+
+                    results: list[Any] = [None] * len(commands)
+                    remaining = set(pending_ids.keys())
+                    while remaining:
+                        reply = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                        rid = reply.get("id")
+                        if rid in remaining:
+                            remaining.discard(rid)
+                            if reply.get("success") is not False:
+                                results[pending_ids[rid]] = reply.get("result")
+                    return results
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("HA WebSocket-Batch über %s fehlgeschlagen: %s", ws_url, exc)
+                continue
+        return None
+
+    async def ws_call(
+        self,
+        msg_type: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        timeout: float = 8.0,
+    ) -> Any | None:
+        """Execute a single Home Assistant WebSocket command and return its result."""
+        cmd = dict(payload or {})
+        cmd["type"] = msg_type
+        res = await self.ws_batch([cmd], timeout=timeout)
+        if not res:
+            return None
+        return res[0]
+
+
 
 
 

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.48.0
+- **🛡️ Sicherheit & Login-Abwehr (Home-Assistant-Kachel) & HA-2026.12 Log-Fix:** Primäres Auslesen von `system_log/list` & `persistent_notification/get` per WebSocket, Anzeige & Quittieren aktiver HA-Benachrichtigungen (`http-login`), klare Trennung zwischen **🤖 Bot/Scanner** und **🚨 Echter Login-Versuch**, IP-Ban-Status aus `.storage/http` (inkl. Warnung bei `login_attempts_threshold: -1`), Admin-PIN-geschütztes Entsperren aus `ip_bans.yaml`, optionaler Scanner-Auto-Quittieren-Schalter (Standard AUS, lokales Protokoll) sowie Offline-Home-KI- & Hausmeister-Integration.
+
 ## 1.47.0
 - **⊟ Alle 14 Solar.web- & ViCare-Kacheln einzeln einklappbar (persistent pro Gerät):** Jede Kachel lässt sich per Kopfzeile ein-/ausklappen (inkl. 1-Zeilen-KPI-Vorschau, *Alle ein-/ausklappen*-Button und dauerhafter Speicherung im Browser `localStorage`). Jede zeitabhängige Kachel enthält zusätzlich die synchronisierte `Tag | Monat | Jahr | Gesamt`-Auswahl inkl. `◀ ▶`-Navigation.
 

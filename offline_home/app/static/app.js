@@ -6248,6 +6248,156 @@
         </details>`
       : "";
 
+    // ── S · Sicherheit & Login-Abwehr (v1.48.0) ──────────────────────────────
+    const sec = sys.security || {};
+    const httpBan = sec.http_ban || {};
+    const secNotifs = Array.isArray(sec.notifications) ? sec.notifications : [];
+    const secAttempts = Array.isArray(sec.login_attempts) ? sec.login_attempts : [];
+    const secBans = Array.isArray(sec.banned_ips) ? sec.banned_ips : [];
+    const secActLog = Array.isArray(sec.activity_log) ? sec.activity_log : [];
+    const autoDismissOn = Boolean(sec.auto_dismiss_scanners);
+    const isRo = document.body.classList.contains("family-mode");
+    const loginNotifs = secNotifs.filter((n) => n && n.is_http_login);
+    const realLoginCnt = secAttempts.filter((a) => a && a.classification === "real_login").length;
+    const scannerCnt = secAttempts.filter((a) => a && a.classification === "scanner").length;
+
+    const ipBanEnabled = httpBan.ip_ban_enabled;
+    const banThresh = httpBan.login_attempts_threshold;
+    const banActive = ipBanEnabled === true && typeof banThresh === "number" && banThresh >= 1;
+    const banPillHtml = banActive
+      ? `<span class="caretaker-pill is-ok">✅ IP-Ban aktiv (ab ${banThresh} Fehlversuchen)</span>`
+      : `<span class="caretaker-pill is-warn">⚠️ IP-Ban inaktiv (Schwelle ${banThresh ?? "–"})</span>`;
+
+    const banWarnHtml = httpBan.ban_inactive_warning
+      ? `<div class="ha-sec-warn-box">⚠️ ${escapeHtml(
+          httpBan.hint ||
+            "IP-Sperre ist deaktiviert (login_attempts_threshold = -1). Zum Aktivieren: Einstellungen → System → Netzwerk → HTTP-Server."
+        )}</div>`
+      : "";
+
+    const unbanRestartHtml =
+      haSystemLastResult && haSystemLastResult.restartRequired
+        ? `<div class="ha-sec-restart-box">
+             <span>🔄 ${escapeHtml(haSystemLastResult.message || "IP entfernt — HA-Core-Neustart nötig.")}</span>
+             <button type="button" class="ha-sys-mini-btn" data-ha-sys-action="restart-core" ${isBusy("restart-core") ? "disabled" : ""}>🔒 HA Core jetzt neu starten</button>
+           </div>`
+        : "";
+
+    const notifsListHtml = secNotifs.length
+      ? `<div class="ha-sec-list">
+          ${secNotifs
+            .map(
+              (n) => `
+            <div class="ha-sec-item">
+              <div class="ha-sec-item-head">
+                <strong>${n.is_http_login ? "🔔 " : "ℹ️ "}${escapeHtml(n.title || n.notification_id)}</strong>
+                ${
+                  !isRo
+                    ? `<button type="button" class="ha-sys-mini-btn" data-ha-sys-action="dismiss-notif" data-notif-id="${escapeHtml(n.notification_id)}" ${isBusy(`dismiss:${n.notification_id}`) ? "disabled" : ""}>✓ Quittieren</button>`
+                    : ""
+                }
+              </div>
+              <div class="ha-sec-meta">${escapeHtml(n.message || "")}</div>
+              ${n.created_at ? `<div class="ha-sec-meta" style="margin-top:2px">Erstellt: ${escapeHtml(String(n.created_at).slice(0, 19).replace("T", " "))}</div>` : ""}
+            </div>`
+            )
+            .join("")}
+        </div>`
+      : `<div class="ha-sec-meta" style="margin:4px 0 8px">✅ Keine aktiven Home-Assistant-Benachrichtigungen.</div>`;
+
+    const attemptsHtml = secAttempts.length
+      ? `<div class="ha-sec-list">
+          ${secAttempts
+            .map((a) => {
+              const isReal = a.classification === "real_login";
+              const badgeCls = isReal ? "is-login" : "is-scanner";
+              const badgeTxt = isReal ? "🚨 Echter Login-Versuch" : "🤖 Bot/Scanner";
+              const hostStr = a.hostname ? `${a.hostname} (${a.ip || "?"})` : (a.ip || "Unbekannte IP");
+              return `
+                <div class="ha-sec-item">
+                  <div class="ha-sec-item-head">
+                    <span class="ha-sec-badge ${badgeCls}">${badgeTxt}</span>
+                    <span class="ha-sec-meta">${escapeHtml(a.timestamp || "")}${a.group_count > 1 ? ` · ${a.group_count}× im Log` : ""}</span>
+                  </div>
+                  <div><strong>${escapeHtml(hostStr)}</strong> → <code>${escapeHtml(a.requested_url || "–")}</code></div>
+                  ${a.user_agent ? `<div class="ha-sec-meta" style="margin-top:2px">${escapeHtml(a.user_agent)}</div>` : ""}
+                </div>`;
+            })
+            .join("")}
+        </div>`
+      : `<div class="ha-sec-meta" style="margin:4px 0">Keine fehlgeschlagenen Login-/Scanner-Einträge im aktuellen System-Log.</div>`;
+
+    const bansHtml = secBans.length
+      ? `<div class="ha-sec-list">
+          ${secBans
+            .map(
+              (b) => `
+            <div class="ha-sec-item">
+              <div class="ha-sec-item-head">
+                <strong>🚫 ${escapeHtml(b.ip)}</strong>
+                ${
+                  !isRo
+                    ? `<button type="button" class="ha-sys-mini-btn is-danger" data-ha-sys-action="unban-ip" data-ban-ip="${escapeHtml(b.ip)}" ${isBusy(`unban:${b.ip}`) ? "disabled" : ""} title="Mit Admin-PIN aus ip_bans.yaml entfernen">🔒 Entsperren</button>`
+                    : ""
+                }
+              </div>
+              <div class="ha-sec-meta">Gesperrt am: ${escapeHtml(b.banned_at || "unbekannt")}</div>
+            </div>`
+            )
+            .join("")}
+        </div>`
+      : `<div class="ha-sec-meta" style="margin:4px 0">Keine gesperrten IPs in <code>ip_bans.yaml</code>.</div>`;
+
+    const actLogHtml = secActLog.length
+      ? `<details class="ha-sys-details" style="margin-top:6px">
+          <summary>Lokales Sicherheitsprotokoll (${secActLog.length})</summary>
+          <div class="ha-sec-list">
+            ${secActLog
+              .slice(0, 15)
+              .map(
+                (e) => `<div class="ha-sec-item"><div class="ha-sec-meta">${escapeHtml(e.timestamp || "")}</div><div>${escapeHtml(e.message || "")}</div></div>`
+              )
+              .join("")}
+          </div>
+        </details>`
+      : "";
+
+    const sectionSecurity = `
+      <section class="detail-section ha-sys-section">
+        <div class="ha-sys-section-title">🛡️ Sicherheit &amp; Login-Abwehr (${secNotifs.length} Meldung${secNotifs.length === 1 ? "" : "en"} · ${secBans.length} gesperrt)</div>
+        <div class="ha-sec-status-row">
+          ${banPillHtml}
+          <span class="caretaker-pill ${realLoginCnt > 0 ? "is-danger" : "is-neutral"}">${realLoginCnt} echte Logins · ${scannerCnt} Bot/Scanner</span>
+          ${
+            !isRo && loginNotifs.length > 0
+              ? `<button type="button" class="ha-sys-mini-btn" data-ha-sys-action="dismiss-login-notifs" ${isBusy("dismiss-login") ? "disabled" : ""}>🧹 Alle Login-Meldungen löschen</button>`
+              : ""
+          }
+        </div>
+        ${banWarnHtml}
+        ${unbanRestartHtml}
+        ${notifsListHtml}
+        <div class="ha-sec-toggle-row">
+          <div>
+            <strong>Reine Bot-/Scanner-Meldungen (<code>http-login</code>) automatisch quittieren</strong>
+            <div class="ha-sec-meta">Schließt <code>http-login</code> nur bei eindeutigen Scanner-Pfaden (nie bei <code>/auth/login_flow</code>) und protokolliert lokal.</div>
+          </div>
+          <button type="button" class="ha-sys-mini-btn ${autoDismissOn ? "is-ok" : ""}" data-ha-sys-action="toggle-auto-dismiss" data-next-val="${autoDismissOn ? "0" : "1"}" ${isRo || isBusy("sec-config") ? "disabled" : ""}>
+            ${autoDismissOn ? "✅ Aktiv" : "Aus"}
+          </button>
+        </div>
+        <details class="ha-sys-details" ${secAttempts.length > 0 ? "open" : ""}>
+          <summary>Letzte Login- &amp; Scanner-Versuche (${secAttempts.length})</summary>
+          ${attemptsHtml}
+        </details>
+        <details class="ha-sys-details" ${secBans.length > 0 ? "open" : ""}>
+          <summary>Gesperrte IPs in <code>ip_bans.yaml</code> (${secBans.length})</summary>
+          ${bansHtml}
+        </details>
+        ${actLogHtml}
+      </section>
+    `;
+
     const sectionE = `
       <section class="detail-section ha-sys-section">
         <div class="ha-sys-section-title">E · Diagnose &amp; Logs (${errLog.error_count || 0} Fehler · ${errLog.warning_count || 0} Warnungen)</div>
@@ -6259,7 +6409,7 @@
       </section>
     `;
 
-    return `${headerHtml}${sectionA}${sectionB}${sectionC}${sectionD}${sectionE}`;
+    return `${headerHtml}${sectionA}${sectionSecurity}${sectionB}${sectionC}${sectionD}${sectionE}`;
   }
 
   async function handleHaSystemAction(action, dataset) {
@@ -6314,7 +6464,50 @@
     };
 
     try {
-      if (action === "check-config") {
+      if (action === "dismiss-notif") {
+        const nid = dataset.notifId || "";
+        if (!nid) return;
+        haSystemBusyAction = `dismiss:${nid}`;
+        rerender();
+        const resp = await fetch(`./api/ha-system/notifications/${encodeURIComponent(nid)}/dismiss`, {
+          method: "POST",
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        showToast(data.message || "Meldung quittiert.", "success");
+        await fetchHaSystemData({ refresh: true });
+      } else if (action === "dismiss-login-notifs") {
+        haSystemBusyAction = "dismiss-login";
+        rerender();
+        const resp = await fetch("./api/ha-system/notifications/dismiss-login", { method: "POST" });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        showToast(data.message || "Login-Meldungen gelöscht.", "success");
+        await fetchHaSystemData({ refresh: true });
+      } else if (action === "toggle-auto-dismiss") {
+        const nextVal = dataset.nextVal === "1";
+        haSystemBusyAction = "sec-config";
+        rerender();
+        const resp = await fetch("./api/ha-system/security/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auto_dismiss_scanners: nextVal }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        showToast(data.message || "Sicherheitseinstellung gespeichert.", "success");
+        await fetchHaSystemData({ refresh: true });
+      } else if (action === "unban-ip") {
+        const ip = dataset.banIp || "";
+        if (!ip) return;
+        requestInlineConfirm({
+          kind: "unban-ip",
+          ip,
+          title: `IP ${ip} aus ip_bans.yaml entfernen (Entsperren)`,
+          requiresPin: true,
+          danger: true,
+        });
+      } else if (action === "check-config") {
         haSystemBusyAction = "check-config";
         haSystemLastResult = null;
         rerender();
@@ -6428,7 +6621,21 @@
       if (activeDev) renderDetailModal(activeDev);
     };
     try {
-      if (pending.kind === "backup-run-now") {
+      if (pending.kind === "unban-ip") {
+        haSystemBusyAction = `unban:${pending.ip}`;
+        rerender();
+        const resp = await fetch("./api/ha-system/security/unban", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ip: pending.ip, pin }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        const msg = data.message || `IP ${pending.ip} entfernt (HA-Neustart nötig).`;
+        haSystemLastResult = { ok: true, message: msg, restartRequired: Boolean(data.restart_required) };
+        showToast(msg, "success");
+        await fetchHaSystemData({ refresh: true });
+      } else if (pending.kind === "backup-run-now") {
         haSystemBusyAction = "backup-run-now";
         rerender();
         const resp = await fetch("./api/ha/backup/run-now", {
