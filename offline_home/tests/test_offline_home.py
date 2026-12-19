@@ -12358,6 +12358,56 @@ def test_v149_solar_live_kpi_carousel(tmp_path: Path) -> None:
     assert ".ep-kpi-pager" in css
 
 
+@pytest.mark.asyncio
+async def test_v150_open3e_can_bus_vitocal_provider(tmp_path: Path) -> None:
+    from app.vitocal_provider import (
+        VitocalProviderConfig,
+        execute_vitocal_command,
+        extract_vitocal_live_snapshot,
+    )
+
+    prov = VitocalProviderConfig(tmp_path / "vitocal_provider.json")
+    prov.update(mode="open3e_mqtt")
+
+    state_map = {
+        "sensor.vitocal_7471107312373120_connection_status": {"state": "connected", "attributes": {}},
+        "sensor.vitocal_7471107312373120_outside_temperature": {"state": "3.5", "attributes": {}},
+        "sensor.vitocal_7471107312373120_flow_circuit2_temperature": {"state": "34.5", "attributes": {}},
+        "sensor.vitocal_7471107312373120_return_temperature": {"state": "44.9", "attributes": {}},
+        "sensor.vitocal_7471107312373120_allengra_flow_rate": {"state": "1230.0", "attributes": {"unit_of_measurement": "L/h"}},
+        "binary_sensor.vitocal_7471107312373120_additional_heater_active": {"state": "off", "attributes": {}},
+        "binary_sensor.vitocal_7471107312373120_heat_pump_compressor_active": {"state": "on", "attributes": {}},
+        "switch.vitocal_7471107312373120_i_want_hot_water": {"state": "on", "attributes": {}},
+        "sensor.vitocal_7471107312373120_cop_currently": {"state": "3.3", "attributes": {}},
+    }
+    snap = extract_vitocal_live_snapshot(state_map, prov)
+    assert snap["provider_mode"] == "open3e_mqtt"
+    assert snap["open3e_detected"] is True
+    assert snap["outdoor_c"] == 3.5
+    assert snap["flow_rate_m3h"] == 1.23
+    assert snap["rod_active"] is False
+    assert snap["compressor_on"] is True
+    assert snap["ww_boost_active"] is True
+    assert snap["cop_live"] == 3.3
+
+    calls: list[tuple[str, str, dict]] = []
+
+    class _FakeHA:
+        enabled = True
+
+        async def call_service(self, session, domain, service, data):
+            calls.append((domain, service, data))
+            return True
+
+    await execute_vitocal_command(ha_client=_FakeHA(), session=None, provider=prov, action="ww_target_temp", value=50)
+    await execute_vitocal_command(ha_client=_FakeHA(), session=None, provider=prov, action="ww_boost_start")
+    await execute_vitocal_command(ha_client=_FakeHA(), session=None, provider=prov, action="ww_boost_stop")
+    assert calls[0] == ("water_heater", "set_temperature", {"entity_id": "water_heater.vitocal_7471107312373120_water_heater", "temperature": 50.0})
+    assert calls[1] == ("switch", "turn_on", {"entity_id": "switch.vitocal_7471107312373120_i_want_hot_water"})
+    assert calls[2] == ("switch", "turn_off", {"entity_id": "switch.vitocal_7471107312373120_i_want_hot_water"})
+
+
+
 
 
 

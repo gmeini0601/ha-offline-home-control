@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.50.0
+- **🔌 100 % lokaler Vitocal 250-A CAN-Bus (`open3e_mqtt`) (`vitocal_provider.py`):** Vollständiges Mapping aller lokalen CAN-Bus-Sensoren und -Steuerungen (`MojoOli/open3e-ha` über USB2CAN / `can0`), echter Heizstab-Status-Sensor, automatische `L/h → m³/h`-Umrechnung und `switch`/`water_heater`-Steuerung komplett ohne Viessmann-Cloud.
+
 ## 1.49.0
 - **🔄 4-Kachel-KPI-Karussell im Solar.web-Klon (`energy_portal.py`, `energy_portal.js`, `styles.css`):** PV, Ertrag, BYD (Lad/Entl + Vollzyklen) und E-Auto & Heizung wechseln alle **7 Sekunden** synchron zwischen **Heute → Monat → Jahr → Gesamt** — inkl. klickbarer `● ○ ○ ○`-Punkte, Tippen auf Kacheln (20 s Pause) und **⏸ / ▶**-Button.
 

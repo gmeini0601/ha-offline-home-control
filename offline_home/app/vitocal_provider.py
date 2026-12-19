@@ -94,18 +94,59 @@ DEFAULT_VICARE_MAP: dict[str, str] = {
     "heat_day_dhw_kwh": "sensor.heizungskeller_e3_vitocal_16_warmeerzeugung_fur_warmwasser_heute",
 }
 
-# Prepared default mapping template for open3e MQTT entities (customizable once USB-CAN is wired)
+# Live entity mapping for open3e MQTT (MojoOli/open3e-ha via USB-CAN adapter, 100 % local)
 DEFAULT_OPEN3E_MAP: dict[str, str] = {
     **DEFAULT_VICARE_MAP,
-    "outdoor_temp": "sensor.open3e_outsidetemperature",
-    "flow_temp": "sensor.open3e_flowtemperaturesensor",
-    "return_temp": "sensor.open3e_returntemperaturesensor",
-    "buffer_temp": "sensor.open3e_buffertemperaturesensor",
-    "ww_temp": "sensor.open3e_domestic_hot_water_sensor",
-    "flow_rate": "sensor.open3e_volumeflow",
-    "compressor_on": "binary_sensor.open3e_compressor_active",
+    "climate": "climate.vitocal_7471107312373120_climate_circuit_2",
+    "water_heater": "water_heater.vitocal_7471107312373120_water_heater",
+    "ww_target_temp": "sensor.vitocal_7471107312373120_domestic_hot_water_temperature_setpoint",
+    "ww_hysteresis_on": "number.vitocal_7471107312373120_dhw_hysteresis_on",
+    "ww_hysteresis_off": "number.vitocal_7471107312373120_dhw_hysteresis_off",
+    "ww_boost_start": "switch.vitocal_7471107312373120_i_want_hot_water",
+    "ww_boost_stop": "switch.vitocal_7471107312373120_i_want_hot_water",
+    "ww_boost_active": "switch.vitocal_7471107312373120_i_want_hot_water",
+    "comfort_temp": "number.vitocal_7471107312373120_circuit_2_comfort_temperature",
+    "normal_temp": "number.vitocal_7471107312373120_circuit_2_standard_temperature",
+    "reduced_temp": "number.vitocal_7471107312373120_circuit_2_reduced_temperature",
+    "curve_slope": "number.vitocal_7471107312373120_circuit_2_heating_curve_slope",
+    "curve_shift": "number.vitocal_7471107312373120_circuit_2_heating_curve_level",
+    "compressor_on": "binary_sensor.vitocal_7471107312373120_heat_pump_compressor_active",
+    "compressor_phase": "sensor.vitocal_7471107312373120_refrigeration_circuit_mode",
+    "compressor_hours": "sensor.vitocal_7471107312373120_compressor_operating_hours",
+    "compressor_starts": "sensor.vitocal_7471107312373120_compressor_starts",
+    "circ_pump_on": "binary_sensor.vitocal_7471107312373120_circuit_2_pump",
+    "internal_pump_mod": "sensor.vitocal_7471107312373120_central_heating_pump_speed_percentage",
+    "frost_protection": "binary_sensor.vitocal_7471107312373120_circuit_frost_protection",
+    "outdoor_temp": "sensor.vitocal_7471107312373120_outside_temperature",
+    "flow_temp": "sensor.vitocal_7471107312373120_flow_circuit2_temperature",
+    "boiler_flow_temp": "sensor.vitocal_7471107312373120_flow_temperature",
+    "return_temp": "sensor.vitocal_7471107312373120_return_temperature",
+    "buffer_temp": "sensor.vitocal_7471107312373120_heating_buffer_temperature",
+    "ww_temp": "sensor.vitocal_7471107312373120_domestic_hot_water_temperature",
+    "primary_flow_temp": "sensor.vitocal_7471107312373120_primary_inlet_temperature",
+    "secondary_flow_temp": "sensor.vitocal_7471107312373120_secondary_heat_exchanger_temperature",
+    "flow_rate": "sensor.vitocal_7471107312373120_allengra_flow_rate",
+    "pressure": "sensor.vitocal_7471107312373120_water_pressure",
+    "hot_gas_temp": "sensor.vitocal_7471107312373120_compressor_outlet_temperature",
+    "suction_gas_temp": "sensor.vitocal_7471107312373120_compressor_inlet_temperature",
+    "suction_gas_pressure": "sensor.vitocal_7471107312373120_compressor_inlet_pressure",
+    "evaporator_liquid_temp": "sensor.vitocal_7471107312373120_evaporation_vapor_temperature",
     "elec_power_w": "sensor.e3_vitocal_16_vitocal_leistung_positiv",
     "elec_power_meter_w": "sensor.smart_meter_ts_65a_3_wirkleistung_2",
+    "thermal_power_kw": "sensor.vitocal_7471107312373120_thermal_power",
+    "cop_live": "sensor.vitocal_7471107312373120_cop_currently",
+    "cop_day": "sensor.vitocal_7471107312373120_cop_total_today",
+    "scop_total": "sensor.vitocal_7471107312373120_cop_total_current_year",
+    "scop_heating": "sensor.vitocal_7471107312373120_cop_heating_current_year",
+    "scop_dhw": "sensor.vitocal_7471107312373120_cop_dhw_current_year",
+    "rod_active_sensor": "binary_sensor.vitocal_7471107312373120_additional_heater_active",
+    "rod_starts": "sensor.vitocal_7471107312373120_additional_heater_starts",
+    "rod_hours": "sensor.vitocal_7471107312373120_additional_heater_operating_hours",
+    "elec_day_vicare_kwh": "sensor.vitocal_7471107312373120_energy_consumption_total_today",
+    "elec_day_heat_kwh": "sensor.vitocal_7471107312373120_energy_consumption_central_heating_today",
+    "elec_day_dhw_kwh": "sensor.vitocal_7471107312373120_energy_consumption_domestic_hot_water_today",
+    "heat_day_heat_kwh": "sensor.vitocal_7471107312373120_thermal_output_today",
+    "heat_day_dhw_kwh": "sensor.vitocal_7471107312373120_warm_water_output_today",
 }
 
 
@@ -273,16 +314,29 @@ def extract_vitocal_live_snapshot(
     spread_k = round(flow_c - ret_c, 1) if (flow_c is not None and ret_c is not None) else None
 
     ww_mode = _str("ww_mode") or "efficient"
-    # Empirical Vitocal 250-A rule: Heizstab only fires when WW mode is Komfort OR elec_w >= 4500 W
-    rod_likely_active = bool((elec_w or 0) >= 4500)
+    # Use native CAN-bus additional_heater_active sensor when available; fallback to empirical rule
+    rod_sensor_obj = _st("rod_active_sensor")
+    if rod_sensor_obj is not None and str(rod_sensor_obj.get("state") or "").lower() in ("on", "off"):
+        rod_likely_active = bool(_sb(rod_sensor_obj))
+    else:
+        rod_likely_active = bool((elec_w or 0) >= 4500)
     rod_risk = ww_mode == "efficient_with_min_comfort"
 
     # Check if primary provider entities are actually online
     primary_online = _str("outdoor_temp") is not None or _str("flow_temp") is not None or _str("operating_mode") is not None
     open3e_detected = any(
-        k.startswith("sensor.open3e_") or k.startswith("binary_sensor.open3e_")
+        k.startswith("sensor.open3e_")
+        or k.startswith("binary_sensor.open3e_")
+        or (k.startswith("sensor.vitocal_") and k.endswith("_connection_status"))
         for k in state_map.keys()
     )
+
+    flow_rate_raw = _num("flow_rate", 2)
+    flow_rate_unit = str(((_st("flow_rate") or {}).get("attributes") or {}).get("unit_of_measurement") or "").strip().lower()
+    if flow_rate_raw is not None and (flow_rate_unit in ("l/h", "l/hr", "l/hour") or flow_rate_raw > 30.0):
+        flow_rate_m3h = round(flow_rate_raw / 1000.0, 2)
+    else:
+        flow_rate_m3h = flow_rate_raw
 
     elec_day_total = _num("elec_day_total_kwh", 2)
     if elec_day_total is None:
@@ -331,7 +385,7 @@ def extract_vitocal_live_snapshot(
         "buffer_c": _num("buffer_temp", 1),
         "primary_flow_c": _num("primary_flow_temp", 1),
         "secondary_flow_c": _num("secondary_flow_temp", 1),
-        "flow_rate_m3h": _num("flow_rate", 2),
+        "flow_rate_m3h": flow_rate_m3h,
         "pressure_bar": _num("pressure", 2),
         # Refrigeration circuit details
         "circuit": {
@@ -427,9 +481,16 @@ async def execute_vitocal_command(
         t = float(value)
         t = max(30.0, min(60.0, round(t, 0)))
         eid = emap["ww_target_temp"]
-        ok = await ha_client.call_service(
-            session, "number", "set_value", {"entity_id": eid, "value": t}
-        )
+        if eid.startswith("number."):
+            ok = await ha_client.call_service(
+                session, "number", "set_value", {"entity_id": eid, "value": t}
+            )
+        else:
+            wh_eid = emap["water_heater"]
+            eid = wh_eid
+            ok = await ha_client.call_service(
+                session, "water_heater", "set_temperature", {"entity_id": wh_eid, "temperature": t}
+            )
         if not ok:
             raise RuntimeError("Warmwasser-Solltemperatur konnte nicht gesetzt werden.")
         return {
@@ -533,9 +594,10 @@ async def execute_vitocal_command(
 
     if act == "ww_boost_start":
         eid = emap["ww_boost_start"]
-        ok = await ha_client.call_service(
-            session, "button", "press", {"entity_id": eid}
-        )
+        if eid.startswith("switch."):
+            ok = await ha_client.call_service(session, "switch", "turn_on", {"entity_id": eid})
+        else:
+            ok = await ha_client.call_service(session, "button", "press", {"entity_id": eid})
         if not ok:
             raise RuntimeError("Warmwasser-Einmalladung konnte nicht gestartet werden.")
         return {
@@ -549,9 +611,10 @@ async def execute_vitocal_command(
 
     if act == "ww_boost_stop":
         eid = emap["ww_boost_stop"]
-        ok = await ha_client.call_service(
-            session, "button", "press", {"entity_id": eid}
-        )
+        if eid.startswith("switch."):
+            ok = await ha_client.call_service(session, "switch", "turn_off", {"entity_id": eid})
+        else:
+            ok = await ha_client.call_service(session, "button", "press", {"entity_id": eid})
         if not ok:
             raise RuntimeError("Warmwasser-Einmalladung konnte nicht gestoppt werden.")
         return {

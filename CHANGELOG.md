@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.50.0
+- **🔌 100 % lokaler Vitocal 250-A CAN-Bus über Open3E / MQTT (`vitocal_provider.py`):**
+  - Vollständiges Live-Mapping (`DEFAULT_OPEN3E_MAP`) auf die lokalen `open3e`-Entitäten (`vitocal_7471107312373120_*` über Innomaker USB2CAN-C / `can0` + `MojoOli/open3e-ha`) — inkl. Kältekreis-Diagnose, echtem Heizstab-Sensor (`additional_heater_active`), `L/h → m³/h`-Volumenstrom-Normalisierung, `water_heater.set_temperature` & `switch`-basierter Warmwasser-Einmalladung (`i_want_hot_water`).
+  - Automatische Erkennung aktiver `open3e`-CAN-Bus-Entitäten (`*_connection_status`); ViCare Cloud bleibt als nahtloser Fallback erhalten.
+
 ## 1.49.0
 - **🔄 Synchrones 4-Kachel-KPI-Karussell im Solar.web-Live-Energiefluss (`energy_portal.py`, `energy_portal.js`, `styles.css`):**
   - Die 4 unteren KPI-Kacheln (**PV**, **Ertrag**, **BYD Lad/Entl**, **E-Auto & Heizung**) wechseln analog zum Original Fronius Solar.web alle **7 Sekunden** synchron zwischen **Heute → Aktueller Monat → Aktuelles Jahr → Gesamt** (`live_kpis` im `/api/energy/solar`-Payload).
