@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.48.2
+- **Chart-Datumsnavigation auf verfügbaren Datenbereich begrenzt (`energy_portal.js`, `styles.css`):** `◀`/`▶`-Buttons (inkl. Vollbild-Navigation & Zeit-Scrollen über Ränder) sowie Zeitraum-Wechsel (`Tag | Monat | Jahr`) in Solar.web- und ViCare-Klon stoppen nun sauber an **heute** (kein Blättern mehr in die Zukunft) und am **ältesten verfügbaren Datensatz** aus `db_stats` (z. B. `2022` bei Solar.web, `2024` bei ViCare); erreichte Grenzen werden optisch deaktiviert (`disabled`).
+
 ## 1.48.1
 - **Vitocal Datenkorrektur April 2026 (`energy_db.py`):** Einmalige, idempotente Korrektur der 6 fehlenden Wärmemengen-Tage (`01.–05.04.` & `22.04.2026`) auf Basis des real gemessenen April-COPs (`2,48`) der übrigen 24 Messtage sowie Abgleich der Monats- (`2026-04`) und Jahresbilanz (`2026`).
 

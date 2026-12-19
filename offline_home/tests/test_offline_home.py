@@ -12237,6 +12237,17 @@ def test_v1481_april_2026_missing_heat_repair(tmp_path: Path) -> None:
     assert year["summary"]["jaz"] == 2.5
 
 
+def test_v1482_chart_navigation_bounds() -> None:
+    root = Path(__file__).resolve().parents[1]
+    ep_js = (root / "app" / "static" / "energy_portal.js").read_text(encoding="utf-8")
+    css = (root / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    assert "function getPeriodBounds(" in ep_js
+    assert "function canStepPeriod(" in ep_js
+    assert "function clampPeriodDate(" in ep_js
+    assert ".ep-date-nav .caretaker-mini-btn:disabled" in css
+
+
+
 
 
 

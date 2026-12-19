@@ -11797,9 +11797,11 @@ html[data-theme="light"] .ep-fs-header {
   font-weight: 700;
   cursor: pointer;
 }
-.ep-fs-icon-btn:disabled {
-  opacity: 0.38;
-  cursor: default;
+.ep-fs-icon-btn:disabled,
+.ep-date-nav .caretaker-mini-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  pointer-events: none;
 }
 .ep-fs-chip.is-active {
   background: rgba(56, 189, 248, 0.22);

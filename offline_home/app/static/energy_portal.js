@@ -192,6 +192,8 @@
   }
 
   function renderSolarPeriodBar({ compact = true, showTariffs = false } = {}) {
+    const canPrev = ep.solarRange !== "total" && canStepPeriod("solar", ep.solarDate, ep.solarRange, -1);
+    const canNext = ep.solarRange !== "total" && canStepPeriod("solar", ep.solarDate, ep.solarRange, 1);
     return `
       <div class="ep-toolbar ${compact ? "is-compact" : ""}">
         <div class="ep-seg" role="tablist" aria-label="Zeitraum Solar">
@@ -210,9 +212,9 @@
         <div class="ep-date-nav">
           ${
             ep.solarRange !== "total"
-              ? `<button type="button" class="caretaker-mini-btn" data-ep-solar-step="-1" title="Zurück">◀</button>
+              ? `<button type="button" class="caretaker-mini-btn" data-ep-solar-step="-1" title="Zurück" ${canPrev ? "" : "disabled"}>◀</button>
                  <span class="ep-period-lbl">${esc(formatPeriodLabel(ep.solarDate, ep.solarRange))}</span>
-                 <button type="button" class="caretaker-mini-btn" data-ep-solar-step="1" title="Vor">▶</button>`
+                 <button type="button" class="caretaker-mini-btn" data-ep-solar-step="1" title="Vor" ${canNext ? "" : "disabled"}>▶</button>`
               : `<span class="ep-period-lbl">Gesamt (ab 2022)</span>`
           }
           ${
@@ -332,6 +334,90 @@
     return dateStr;
   }
 
+  function periodKey(dateStr, range) {
+    const s = String(dateStr || isoToday());
+    if (range === "day") return s.slice(0, 10);
+    if (range === "month") return s.slice(0, 7);
+    if (range === "year") return s.slice(0, 4);
+    return s;
+  }
+
+  function _minNonEmpty(list, sliceLen, fallback) {
+    const valid = list
+      .filter((v) => typeof v === "string" && v.trim().length >= sliceLen)
+      .map((v) => v.trim().slice(0, sliceLen))
+      .sort();
+    return valid.length ? valid[0] : fallback;
+  }
+
+  function getPeriodBounds(source, range) {
+    const today = isoToday();
+    const db =
+      source === "solar"
+        ? (ep.solarData && ep.solarData.db_stats) || {}
+        : (ep.vitocalData && ep.vitocalData.db_stats) || {};
+    if (source === "solar") {
+      if (range === "day") {
+        return {
+          min: _minNonEmpty([db.solar_5min && db.solar_5min.first, db.solar_daily && db.solar_daily.first], 10, "2022-05-01"),
+          max: today,
+        };
+      }
+      if (range === "month") {
+        return {
+          min: _minNonEmpty([db.solar_monthly && db.solar_monthly.first, db.solar_daily && db.solar_daily.first], 7, "2022-05"),
+          max: today.slice(0, 7),
+        };
+      }
+      return {
+        min: _minNonEmpty([db.solar_monthly && db.solar_monthly.first, db.solar_daily && db.solar_daily.first], 4, "2022"),
+        max: today.slice(0, 4),
+      };
+    }
+    if (range === "day") {
+      return {
+        min: _minNonEmpty([db.vitocal_5min && db.vitocal_5min.first, db.vitocal_daily && db.vitocal_daily.first], 10, "2024-01-01"),
+        max: today,
+      };
+    }
+    if (range === "month") {
+      return {
+        min: _minNonEmpty([db.vitocal_monthly && db.vitocal_monthly.first, db.vitocal_daily && db.vitocal_daily.first], 7, "2024-01"),
+        max: today.slice(0, 7),
+      };
+    }
+    return {
+      min: _minNonEmpty([db.vitocal_yearly && db.vitocal_yearly.first, db.vitocal_monthly && db.vitocal_monthly.first], 4, "2024"),
+      max: today.slice(0, 4),
+    };
+  }
+
+  function canStepPeriod(source, dateStr, range, delta) {
+    if (!delta || range === "total") return false;
+    const bounds = getPeriodBounds(source, range);
+    const curK = periodKey(dateStr, range);
+    const nextK = periodKey(shiftDate(dateStr, range, delta), range);
+    if (delta < 0) return curK > bounds.min && nextK >= bounds.min;
+    return curK < bounds.max && nextK <= bounds.max;
+  }
+
+  function clampPeriodDate(source, dateStr, range) {
+    if (range === "total") return dateStr;
+    const bounds = getPeriodBounds(source, range);
+    const curK = periodKey(dateStr, range);
+    if (curK < bounds.min) {
+      if (range === "day") return bounds.min;
+      if (range === "month") return `${bounds.min}-01`;
+      return `${bounds.min}-01-01`;
+    }
+    if (curK > bounds.max) {
+      if (range === "day") return bounds.max;
+      if (range === "month") return `${bounds.max}-01`;
+      return `${bounds.max}-01-01`;
+    }
+    return dateStr;
+  }
+
   function formatPeriodLabel(dateStr, range) {
     const parts = String(dateStr || isoToday()).split("-").map(Number);
     const y = parts[0] || new Date().getFullYear();
@@ -429,9 +515,8 @@
     const span = Math.max(FS_MIN_SPAN, ep.fsZoom.end - ep.fsZoom.start);
     const today = isoToday();
     if (ep.fsSource === "solar") {
-      if (ep.solarRange === "total") return false;
-      const next = shiftDate(ep.solarDate, ep.solarRange, delta);
-      if (delta > 0 && next > today) return false;
+      if (!canStepPeriod("solar", ep.solarDate, ep.solarRange, delta)) return false;
+      const next = clampPeriodDate("solar", shiftDate(ep.solarDate, ep.solarRange, delta), ep.solarRange);
       ep.fsStepCooldownUntil = now + 550;
       ep.solarDate = next;
       if (alignEdge && span < 0.99) {
@@ -441,9 +526,8 @@
       return true;
     }
     if (ep.fsSource === "vitocal_std") {
-      if (ep.vitocalRange === "total") return false;
-      const next = shiftDate(ep.vitocalDate, ep.vitocalRange, delta);
-      if (delta > 0 && next > today) return false;
+      if (!canStepPeriod("vitocal", ep.vitocalDate, ep.vitocalRange, delta)) return false;
+      const next = clampPeriodDate("vitocal", shiftDate(ep.vitocalDate, ep.vitocalRange, delta), ep.vitocalRange);
       ep.fsStepCooldownUntil = now + 550;
       ep.vitocalDate = next;
       if (alignEdge && span < 0.99) {
@@ -2811,9 +2895,9 @@
           <div class="ep-date-nav">
             ${
               scope !== "total"
-                ? `<button type="button" class="caretaker-mini-btn" data-ep-vc-step="-1" title="Zurück">◀</button>
+                ? `<button type="button" class="caretaker-mini-btn" data-ep-vc-step="-1" title="Zurück" ${canStepPeriod("vitocal", ep.vitocalDate, scope, -1) ? "" : "disabled"}>◀</button>
                    <span class="ep-period-lbl">${esc(scopeLabel)}</span>
-                   <button type="button" class="caretaker-mini-btn" data-ep-vc-step="1" title="Vor">▶</button>`
+                   <button type="button" class="caretaker-mini-btn" data-ep-vc-step="1" title="Vor" ${canStepPeriod("vitocal", ep.vitocalDate, scope, 1) ? "" : "disabled"}>▶</button>`
                 : `<span class="ep-period-lbl">Gesamt</span>`
             }
           </div>
@@ -4231,9 +4315,9 @@
               <div class="ep-date-nav" style="margin-bottom:8px">
                 ${
                   ep.vitocalRange !== "total"
-                    ? `<button type="button" class="caretaker-mini-btn" data-ep-vc-step="-1" title="Zurück">◀</button>
+                    ? `<button type="button" class="caretaker-mini-btn" data-ep-vc-step="-1" title="Zurück" ${canStepPeriod("vitocal", ep.vitocalDate, ep.vitocalRange, -1) ? "" : "disabled"}>◀</button>
                        <span class="ep-period-lbl">${esc(formatPeriodLabel(ep.vitocalDate, ep.vitocalRange))}</span>
-                       <button type="button" class="caretaker-mini-btn" data-ep-vc-step="1" title="Vor">▶</button>`
+                       <button type="button" class="caretaker-mini-btn" data-ep-vc-step="1" title="Vor" ${canStepPeriod("vitocal", ep.vitocalDate, ep.vitocalRange, 1) ? "" : "disabled"}>▶</button>`
                     : `<span class="ep-period-lbl">Gesamt-Archiv (ab 21.09.2023)</span>`
                 }
               </div>
@@ -4509,14 +4593,29 @@
 
     const span = Math.max(getActiveFsMinSpan(), ep.fsZoom.end - ep.fsZoom.start);
     const zoomStr = `${(1 / span).toFixed(1).replace(".", ",")}×`;
+    const today = isoToday();
+    let canPrevFs = false;
+    let canNextFs = false;
+    if (canStep) {
+      if (ep.fsSource === "solar") {
+        canPrevFs = canStepPeriod("solar", ep.solarDate, ep.solarRange, -1);
+        canNextFs = canStepPeriod("solar", ep.solarDate, ep.solarRange, 1);
+      } else if (ep.fsSource === "vitocal_std") {
+        canPrevFs = canStepPeriod("vitocal", ep.vitocalDate, ep.vitocalRange, -1);
+        canNextFs = canStepPeriod("vitocal", ep.vitocalDate, ep.vitocalRange, 1);
+      } else if (ep.fsSource === "vitocal_report") {
+        canPrevFs = ep.reportFrom > "2023-09-21";
+        canNextFs = ep.reportTo < today;
+      }
+    }
 
     return `
       <div class="ep-fs-head-left">
         <span class="ep-fs-title">${title}</span>
         <div class="ep-fs-nav">
-          ${canStep ? `<button type="button" class="ep-fs-icon-btn" data-ep-fs-act="step-prev" title="Vorheriger Zeitraum">◀</button>` : ""}
+          ${canStep ? `<button type="button" class="ep-fs-icon-btn" data-ep-fs-act="step-prev" title="Vorheriger Zeitraum" ${canPrevFs ? "" : "disabled"}>◀</button>` : ""}
           <span class="ep-fs-period">${esc(periodLabel)}</span>
-          ${canStep ? `<button type="button" class="ep-fs-icon-btn" data-ep-fs-act="step-next" title="Nächster Zeitraum">▶</button>` : ""}
+          ${canStep ? `<button type="button" class="ep-fs-icon-btn" data-ep-fs-act="step-next" title="Nächster Zeitraum" ${canNextFs ? "" : "disabled"}>▶</button>` : ""}
         </div>
       </div>
       ${switchesHtml}
@@ -4679,6 +4778,7 @@
     const sRange = ev.target.closest("[data-ep-solar-range]");
     if (sRange) {
       ep.solarRange = sRange.dataset.epSolarRange || "day";
+      ep.solarDate = clampPeriodDate("solar", ep.solarDate, ep.solarRange);
       loadSolar(false);
       if (isCardOpen("solar_wb_hist", false)) loadWallboxHistory({ append: false });
       return;
@@ -4720,7 +4820,9 @@
 
     const sStep = ev.target.closest("[data-ep-solar-step]");
     if (sStep) {
-      ep.solarDate = shiftDate(ep.solarDate, ep.solarRange, Number(sStep.dataset.epSolarStep || 0));
+      const delta = Number(sStep.dataset.epSolarStep || 0);
+      if (!canStepPeriod("solar", ep.solarDate, ep.solarRange, delta)) return;
+      ep.solarDate = clampPeriodDate("solar", shiftDate(ep.solarDate, ep.solarRange, delta), ep.solarRange);
       loadSolar(false);
       if (isCardOpen("solar_wb_hist", false)) loadWallboxHistory({ append: false });
       return;
@@ -4729,7 +4831,7 @@
     const sDrill = ev.target.closest("[data-ep-solar-drill-range]");
     if (sDrill) {
       ep.solarRange = sDrill.dataset.epSolarDrillRange || "day";
-      ep.solarDate = sDrill.dataset.epSolarDrillDate || ep.solarDate;
+      ep.solarDate = clampPeriodDate("solar", sDrill.dataset.epSolarDrillDate || ep.solarDate, ep.solarRange);
       loadSolar(false);
       if (isCardOpen("solar_wb_hist", false)) loadWallboxHistory({ append: false });
       return;
@@ -4798,6 +4900,7 @@
     if (vRange) {
       ep.vitocalRange = vRange.dataset.epVcRange || "month";
       ep.vitocalMixScope = ep.vitocalRange;
+      ep.vitocalDate = clampPeriodDate("vitocal", ep.vitocalDate, ep.vitocalRange);
       loadVitocal(false);
       return;
     }
@@ -4807,13 +4910,16 @@
       const sc = vMixScope.dataset.epVcMixScope || "month";
       ep.vitocalMixScope = sc;
       ep.vitocalRange = sc;
+      ep.vitocalDate = clampPeriodDate("vitocal", ep.vitocalDate, ep.vitocalRange);
       loadVitocal(false);
       return;
     }
 
     const vStep = ev.target.closest("[data-ep-vc-step]");
     if (vStep) {
-      ep.vitocalDate = shiftDate(ep.vitocalDate, ep.vitocalRange, Number(vStep.dataset.epVcStep || 0));
+      const delta = Number(vStep.dataset.epVcStep || 0);
+      if (!canStepPeriod("vitocal", ep.vitocalDate, ep.vitocalRange, delta)) return;
+      ep.vitocalDate = clampPeriodDate("vitocal", shiftDate(ep.vitocalDate, ep.vitocalRange, delta), ep.vitocalRange);
       loadVitocal(false);
       return;
     }
