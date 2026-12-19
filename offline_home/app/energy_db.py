@@ -507,9 +507,144 @@ class EnergyHistoryDB:
                                 str(t.get("label") or ""),
                             ),
                         )
+                self._maybe_repair_april_2026_heat(conn)
                 conn.commit()
             finally:
                 conn.close()
+
+    def _maybe_repair_april_2026_heat(self, conn: sqlite3.Connection) -> dict[str, Any] | None:
+        """One-time idempotent repair for the 6 missing heat-meter days in 2026-04 (01-05 & 22)."""
+        flag_key = "migration_vitocal_2026_04_repaired_v1"
+        already = conn.execute(
+            "SELECT 1 FROM portal_settings WHERE key = ?", (flag_key,)
+        ).fetchone()
+        if already:
+            return None
+        res = self._repair_vitocal_missing_heat_month_conn(conn, "2026-04")
+        if res.get("repaired_days", 0) > 0:
+            conn.execute(
+                """
+                INSERT INTO portal_settings (key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                """,
+                (flag_key, json.dumps(res, ensure_ascii=False), datetime.now(timezone.utc).isoformat()),
+            )
+        return res
+
+    def _repair_vitocal_missing_heat_month_conn(
+        self, conn: sqlite3.Connection, ym: str
+    ) -> dict[str, Any]:
+        """Fill missing vitocal_daily heat_total_kwh days using the month's measured real COP and sync monthly/yearly totals."""
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM vitocal_daily WHERE date LIKE ? ORDER BY date ASC",
+                (f"{ym}-%",),
+            ).fetchall()
+        ]
+        if not rows:
+            return {"ym": ym, "repaired_days": 0}
+
+        valid = [
+            r
+            for r in rows
+            if r.get("heat_total_kwh") is not None
+            and float(r["heat_total_kwh"]) > 0
+            and r.get("elec_total_kwh") is not None
+            and float(r["elec_total_kwh"]) > 0
+        ]
+        missing = [r for r in rows if r.get("heat_total_kwh") is None]
+        if not valid or not missing:
+            return {"ym": ym, "repaired_days": 0}
+
+        valid_elec = sum(float(r["elec_total_kwh"]) for r in valid)
+        valid_heat = sum(float(r["heat_total_kwh"]) for r in valid)
+        if valid_elec <= 0:
+            return {"ym": ym, "repaired_days": 0}
+        real_cop = valid_heat / valid_elec
+        real_cop_r = round(real_cop, 2)
+
+        m_row = conn.execute("SELECT * FROM vitocal_monthly WHERE ym = ?", (ym,)).fetchone()
+        monthly_elec = float(m_row["elec_total_kwh"]) if (m_row and m_row["elec_total_kwh"]) else None
+        daily_elec_sum = sum(float(r.get("elec_total_kwh") or 0.0) for r in rows)
+        zero_elec_missing = [r for r in missing if float(r.get("elec_total_kwh") or 0.0) <= 0.0]
+        extra_elec_per_zero_day = 0.0
+        if monthly_elec is not None and monthly_elec > daily_elec_sum + 0.5 and zero_elec_missing:
+            extra_elec_per_zero_day = round((monthly_elec - daily_elec_sum) / len(zero_elec_missing), 2)
+
+        repaired_dates: list[str] = []
+        for r in missing:
+            day_elec = float(r.get("elec_total_kwh") or 0.0)
+            if day_elec <= 0.0 and extra_elec_per_zero_day > 0.0:
+                day_elec = extra_elec_per_zero_day
+            day_heat = round(day_elec * real_cop, 2) if day_elec > 0.0 else 0.0
+            conn.execute(
+                """
+                UPDATE vitocal_daily
+                SET elec_total_kwh = ?, heat_total_kwh = ?, cop = ?, source = ?
+                WHERE date = ?
+                """,
+                (
+                    round(day_elec, 2),
+                    day_heat,
+                    real_cop_r if day_elec > 0.0 else None,
+                    "estimated_missing_heat",
+                    r["date"],
+                ),
+            )
+            repaired_dates.append(str(r["date"]))
+
+        # Recompute monthly row from updated daily rows (preserving monthly pyvicare elec_total_kwh)
+        updated_days = conn.execute(
+            "SELECT elec_total_kwh, heat_total_kwh FROM vitocal_daily WHERE date LIKE ?",
+            (f"{ym}-%",),
+        ).fetchall()
+        new_month_heat = round(sum(float(d["heat_total_kwh"] or 0.0) for d in updated_days), 1)
+        new_month_elec = (
+            round(monthly_elec, 1)
+            if monthly_elec is not None
+            else round(sum(float(d["elec_total_kwh"] or 0.0) for d in updated_days), 1)
+        )
+        new_month_cop = round(new_month_heat / new_month_elec, 2) if new_month_elec > 0 else None
+        if m_row is not None:
+            conn.execute(
+                """
+                UPDATE vitocal_monthly
+                SET heat_total_kwh = ?, cop = ?
+                WHERE ym = ?
+                """,
+                (new_month_heat, new_month_cop, ym),
+            )
+
+        # Sync vitocal_yearly for the same year if present
+        yr = ym[:4]
+        y_row = conn.execute("SELECT * FROM vitocal_yearly WHERE year = ?", (yr,)).fetchone()
+        if y_row is not None:
+            m_all = conn.execute(
+                "SELECT elec_total_kwh, heat_total_kwh FROM vitocal_monthly WHERE ym LIKE ?",
+                (f"{yr}-%",),
+            ).fetchall()
+            yr_elec = round(sum(float(m["elec_total_kwh"] or 0.0) for m in m_all), 1)
+            yr_heat = round(sum(float(m["heat_total_kwh"] or 0.0) for m in m_all), 1)
+            yr_jaz = round(yr_heat / yr_elec, 2) if yr_elec > 0 else None
+            conn.execute(
+                """
+                UPDATE vitocal_yearly
+                SET elec_total_kwh = ?, heat_total_kwh = ?, jaz = ?
+                WHERE year = ?
+                """,
+                (yr_elec, yr_heat, yr_jaz, yr),
+            )
+
+        return {
+            "ym": ym,
+            "repaired_days": len(repaired_dates),
+            "dates": repaired_dates,
+            "real_cop": real_cop_r,
+            "new_month_heat_kwh": new_month_heat,
+            "new_month_cop": new_month_cop,
+        }
 
     # ── Tariffs ───────────────────────────────────────────────────────────────
 

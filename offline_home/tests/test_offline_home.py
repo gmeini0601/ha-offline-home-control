@@ -12200,6 +12200,44 @@ async def test_v148_ha_security_and_login_defense(
     assert ".ha-sec-badge" in css
 
 
+def test_v1481_april_2026_missing_heat_repair(tmp_path: Path) -> None:
+    from app.energy_db import EnergyHistoryDB
+
+    db_path = tmp_path / "energy_history.db"
+    db = EnergyHistoryDB(db_path)
+    db.upsert_vitocal_daily(
+        [
+            {"date": "2026-04-01", "elec_total_kwh": 0.0, "heat_total_kwh": None, "source": "ha_recorder"},
+            {"date": "2026-04-02", "elec_total_kwh": 10.0, "heat_total_kwh": None, "source": "ha_recorder"},
+            {"date": "2026-04-06", "elec_total_kwh": 10.0, "heat_total_kwh": 25.0, "cop": 2.5, "source": "ha_recorder"},
+            {"date": "2026-04-22", "elec_total_kwh": 0.0, "heat_total_kwh": None, "source": "ha_recorder"},
+        ]
+    )
+    db.upsert_vitocal_monthly(
+        [{"ym": "2026-04", "elec_total_kwh": 40.0, "heat_total_kwh": 25.0, "cop": 0.63, "source": "pyvicare"}]
+    )
+    db.upsert_vitocal_yearly(
+        [{"year": "2026", "elec_total_kwh": 40.0, "heat_total_kwh": 25.0, "jaz": 0.63, "source": "pyvicare"}]
+    )
+
+    # Re-open triggers one-time idempotent repair
+    db2 = EnergyHistoryDB(db_path)
+    month = db2.query_vitocal_month("2026-04")
+    by_date = {d["date"]: d for d in month["days"]}
+    assert by_date["2026-04-06"]["heat_total_kwh"] == 25.0
+    assert by_date["2026-04-06"]["source"] == "ha_recorder"
+    assert by_date["2026-04-02"]["heat_total_kwh"] == 25.0
+    assert by_date["2026-04-01"]["elec_total_kwh"] == 10.0
+    assert by_date["2026-04-01"]["heat_total_kwh"] == 25.0
+    assert by_date["2026-04-22"]["heat_total_kwh"] == 25.0
+    assert month["summary"]["heat_total_kwh"] == 100.0
+    assert month["summary"]["cop"] == 2.5
+    year = db2.query_vitocal_year("2026")
+    assert year["summary"]["heat_total_kwh"] == 100.0
+    assert year["summary"]["jaz"] == 2.5
+
+
+
 
 
 

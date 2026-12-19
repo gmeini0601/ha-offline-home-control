@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.48.1
+- **Vitocal Datenkorrektur April 2026 (`energy_db.py`):** Einmalige, idempotente Korrektur der 6 fehlenden Wärmemengen-Tage (`01.–05.04.` & `22.04.2026`) auf Basis des real gemessenen April-COPs (`2,48`) der übrigen 24 Messtage sowie Abgleich der Monats- (`2026-04`) und Jahresbilanz (`2026`).
+
 ## 1.48.0
 - **🛡️ Sicherheit & Login-Abwehr in der Home-Assistant-Server-Kachel (`ha_client.py`, `ha_system.py`, `main.py`, `voice.py`, `caretaker.py`, `app.js`, `styles.css`, `help_registry.py`):**
   - **HA-2026.12 Error-Log-Fix:** `HASystemManager` liest System-Logs nun primär über Home Assistant WebSocket `system_log/list` (mit Fallback auf `/error_log`), wodurch Fehler, Warnungen und `homeassistant.components.http.ban`-Einträge unter HA 2026.12 wieder zuverlässig geladen werden.

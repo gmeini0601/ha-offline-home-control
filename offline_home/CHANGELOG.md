@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.48.1
+- **Vitocal Datenkorrektur April 2026 (`energy_db.py`):** Einmalige, idempotente Ergänzung der 6 fehlenden Wärmezähler-Tage im April 2026 (`01.–05.04.` & `22.04.`) anhand des real gemessenen April-COPs (`2,48`) inkl. Aktualisierung von Monats- und Jahres-JAZ 2026.
+
 ## 1.48.0
 - **🛡️ Sicherheit & Login-Abwehr (Home-Assistant-Kachel) & HA-2026.12 Log-Fix:** Primäres Auslesen von `system_log/list` & `persistent_notification/get` per WebSocket, Anzeige & Quittieren aktiver HA-Benachrichtigungen (`http-login`), klare Trennung zwischen **🤖 Bot/Scanner** und **🚨 Echter Login-Versuch**, IP-Ban-Status aus `.storage/http` (inkl. Warnung bei `login_attempts_threshold: -1`), Admin-PIN-geschütztes Entsperren aus `ip_bans.yaml`, optionaler Scanner-Auto-Quittieren-Schalter (Standard AUS, lokales Protokoll) sowie Offline-Home-KI- & Hausmeister-Integration.
 
